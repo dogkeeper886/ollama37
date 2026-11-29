@@ -10,7 +10,8 @@
 #             only the toolchain and the existing image are checked, and nothing
 #             is retagged: retagging a stale image makes compose serve old code.
 #             It then removes the build cache entries the build wrote: --no-cache
-#             never reads them back, and every other build's cache stays.
+#             never reads them back, and every other build's cache stays. The image
+#             the retag replaced goes too, once nothing tags it or runs it.
 #
 # Knobs:
 #   OLLAMA_VERSION   required with --build; baked into the binary. A build without
@@ -47,6 +48,7 @@ if [ "${1:-}" = "--build" ]; then
   [ -n "${OLLAMA_VERSION:-}" ] || { echo "build-image: OLLAMA_VERSION is unset; refusing to build a 0.0.0 image" >&2; exit 1; }
   echo "runtime image (building ${OLLAMA_VERSION})"
   before=$(cache_ids)
+  old=$(docker image inspect ollama37:latest --format '{{.Id}}' 2>/dev/null)
   log=$(mktemp)
   if (cd "$ROOT/docker" && OLLAMA_VERSION="$OLLAMA_VERSION" make build-runtime-local-no-cache) >"$log" 2>&1 \
      && grep -q 'Runtime image built successfully' "$log" && ! grep -qE '[Ee]rror:' "$log"; then
@@ -73,6 +75,12 @@ if [ "${1:-}" = "--build" ] && [ "$failed" -eq 0 ]; then
   docker tag ollama37:latest dogkeeper886/ollama37:latest \
     && ok "retagged $(docker image inspect dogkeeper886/ollama37:latest --format '{{.Id}}' | cut -c1-19) as dogkeeper886/ollama37:latest" \
     || fail "retag"
+  # Remove only the image this build left with no tag: the judge's image has no tag either
+  # (pinned by digest), and rmi without -f refuses an image a container still uses.
+  if [ -n "$old" ] && [ "$(docker image inspect "$old" --format '{{len .RepoTags}}' 2>/dev/null)" = 0 ]; then
+    docker rmi "$old" >/dev/null 2>&1 && printf '  info  removed the replaced image %s\n' "${old:0:19}" \
+      || printf '  info  kept the replaced image %s: a container uses it\n' "${old:0:19}"
+  fi
 fi
 
 [ "$failed" -eq 0 ] && { echo "image OK"; exit 0; }
