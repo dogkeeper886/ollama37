@@ -451,7 +451,7 @@ func (s *Server) removeSequence(seqIndex int, reason llm.DoneReason) {
 // least promptTailMinPrefill inputs.
 const (
 	promptTail           = 4
-	promptTailMinPrefill = 512
+	promptTailMinPrefill = 4096
 )
 
 // keepFinishedInputs records on seq's slot the inputs this batch processes for
