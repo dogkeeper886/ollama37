@@ -1,10 +1,9 @@
 #include "mmid-k80.cuh"
 
-// A block computes MMID_K80_ROWS output rows for up to MMID_K80_SLOTS (token, expert slot) pairs routed to
-// one expert. Each step decodes one 32-value slice of its rows into shared memory and reuses it for every slot;
-// each warp then multiplies a 32-row x 16-slot tile, 4 x 4 outputs per thread.
+// A block computes MMID_K80_ROWS output rows for up to S (token, expert slot) pairs routed to one expert, S
+// being 16 or 32 (#609). Each step decodes one 32-value slice of its rows into shared memory and reuses
+// it for every slot; each warp then multiplies a 32-row x S-slot tile, 4 x S/4 outputs per thread.
 #define MMID_K80_ROWS    128
-#define MMID_K80_SLOTS   16
 #define MMID_K80_SLICE   32
 #define MMID_K80_THREADS 128
 #define MMID_K80_PLAN_THREADS 256
@@ -22,8 +21,8 @@ static __global__ void mmid_k80_count(const char * __restrict__ ids, const int64
 }
 
 // One block: each expert's first slot and tiles, in expert order.
-static __global__ void mmid_k80_plan(const int * __restrict__ counts, const int n_experts, int * __restrict__ cursor,
-        mmid_k80_tile * __restrict__ tiles, int * __restrict__ n_tiles) {
+static __global__ void mmid_k80_plan(const int * __restrict__ counts, const int n_experts, const int tile_slots,
+        int * __restrict__ cursor, mmid_k80_tile * __restrict__ tiles, int * __restrict__ n_tiles) {
     __shared__ int first_slot;
     __shared__ int first_tile;
     if (threadIdx.x == 0) {
@@ -44,7 +43,7 @@ static __global__ void mmid_k80_plan(const int * __restrict__ counts, const int 
                 slot_off[j] = s;
                 tile_off[j] = t;
                 s += cj;
-                t += (cj + MMID_K80_SLOTS - 1) / MMID_K80_SLOTS;
+                t += (cj + tile_slots - 1) / tile_slots;
             }
             first_slot = s;
             first_tile = t;
@@ -52,8 +51,8 @@ static __global__ void mmid_k80_plan(const int * __restrict__ counts, const int 
         __syncthreads();
         if (e < n_experts) {
             cursor[e] = slot_off[threadIdx.x];
-            for (int i = 0; i*MMID_K80_SLOTS < c; ++i) {
-                tiles[tile_off[threadIdx.x] + i] = { e, slot_off[threadIdx.x] + i*MMID_K80_SLOTS, min(MMID_K80_SLOTS, c - i*MMID_K80_SLOTS) };
+            for (int i = 0; i*tile_slots < c; ++i) {
+                tiles[tile_off[threadIdx.x] + i] = { e, slot_off[threadIdx.x] + i*tile_slots, min(tile_slots, c - i*tile_slots) };
             }
         }
         __syncthreads();
@@ -157,12 +156,69 @@ template <> struct mmid_k80_raw<GGML_TYPE_Q6_K> {
     }
 };
 
-template <ggml_type type>
+// q5_1: one 32-value slice is one block; value i takes nibble i%16 of qs and bit i of qh (#609).
+template <> struct mmid_k80_raw<GGML_TYPE_Q5_1> {
+    uint32_t qs[4], qh;
+    half2    dm;
+
+    __device__ __forceinline__ void load(const char * __restrict__ row, const int j) {
+        const block_q5_1 * b = (const block_q5_1 *) row + j;
+        const uint32_t * q = (const uint32_t *) b->qs;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            qs[i] = q[i];
+        }
+        qh = *(const uint32_t *) b->qh;
+        dm = b->dm;
+    }
+
+    __device__ __forceinline__ void decode(float * w) const {
+        const float2 f = __half22float2(dm);
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            const uint32_t q  = (qs[i/4] >> (8*(i % 4))) & 0xFF;
+            const uint32_t lo = (q & 0xF)  | (((qh >> i)        & 1) << 4);
+            const uint32_t hi = (q >> 4)   | (((qh >> (i + 16)) & 1) << 4);
+            w[i]      = fmaf(f.x, mmid_k80_magic(lo), f.y);
+            w[i + 16] = fmaf(f.x, mmid_k80_magic(hi), f.y);
+        }
+    }
+};
+
+// q8_0: one 32-value slice is one block of signed bytes; block_q8_0 is 2-byte aligned (#609).
+template <> struct mmid_k80_raw<GGML_TYPE_Q8_0> {
+    uint16_t qs[16];
+    half     d;
+
+    __device__ __forceinline__ void load(const char * __restrict__ row, const int j) {
+        const block_q8_0 * b = (const block_q8_0 *) row + j;
+        const uint16_t * q = (const uint16_t *) b->qs;
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            qs[i] = q[i];
+        }
+        d = b->d;
+    }
+
+    __device__ __forceinline__ void decode(float * w) const {
+        const float df = __half2float(d);
+#pragma unroll
+        for (int i = 0; i < 32; ++i) {
+            const uint32_t v = ((qs[i/2] >> (8*(i % 2))) & 0xFF) ^ 0x80; // int8 + 128
+            w[i] = df*(mmid_k80_magic(v) - 128.0f);
+        }
+    }
+};
+
+template <ggml_type type, int S>
 static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
         const char * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
         const int * __restrict__ slots, const mmid_k80_tile * __restrict__ tiles, const int * __restrict__ n_tiles,
         const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used, const int ne11,
         const int64_t y_nb1, const int64_t y_nb2, const int64_t dst_nb1, const int64_t dst_nb2) {
+    static_assert(S == 16 || S == 32, "a tile holds 16 or 32 slots");
+    constexpr int P  = S/16; // slots each thread loads, 4 values each
+    constexpr int SJ = S/4;  // slots each thread computes
     if ((int) blockIdx.y >= *n_tiles) {
         return;
     }
@@ -171,24 +227,32 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
     const int row0 = blockIdx.x*MMID_K80_ROWS;
 
     __shared__ float ws[MMID_K80_SLICE][MMID_K80_ROWS];
-    __shared__ float xs[MMID_K80_SLICE][MMID_K80_SLOTS];
+    __shared__ float xs[MMID_K80_SLICE][S];
 
-    // decode: thread -> one row's whole slice; load: thread -> (slot, 4 values)
+    // decode: thread -> one row's whole slice; load: thread -> P slots (ls, ls + 16, ...), 4 values each
     const char * wrow = x + tile.expert*expert_nb + (row0 + tid)*row_nb;
     const int ls = tid / 8, lk = (tid % 8)*4;
-    const float * yrow = nullptr;
-    if (ls < tile.n) {
-        const int s = slots[tile.first + ls];
-        yrow = y + (s / n_used)*y_nb2 + ((s % n_used) % ne11)*y_nb1;
+    const float * yrow[P];
+#pragma unroll
+    for (int p = 0; p < P; ++p) {
+        yrow[p] = nullptr;
+        if (ls + 16*p < tile.n) {
+            const int s = slots[tile.first + ls + 16*p];
+            yrow[p] = y + (s / n_used)*y_nb2 + ((s % n_used) % ne11)*y_nb1;
+        }
     }
-    // compute: each warp a 32-row x 16-slot tile, each thread 4 rows x 4 slots
+    // compute: each warp a 32-row x S-slot tile, each thread 4 rows x SJ slots
     const int lane = tid % WARP_SIZE;
-    const int cr = (tid / WARP_SIZE)*32 + (lane % 8)*4, cs = (lane / 8)*4;
-    float acc[4][4] = {};
+    const int cr = (tid / WARP_SIZE)*32 + (lane % 8)*4, cs = (lane / 8)*SJ;
+    float acc[4][SJ] = {};
 
     mmid_k80_raw<type> raw;
     raw.load(wrow, 0);
-    float4 xv = yrow ? *(const float4 *) (yrow + lk) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 xv[P];
+#pragma unroll
+    for (int p = 0; p < P; ++p) {
+        xv[p] = yrow[p] ? *(const float4 *) (yrow[p] + lk) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
 
     for (int kb = 0; kb < K; kb += MMID_K80_SLICE) {
         float w[MMID_K80_SLICE];
@@ -197,25 +261,35 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
         for (int i = 0; i < MMID_K80_SLICE; ++i) {
             ws[i][tid] = w[i];
         }
-        xs[lk + 0][ls] = xv.x;
-        xs[lk + 1][ls] = xv.y;
-        xs[lk + 2][ls] = xv.z;
-        xs[lk + 3][ls] = xv.w;
+#pragma unroll
+        for (int p = 0; p < P; ++p) {
+            xs[lk + 0][ls + 16*p] = xv[p].x;
+            xs[lk + 1][ls + 16*p] = xv[p].y;
+            xs[lk + 2][ls + 16*p] = xv[p].z;
+            xs[lk + 3][ls + 16*p] = xv[p].w;
+        }
         __syncthreads();
         if (kb + MMID_K80_SLICE < K) { // the next slice's loads overlap this slice's FMAs
             raw.load(wrow, kb/MMID_K80_SLICE + 1);
-            xv = yrow ? *(const float4 *) (yrow + kb + MMID_K80_SLICE + lk) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll
+            for (int p = 0; p < P; ++p) {
+                xv[p] = yrow[p] ? *(const float4 *) (yrow[p] + kb + MMID_K80_SLICE + lk) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
         }
 #pragma unroll
         for (int k = 0; k < MMID_K80_SLICE; ++k) {
             const float4 a = *(const float4 *) &ws[k][cr];
-            const float4 c = *(const float4 *) &xs[k][cs];
             const float av[4] = {a.x, a.y, a.z, a.w};
-            const float cv[4] = {c.x, c.y, c.z, c.w};
+            float cv[SJ];
+#pragma unroll
+            for (int j = 0; j < SJ; j += 4) {
+                const float4 c = *(const float4 *) &xs[k][cs + j];
+                cv[j] = c.x; cv[j + 1] = c.y; cv[j + 2] = c.z; cv[j + 3] = c.w;
+            }
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < SJ; ++j) {
                     acc[i][j] = fmaf(av[i], cv[j], acc[i][j]);
                 }
             }
@@ -224,7 +298,7 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
     }
 
 #pragma unroll
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < SJ; ++j) {
         if (cs + j < tile.n) {
             const int s = slots[tile.first + cs + j];
             float * d = dst + (s / n_used)*dst_nb2 + (s % n_used)*dst_nb1 + row0 + cr;
@@ -233,17 +307,49 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
     }
 }
 
+// The fewest tokens at which this path beats ggml's per-expert mat-vecs, per weight type; 0 for a type it
+// does not decode.
+static int mmid_k80_min_tokens(const ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_Q4_K: return 64;
+        case GGML_TYPE_Q6_K: return 128;
+        case GGML_TYPE_Q5_1: return 64;
+        case GGML_TYPE_Q8_0: return 64;
+        default:             return 0;
+    }
+}
+
+// The alignment the rows need: q4_K and q5_1 read quants as uint32, q8_0 as uint16.
+static int mmid_k80_align(const ggml_type type) {
+    return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_1 ? 4 : type == GGML_TYPE_Q8_0 ? 2 : 1;
+}
+
 bool ggml_cuda_should_use_mmid_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, int cc) {
+    const int min_tokens = mmid_k80_min_tokens(src0->type);
     return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
-        && (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K)
+        && min_tokens > 0 && dst->ne[2] >= min_tokens
         && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32
-        && dst->ne[2] >= (src0->type == GGML_TYPE_Q4_K ? 64 : 128) // below this ggml's per-expert mat-vecs win
         && src0->ne[3] == 1 && src1->ne[3] == 1
-        && src0->ne[0] % QK_K == 0 && src0->ne[1] % MMID_K80_ROWS == 0
+        && src0->ne[0] % ggml_blck_size(src0->type) == 0 && src0->ne[0] % MMID_K80_SLICE == 0
+        && src0->ne[1] % MMID_K80_ROWS == 0
         && (src1->ne[1] == 1 || src1->ne[1] == ids->ne[0])
         && ggml_is_contiguous(src0) && ggml_is_contiguous(dst) && (uintptr_t) dst->data % 16 == 0 // dst is written as float4
         && src1->nb[0] == sizeof(float) && src1->nb[1] % 16 == 0 && src1->nb[2] % 16 == 0 && (uintptr_t) src1->data % 16 == 0
-        && (src0->type != GGML_TYPE_Q4_K || (src0->nb[1] % 4 == 0 && (uintptr_t) src0->data % 4 == 0)); // q4_K reads quants as uint32
+        && src0->nb[1] % mmid_k80_align(src0->type) == 0 && (uintptr_t) src0->data % mmid_k80_align(src0->type) == 0;
+}
+
+// Slots per tile: 32 once an expert averages 24 tokens, else 16. 64 measured slower at every batch: its 181+
+// registers cut the blocks per SM. GGML_K80_MMID_SLOTS=16|32 overrides the choice for measurements.
+static int mmid_k80_tile_slots(const int n_slots, const int n_experts) {
+    static const int forced = [] {
+        const char * v = getenv("GGML_K80_MMID_SLOTS");
+        const int s = v ? atoi(v) : 0;
+        return s == 16 || s == 32 ? s : 0;
+    }();
+    if (forced) {
+        return forced;
+    }
+    return n_slots / n_experts >= 24 ? 32 : 16;
 }
 
 void ggml_cuda_mul_mat_id_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
@@ -251,7 +357,8 @@ void ggml_cuda_mul_mat_id_k80(ggml_backend_cuda_context & ctx, const ggml_tensor
     const int n_used    = ids->ne[0];
     const int n_tokens  = ids->ne[1];
     const int n_slots   = n_used*n_tokens;
-    const int max_tiles = (n_slots + MMID_K80_SLOTS - 1)/MMID_K80_SLOTS + n_experts;
+    const int S         = mmid_k80_tile_slots(n_slots, n_experts);
+    const int max_tiles = (n_slots + S - 1)/S + n_experts;
     cudaStream_t stream = ctx.stream();
 
     ggml_cuda_pool_alloc<int> counts(ctx.pool(), 2*n_experts + 1 + n_slots);
@@ -263,19 +370,23 @@ void ggml_cuda_mul_mat_id_k80(ggml_backend_cuda_context & ctx, const ggml_tensor
     CUDA_CHECK(cudaMemsetAsync(counts.get(), 0, n_experts*sizeof(int), stream));
     const int nb = (n_slots + 255)/256;
     mmid_k80_count<<<nb, 256, 0, stream>>>((const char *) ids->data, ids->nb[0], ids->nb[1], n_used, n_tokens, counts.get());
-    mmid_k80_plan<<<1, MMID_K80_PLAN_THREADS, 0, stream>>>(counts.get(), n_experts, cursor, tiles.get(), n_tiles);
+    mmid_k80_plan<<<1, MMID_K80_PLAN_THREADS, 0, stream>>>(counts.get(), n_experts, S, cursor, tiles.get(), n_tiles);
     mmid_k80_scatter<<<nb, 256, 0, stream>>>((const char *) ids->data, ids->nb[0], ids->nb[1], n_used, n_tokens, cursor, slots);
 
     const dim3 grid(src0->ne[1]/MMID_K80_ROWS, max_tiles);
     const int64_t fs = sizeof(float);
-    if (src0->type == GGML_TYPE_Q4_K) {
-        mmid_k80_gemm<GGML_TYPE_Q4_K><<<grid, MMID_K80_THREADS, 0, stream>>>((const char *) src0->data, (const float *) src1->data,
-            (float *) dst->data, slots, tiles.get(), n_tiles, src0->ne[0], src0->nb[1], src0->nb[2], n_used, src1->ne[1],
-            src1->nb[1]/fs, src1->nb[2]/fs, dst->nb[1]/fs, dst->nb[2]/fs);
-    } else {
-        mmid_k80_gemm<GGML_TYPE_Q6_K><<<grid, MMID_K80_THREADS, 0, stream>>>((const char *) src0->data, (const float *) src1->data,
-            (float *) dst->data, slots, tiles.get(), n_tiles, src0->ne[0], src0->nb[1], src0->nb[2], n_used, src1->ne[1],
-            src1->nb[1]/fs, src1->nb[2]/fs, dst->nb[1]/fs, dst->nb[2]/fs);
+#define MMID_K80_GEMM(T, S) mmid_k80_gemm<T, S><<<grid, MMID_K80_THREADS, 0, stream>>>((const char *) src0->data, \
+        (const float *) src1->data, (float *) dst->data, slots, tiles.get(), n_tiles, src0->ne[0], src0->nb[1], src0->nb[2], \
+        n_used, src1->ne[1], src1->nb[1]/fs, src1->nb[2]/fs, dst->nb[1]/fs, dst->nb[2]/fs)
+#define MMID_K80_GEMM_S(T) if (S == 32) { MMID_K80_GEMM(T, 32); } else { MMID_K80_GEMM(T, 16); }
+    switch (src0->type) {
+        case GGML_TYPE_Q4_K: MMID_K80_GEMM_S(GGML_TYPE_Q4_K); break;
+        case GGML_TYPE_Q6_K: MMID_K80_GEMM_S(GGML_TYPE_Q6_K); break;
+        case GGML_TYPE_Q5_1: MMID_K80_GEMM_S(GGML_TYPE_Q5_1); break;
+        case GGML_TYPE_Q8_0: MMID_K80_GEMM_S(GGML_TYPE_Q8_0); break;
+        default: GGML_ABORT("mmid_k80: unsupported type %s", ggml_type_name(src0->type));
     }
+#undef MMID_K80_GEMM_S
+#undef MMID_K80_GEMM
     CUDA_CHECK(cudaGetLastError());
 }
