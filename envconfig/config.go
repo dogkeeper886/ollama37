@@ -254,6 +254,9 @@ var (
 	// CacheRAM is the host memory, in MiB, each loaded model may fill with prompt
 	// caches saved from slots that another prompt took; 0 turns them off.
 	CacheRAM = Uint("OLLAMA_CACHE_RAM", 4096)
+	// AttnChunkMiB caps, in MiB, the attention scores one chunk of query rows holds
+	// without flash attention; 0 runs the whole batch at once (#609).
+	AttnChunkMiB = Uint("OLLAMA_ATTN_CHUNK_MIB", 256)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {

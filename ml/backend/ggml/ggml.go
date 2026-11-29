@@ -29,6 +29,7 @@ import (
 	"unicode"
 	"unsafe"
 
+	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/format"
 	"github.com/ollama/ollama/fs"
 	fsggml "github.com/ollama/ollama/fs/ggml"
@@ -120,6 +121,10 @@ type Backend struct {
 	btDeviceMemory map[C.ggml_backend_buffer_type_t]*ml.DeviceMemory
 
 	flashAttention bool
+
+	// attnScoreBytes caps the attention scores one query chunk holds without flash
+	// attention; 0 runs every query row at once (#609).
+	attnScoreBytes int64
 
 	// gatedDeltaStep enables the fused Gated DeltaNet decode op (#571): every GPU is CUDA below cc 5.0 (Kepler)
 	gatedDeltaStep bool
@@ -480,6 +485,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		tensorSources:     sources,
 		allocMemory:       params.AllocMemory,
 		flashAttention:    params.FlashAttention,
+		attnScoreBytes:    int64(envconfig.AttnChunkMiB()) << 20,
 		gatedDeltaStep:    keplerOnly,
 		meta:              meta,
 		tensorLoadTargets: targets,
@@ -1906,6 +1912,10 @@ func (t *Tensor) ScaledDotProductAttention(ctx ml.Context, key, value, mask, sin
 		C.ggml_flash_attn_ext_set_prec(kqv, C.GGML_PREC_F32)
 		return &Tensor{b: t.b, t: kqv}
 	} else {
+		if chunk := t.b.attnQueryChunk(key.Dim(1), query.Dim(1), query.Dim(2)); chunk < query.Dim(1) {
+			return chunkedAttention(ctx, query.(*Tensor), key, value, kqMask, sinks, scale, chunk)
+		}
+
 		kq := key.MulmatFullPrec(ctx, query)
 		kq = &Tensor{
 			b: t.b,
@@ -1918,6 +1928,45 @@ func (t *Tensor) ScaledDotProductAttention(ctx ml.Context, key, value, mask, sin
 		kqv := value.Mulmat(ctx, kq)
 		return kqv.Permute(ctx, 0, 2, 1, 3).Contiguous(ctx)
 	}
+}
+
+// attnQueryChunk returns how many query rows one chunk of attention without
+// flash attention may hold: its F32 scores, keys x rows x heads, stay under
+// attnScoreBytes. It returns all rows when chunking is off or not needed.
+func (b *Backend) attnQueryChunk(keys, rows, heads int) int {
+	if b.attnScoreBytes == 0 || keys*heads == 0 {
+		return rows
+	}
+	chunk := int(b.attnScoreBytes/int64(4*keys*heads)) / 32 * 32
+	return min(max(chunk, 32), rows)
+}
+
+// chunkedAttention is attention without flash attention, run on query rows a
+// chunk at a time so one chunk's scores, not the whole batch's, sit in memory
+// (#609). Query rows are independent, so the result is the same.
+func chunkedAttention(ctx ml.Context, query *Tensor, key, value ml.Tensor, mask *C.struct_ggml_tensor, sinks ml.Tensor, scale float64, chunk int) ml.Tensor {
+	c := ctx.(*Context).ctx
+	q := query.t
+	var out ml.Tensor
+	for q0 := 0; q0 < int(q.ne[1]); q0 += chunk {
+		n := C.int64_t(min(chunk, int(q.ne[1])-q0))
+		qc := &Tensor{b: query.b, t: C.ggml_view_4d(c, q, q.ne[0], n, q.ne[2], q.ne[3], q.nb[1], q.nb[2], q.nb[3], C.size_t(q0)*q.nb[1])}
+		var mc *C.struct_ggml_tensor
+		if mask != nil {
+			mc = C.ggml_view_4d(c, mask, mask.ne[0], n, mask.ne[2], mask.ne[3], mask.nb[1], mask.nb[2], mask.nb[3], C.size_t(q0)*mask.nb[1])
+		}
+		kq := &Tensor{b: query.b, t: C.ggml_soft_max_ext(c, key.MulmatFullPrec(ctx, qc).(*Tensor).t, mc, C.float(scale), 0)}
+		if sinks != nil {
+			C.ggml_soft_max_add_sinks(kq.t, sinks.(*Tensor).t)
+		}
+		part := value.Mulmat(ctx, kq).Permute(ctx, 0, 2, 1, 3).Contiguous(ctx)
+		if out == nil {
+			out = part
+		} else {
+			out = out.Concat(ctx, part, 2)
+		}
+	}
+	return out
 }
 
 func (t *Tensor) Duplicate(ctx ml.Context) ml.Tensor {

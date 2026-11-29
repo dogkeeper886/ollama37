@@ -261,6 +261,10 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 	// clampBatch only ever LOWERS the batch: 512 by default, 256 above hi256, 128 above hi128
 	// (hi128 == 0 disables the 128 tier). A smaller explicit num_batch is kept as-is.
 	clampBatch := func(hi256, hi128 int) {
+		// Chunked attention bounds the score buffer by itself (#609).
+		if envconfig.AttnChunkMiB() > 0 {
+			return
+		}
 		maxBatch := 512
 		if opts.NumCtx > hi256 {
 			maxBatch = 256
@@ -288,6 +292,14 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 		clampBatch(32768, 131072) // ≤32k→512(1d) · ≤128k→256(1–2d) · >128k→128(2d) — 192k: 128 decodes faster at equal 2d (5.36 vs 5.23, 2 runs)
 	case architecture == "gptoss" || architecture == "gpt-oss": // gpt-oss:20b (#453; #458 fewest-dies re-tune, run 29482994550)
 		clampBatch(32768, 32768) // ≤32k→512 · >32k→128 — fewest dies: 128=2d beats 256=3–4d, +7–9% t/s @64k/96k
+	}
+
+	// With chunked attention the score buffer no longer grows with the batch, and a MoE model's
+	// experts each get more tokens per matmul at a bigger one: at 16K, 1024 prefills 4 % (gemma4:26b)
+	// and 10 % (ornith-1.5:35b) faster than 512, for about 0.3 GiB more per die (#609).
+	if envconfig.AttnChunkMiB() > 0 && opts.NumBatch == 512 && f.KV().Uint("expert_count") > 0 &&
+		(architecture == "qwen35moe" || architecture == "gemma4") {
+		opts.NumBatch = min(1024, opts.NumCtx)
 	}
 
 	slog.Debug("using batch size for model",
