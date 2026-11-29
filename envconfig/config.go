@@ -251,6 +251,9 @@ var (
 	MaxRunners = Uint("OLLAMA_MAX_LOADED_MODELS", 0)
 	// MaxQueue sets the maximum number of queued requests. MaxQueue can be configured via the OLLAMA_MAX_QUEUE environment variable.
 	MaxQueue = Uint("OLLAMA_MAX_QUEUE", 512)
+	// AttnChunkMiB caps, in MiB, the attention scores one chunk of query rows holds
+	// without flash attention; 0 runs the whole batch at once (#609).
+	AttnChunkMiB = Uint("OLLAMA_ATTN_CHUNK_MIB", 256)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {
