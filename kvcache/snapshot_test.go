@@ -1,12 +1,16 @@
 package kvcache
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
+	"os"
 	"slices"
 	"testing"
 
+	fsggml "github.com/ollama/ollama/fs/ggml"
 	"github.com/ollama/ollama/ml"
+	_ "github.com/ollama/ollama/ml/backend/ggml"
 	"github.com/ollama/ollama/model/input"
 )
 
@@ -138,5 +142,106 @@ func TestCausalSnapshotResumable(t *testing.T) {
 	full := &causalSnapshot{first: 0, n: 50, window: math.MaxInt32}
 	if !full.Resumable(1) || !full.Resumable(50) || full.Resumable(51) {
 		t.Errorf("full-attention snapshot resumes at 1..50 only")
+	}
+}
+
+// testBackendPermuted is a CPU ggml backend, whose cache stores permuted values
+// as the K80's does without flash attention.
+func testBackendPermuted(t *testing.T) ml.Backend {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "*.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := fsggml.WriteGGUF(f, fsggml.KV{"general.architecture": "test", "test.block_count": uint32(1)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := ml.NewBackend(f.Name(), ml.BackendParams{AllocMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	return b
+}
+
+// #621: two sequences that decode together take alternating cells. Their snapshot
+// holds the same bytes as one of consecutive cells, from one copy of the keys and one
+// of the values.
+func TestCausalSnapshotAlternating(t *testing.T) {
+	const n, dim, heads = 800, 4, 2
+	b := testBackendPermuted(t)
+
+	// snapshot stores n positions of sequence 0, one cell at a time, each followed by
+	// a cell of sequence 1 when alternate is set.
+	snapshot := func(alternate bool) *causalSnapshot {
+		cache := NewCausalCache(nil)
+		cache.Init(b, ml.DTypeF16, 2, n, 1)
+		t.Cleanup(cache.Close)
+		put := func(seq int, pos int32) {
+			ctx := b.NewContext()
+			defer ctx.Close()
+			if err := cache.StartForward(ctx, input.Batch{Positions: []int32{pos}, Sequences: []int{seq}}, false); err != nil {
+				t.Fatal(err)
+			}
+			cache.SetLayer(0)
+			k, v := make([]float32, dim*heads), make([]float32, dim*heads)
+			for i := range k {
+				k[i], v[i] = float32(seq)*1024+float32(pos)+float32(i)/16, -k[i]-float32(pos)
+			}
+			cache.Put(ctx, ctx.Input().FromFloats(k, dim, heads, 1), ctx.Input().FromFloats(v, dim, heads, 1))
+			ctx.Compute()
+		}
+		for p := range int32(n) {
+			put(0, p)
+			if alternate {
+				put(1, p)
+			}
+		}
+		snap, err := cache.Snapshot(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap.(*causalSnapshot)
+	}
+
+	want, got := snapshot(false), snapshot(true)
+	if want.Runs() != 1 || got.Runs() != n {
+		t.Fatalf("runs = %d and %d, want 1 and %d", want.Runs(), got.Runs(), n)
+	}
+	if len(want.k[0]) != 2*n*dim*heads || len(want.v[0]) != 2*n*dim*heads {
+		t.Fatalf("snapshot of %d cells holds %d and %d bytes", n, len(want.k[0]), len(want.v[0]))
+	}
+	if !bytes.Equal(got.k[0], want.k[0]) || !bytes.Equal(got.v[0], want.v[0]) {
+		t.Fatal("alternating cells give other bytes than consecutive ones")
+	}
+}
+
+// #621: the copies a snapshot makes do not grow with the runs of cells.
+func TestCausalSnapshotCopies(t *testing.T) {
+	for _, alternate := range []bool{false, true} {
+		cache := NewCausalCache(nil)
+		cache.Init(&testBackend{}, ml.DTypeF16, 2, 64, 1)
+		for p := range int32(20) {
+			fill(t, cache, 0, p, p+1)
+			if alternate {
+				fill(t, cache, 1, p, p+1)
+			}
+		}
+		want := held(cache, 0)
+		testCopies = 0
+		snap, err := cache.Snapshot(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if testCopies != 2 {
+			t.Fatalf("alternate=%v: %d copies, want 2", alternate, testCopies)
+		}
+		if err := cache.RestoreSnapshot(0, snap); err != nil {
+			t.Fatal(err)
+		}
+		if got := held(cache, 0); !slices.Equal(got, want) {
+			t.Fatalf("alternate=%v: restored %v, want %v", alternate, got, want)
+		}
 	}
 }

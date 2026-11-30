@@ -17,6 +17,7 @@ type fakeSnapshot struct {
 func (s fakeSnapshot) Len() int32               { return s.n }
 func (s fakeSnapshot) Resumable(pos int32) bool { return pos == s.n || s.anywhere && pos < s.n }
 func (s fakeSnapshot) Size() int64              { return int64(s.n) * 1000 }
+func (s fakeSnapshot) Runs() int                { return 1 }
 
 // snapCache records the slots it saves and restores.
 type snapCache struct {

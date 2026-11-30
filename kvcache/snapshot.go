@@ -18,6 +18,8 @@ type Snapshot interface {
 	Resumable(pos int32) bool
 	// Size is the host memory the snapshot takes, in bytes.
 	Size() int64
+	// Runs is how many stretches of cells held the positions.
+	Runs() int
 }
 
 // SnapshotCache optionally copies a sequence's cache to host memory and back.
@@ -38,6 +40,7 @@ var (
 type causalSnapshot struct {
 	first  int32
 	n      int
+	runs   int   // stretches of cells the positions were spread over
 	window int32 // the sliding window, math.MaxInt32 without one
 	k, v   map[int][]byte
 	size   int64
@@ -45,6 +48,7 @@ type causalSnapshot struct {
 
 func (s *causalSnapshot) Len() int32  { return s.first + int32(s.n) }
 func (s *causalSnapshot) Size() int64 { return s.size }
+func (s *causalSnapshot) Runs() int   { return s.runs }
 
 // Resumable matches Causal.CanResume: the window ending at pos must lie in the
 // positions held.
@@ -95,7 +99,20 @@ func (c *Causal) Snapshot(seq int) (Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &causalSnapshot{first: first, n: n, window: c.swaWindowSize, k: make(map[int][]byte), v: make(map[int][]byte)}
+	s := &causalSnapshot{first: first, n: n, runs: len(runs), window: c.swaWindowSize, k: make(map[int][]byte), v: make(map[int][]byte)}
+
+	// A copy of permuted values moves the whole span between their rows, however few
+	// cells it takes. Past two runs, the number a sliding window wraps into, each layer
+	// is read once, from the first cell to the last, and packed in host memory (#621).
+	blocks, held := runs, n
+	if len(runs) > 2 {
+		lo, hi := runs[0].cell, 0
+		for _, r := range runs {
+			lo, hi = min(lo, r.cell), max(hi, r.cell+r.n)
+		}
+		held = hi - lo
+		blocks = []cellRun{{cell: lo, n: held}}
+	}
 
 	for layer, key := range c.keys {
 		value := c.values[layer]
@@ -109,22 +126,22 @@ func (c *Causal) Snapshot(seq int) (Snapshot, error) {
 		ctx := c.backend.NewContext()
 		kHeadDim, numKVHeads := key.Dim(0), key.Dim(1)
 		kRow := key.Stride(2)
-		hostK := ctx.Input().Empty(key.DType(), kHeadDim*numKVHeads*n)
+		hostK := ctx.Input().Empty(key.DType(), kHeadDim*numKVHeads*held)
 		var hostV ml.Tensor
 		if c.config.PermutedV {
 			vHeadDim, elem := value.Dim(1), value.Stride(0)
-			hostV = ctx.Input().Empty(value.DType(), n, vHeadDim*numKVHeads)
-			for _, r := range runs {
+			hostV = ctx.Input().Empty(value.DType(), held, vHeadDim*numKVHeads)
+			for _, r := range blocks {
 				ctx.Forward(
 					key.View(ctx, kRow*r.cell, kHeadDim*numKVHeads*r.n).Copy(ctx, hostK.View(ctx, kRow*r.off, kHeadDim*numKVHeads*r.n)),
 					value.View(ctx, elem*r.cell, r.n, len(c.cells)*elem, vHeadDim*numKVHeads).
-						Copy(ctx, hostV.View(ctx, elem*r.off, r.n, n*elem, vHeadDim*numKVHeads)),
+						Copy(ctx, hostV.View(ctx, elem*r.off, r.n, held*elem, vHeadDim*numKVHeads)),
 				)
 			}
 		} else {
 			vHeadDim, vRow := value.Dim(0), value.Stride(2)
-			hostV = ctx.Input().Empty(value.DType(), vHeadDim*numKVHeads*n)
-			for _, r := range runs {
+			hostV = ctx.Input().Empty(value.DType(), vHeadDim*numKVHeads*held)
+			for _, r := range blocks {
 				ctx.Forward(
 					key.View(ctx, kRow*r.cell, kHeadDim*numKVHeads*r.n).Copy(ctx, hostK.View(ctx, kRow*r.off, kHeadDim*numKVHeads*r.n)),
 					value.View(ctx, vRow*r.cell, vHeadDim*numKVHeads*r.n).Copy(ctx, hostV.View(ctx, vRow*r.off, vHeadDim*numKVHeads*r.n)),
@@ -133,10 +150,31 @@ func (c *Causal) Snapshot(seq int) (Snapshot, error) {
 		}
 		ctx.Compute(hostK, hostV)
 		s.k[layer], s.v[layer] = hostK.Bytes(), hostV.Bytes()
+		if len(runs) > 2 {
+			vRows, vPiece := 1, value.Stride(2)
+			if c.config.PermutedV {
+				vRows, vPiece = value.Dim(1)*numKVHeads, value.Stride(0)
+			}
+			s.k[layer] = packRuns(s.k[layer], runs, blocks[0].cell, held, n, 1, kRow)
+			s.v[layer] = packRuns(s.v[layer], runs, blocks[0].cell, held, n, vRows, vPiece)
+		}
 		ctx.Close()
 		s.size += int64(len(s.k[layer]) + len(s.v[layer]))
 	}
 	return s, nil
+}
+
+// packRuns gathers the runs' cells, in position order, from rows of span cells that
+// start at cell lo; a cell takes piece bytes of each row.
+func packRuns(b []byte, runs []cellRun, lo, span, n, rows, piece int) []byte {
+	out := make([]byte, rows*n*piece)
+	for row := range rows {
+		from, to := b[row*span*piece:], out[row*n*piece:]
+		for _, r := range runs {
+			copy(to[r.off*piece:(r.off+r.n)*piece], from[(r.cell-lo)*piece:])
+		}
+	}
+	return out
 }
 
 // freeBlock returns the first cell of n free consecutive cells.
@@ -209,6 +247,7 @@ type recurrentSnapshot struct {
 
 func (s *recurrentSnapshot) Len() int32  { return s.kv.Len() }
 func (s *recurrentSnapshot) Size() int64 { return s.size }
+func (s *recurrentSnapshot) Runs() int   { return s.kv.Runs() }
 
 // Resumable: the state holds only its last position.
 func (s *recurrentSnapshot) Resumable(pos int32) bool { return pos == s.Len() }
@@ -324,6 +363,14 @@ func (s *wrapperSnapshot) Size() int64 {
 		size += p.Size()
 	}
 	return size
+}
+
+func (s *wrapperSnapshot) Runs() int {
+	var runs int
+	for _, p := range s.parts {
+		runs = max(runs, p.Runs())
+	}
+	return runs
 }
 
 func (c *WrapperCache) Snapshot(seq int) (Snapshot, error) {
