@@ -70,6 +70,9 @@ type Causal struct {
 	// maps from sequence to the range of locations where it is stored in the cache
 	cellRanges map[int]cellRange
 
+	// maps from sequence to the position whose sliding window is kept (see WindowCache)
+	kept map[int]int32
+
 	// ** cache data storage **
 
 	shiftFn      shiftFn
@@ -182,6 +185,7 @@ func (c *Causal) Init(backend ml.Backend, dtype ml.DType, maxSequences, capacity
 
 	c.DType = dtype
 	c.cellRanges = make(map[int]cellRange)
+	c.kept = make(map[int]int32)
 	c.backend = backend
 	c.maxBatch = maxBatch
 }
@@ -334,9 +338,16 @@ func (c *Causal) updateSlidingWindow() {
 
 		newRange := newRange()
 
+		// the kept window's cells come out of the memory
+		memory, keepFrom, keepTo := c.swaMemorySize, int32(0), int32(0)
+		if pos, ok := c.kept[seq]; ok {
+			keepFrom, keepTo = pos-c.swaWindowSize-keepSlack, pos
+			memory -= c.swaWindowSize + keepSlack
+		}
+
 		for i := oldRange.min; i <= oldRange.max; i++ {
 			if slices.Contains(c.cells[i].sequences, seq) {
-				if c.cells[i].pos < lowest.pos-c.swaMemorySize {
+				if pos := c.cells[i].pos; pos < lowest.pos-memory && (pos < keepFrom || pos >= keepTo) {
 					c.cells[i].sequences = slices.DeleteFunc(c.cells[i].sequences, func(s int) bool { return s == seq })
 				} else {
 					newRange.min = min(newRange.min, i)
@@ -352,6 +363,10 @@ func (c *Causal) updateSlidingWindow() {
 		c.cellRanges[seq] = newRange
 	}
 }
+
+// keepSlack is how many positions before a kept window's end a prompt may leave the
+// cache and still resume.
+const keepSlack = 16
 
 func roundDown(length, pad int) int {
 	return (length / pad) * pad
@@ -661,6 +676,35 @@ func (c *Causal) CopyPrefix(srcSeq, dstSeq int, len int32) {
 	}
 
 	c.cellRanges[dstSeq] = seqRange
+
+	delete(c.kept, dstSeq)
+	if pos, ok := c.kept[srcSeq]; ok {
+		c.kept[dstSeq] = min(pos, len)
+	}
+}
+
+// ResumeWindow implements WindowCache.
+func (c *Causal) ResumeWindow(seq int, pos, end int32) int32 {
+	if !c.CanResume(seq, pos) {
+		kept, ok := c.kept[seq]
+		if !ok || kept > pos || !c.CanResume(seq, kept) {
+			kept = 0
+		}
+		pos = kept
+	}
+
+	// what is left of the memory must still hold the window
+	if kept, ok := c.kept[seq]; (!ok || pos <= kept) && c.swaMemorySize != math.MaxInt32 &&
+		c.swaMemorySize >= 2*c.swaWindowSize+keepSlack {
+		c.kept[seq] = end
+	}
+	return pos
+}
+
+// Continues implements WindowCache.
+func (c *Causal) Continues(seq int, pos int32) bool {
+	kept, ok := c.kept[seq]
+	return ok && pos >= kept
 }
 
 func (c *Causal) CanResume(seq int, pos int32) bool {
@@ -677,10 +721,15 @@ func (c *Causal) CanResume(seq int, pos int32) bool {
 	// the window of what we are storing
 	var first int32 = math.MaxInt32
 	var last int32 = -1
+	var held int32 // positions of the window we are storing: a kept window leaves a gap
+	posWindowStart := max(0, pos-c.swaWindowSize)
 	for i := seqRange.min; i <= seqRange.max; i++ {
 		if slices.Contains(c.cells[i].sequences, seq) {
 			first = min(first, c.cells[i].pos)
 			last = max(last, c.cells[i].pos)
+			if c.cells[i].pos >= posWindowStart && c.cells[i].pos < pos {
+				held++
+			}
 		}
 	}
 
@@ -688,8 +737,7 @@ func (c *Causal) CanResume(seq int, pos int32) bool {
 		return false
 	}
 
-	posWindowStart := max(0, pos-c.swaWindowSize)
-	return posWindowStart >= first && pos <= last+1
+	return posWindowStart >= first && pos <= last+1 && held == pos-posWindowStart
 }
 
 func (c *Causal) shift(seq int, beginIndex, offset int32) error {
@@ -768,6 +816,7 @@ func (c *Causal) Remove(seq int, beginIndex, endIndex int32) error {
 	var offset int32
 	if endIndex != math.MaxInt32 {
 		offset = beginIndex - endIndex
+		delete(c.kept, seq) // its positions move
 	}
 
 	seqRange := newRange()

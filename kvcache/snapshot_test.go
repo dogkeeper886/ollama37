@@ -133,13 +133,27 @@ func TestRecurrentSnapshotRoundTrip(t *testing.T) {
 
 // #608: a sliding-window snapshot resumes only where its window still fits.
 func TestCausalSnapshotResumable(t *testing.T) {
-	swa := &causalSnapshot{first: 100, n: 50, window: 10}
+	positions := func(ranges ...[2]int32) (pos []int32) {
+		for _, r := range ranges {
+			for p := r[0]; p < r[1]; p++ {
+				pos = append(pos, p)
+			}
+		}
+		return pos
+	}
+	swa := &causalSnapshot{pos: positions([2]int32{100, 150}), window: 10}
 	for pos, want := range map[int32]bool{150: true, 110: true, 109: false, 151: false} {
 		if got := swa.Resumable(pos); got != want {
 			t.Errorf("SWA Resumable(%d) = %v, want %v", pos, got, want)
 		}
 	}
-	full := &causalSnapshot{first: 0, n: 50, window: math.MaxInt32}
+	gap := &causalSnapshot{pos: positions([2]int32{20, 34}, [2]int32{100, 150}), window: 10} // #624
+	for pos, want := range map[int32]bool{30: true, 34: true, 29: false, 35: false, 105: false, 110: true, 150: true} {
+		if got := gap.Resumable(pos); got != want {
+			t.Errorf("SWA with a kept window Resumable(%d) = %v, want %v", pos, got, want)
+		}
+	}
+	full := &causalSnapshot{pos: positions([2]int32{0, 50}), window: math.MaxInt32}
 	if !full.Resumable(1) || !full.Resumable(50) || full.Resumable(51) {
 		t.Errorf("full-attention snapshot resumes at 1..50 only")
 	}
@@ -243,5 +257,37 @@ func TestCausalSnapshotCopies(t *testing.T) {
 		if got := held(cache, 0); !slices.Equal(got, want) {
 			t.Fatalf("alternate=%v: restored %v, want %v", alternate, got, want)
 		}
+	}
+}
+
+// #624: a kept window goes to host memory and back with the rest of its sequence.
+func TestCausalSnapshotKeptWindow(t *testing.T) {
+	const window, memory = 8, 64
+	cache := NewSWAMemCache(window, memory, nil)
+	cache.Init(&testBackend{}, ml.DTypeF16, 2, 1024, 16)
+	cache.ResumeWindow(0, 0, 100)
+	for p := int32(0); p < 280; p += 10 {
+		fill(t, cache, 0, p, p+10)
+	}
+	for p := int32(280); p < 300; p++ {
+		fill(t, cache, 0, p, p+1)
+	}
+	want := held(cache, 0)
+
+	snap, err := cache.Snapshot(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Len() != 300 || !snap.Resumable(100) || snap.Resumable(150) {
+		t.Fatalf("Len %d, resumes at 100 %v, at 150 %v", snap.Len(), snap.Resumable(100), snap.Resumable(150))
+	}
+	if err := cache.RestoreSnapshot(1, snap); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(cache, 1); !slices.Equal(got, want) {
+		t.Fatalf("restored %v, want %v", got, want)
+	}
+	if got := cache.ResumeWindow(1, 100, 200); got != 100 {
+		t.Fatalf("the restored sequence resumes at %d, want 100", got)
 	}
 }

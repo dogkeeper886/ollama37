@@ -161,8 +161,11 @@ func (c *InputCache) LoadCacheSlot(prompt []*input.Input, cachePrompt bool) (*In
 		numPast--
 	}
 
+	common := numPast
 	if c.cache != nil {
-		if numPast > 0 {
+		if wc, ok := c.cache.(kvcache.WindowCache); ok {
+			numPast = wc.ResumeWindow(slot.Id, numPast, int32(len(prompt)))
+		} else if numPast > 0 {
 			// Recurrent caches use checkpoints to pick a safe resume position.
 			if cc, ok := c.cache.(kvcache.CheckpointCache); ok {
 				if restored, ok := cc.PrepareRestore(slot.Id, numPast); ok {
@@ -187,7 +190,7 @@ func (c *InputCache) LoadCacheSlot(prompt []*input.Input, cachePrompt bool) (*In
 	}
 
 	slog.Debug("loading cache slot", "id", slot.Id, "cache", len(slot.Inputs), "prompt", len(prompt),
-		"used", numPast, "remaining", int32(len(prompt))-numPast)
+		"common", common, "used", numPast, "remaining", int32(len(prompt))-numPast)
 
 	slot.Inputs = prompt[:numPast]
 	prompt = prompt[numPast:]
@@ -239,6 +242,13 @@ func (c *InputCache) findBestCacheSlot(prompt []*input.Input) (*InputCacheSlot, 
 	}
 
 	if longest == int32(len(longestSlot.Inputs)) && !longestSlot.InUse {
+		return longestSlot, longest, nil
+	}
+
+	// A prompt that goes on with the slot's conversation from its last turn stays in the
+	// slot: in another, its new cells would come after that turn's old ones, and every
+	// query would read across them (#624).
+	if wc, ok := c.cache.(kvcache.WindowCache); ok && !longestSlot.InUse && wc.Continues(longestSlot.Id, longest) {
 		return longestSlot, longest, nil
 	}
 

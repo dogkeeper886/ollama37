@@ -1,6 +1,7 @@
 package kvcache
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"testing"
@@ -799,4 +800,134 @@ func (t *testTensor) Copy(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
 	testCopies++
 	copy(t2.(*testTensor).data, t.data)
 	return nil
+}
+
+// decode stores positions [from, to) of seq, batch positions at a time.
+func decode(t *testing.T, cache Cache, seq int, from, to, batch int32) {
+	t.Helper()
+	for p := from; p < to; p += batch {
+		n := min(batch, to-p)
+		var pos []int32
+		var seqs []int
+		for i := range n {
+			pos, seqs = append(pos, p+i), append(seqs, seq)
+		}
+		ctx := (&testBackend{}).NewContext()
+		if err := cache.StartForward(ctx, input.Batch{Positions: pos, Sequences: seqs}, false); err != nil {
+			t.Fatal(err)
+		}
+		if w, ok := cache.(*WrapperCache); ok {
+			for i := range w.caches {
+				w.SetLayerType(i)
+				w.SetLayer(i)
+				w.Put(ctx, ctx.Zeros(ml.DTypeF32, 1, 1, int(n)), ctx.Zeros(ml.DTypeF32, 1, 1, int(n)))
+			}
+		} else {
+			cache.SetLayer(0)
+			cache.Put(ctx, ctx.Zeros(ml.DTypeF32, 1, 1, int(n)), ctx.Zeros(ml.DTypeF32, 1, 1, int(n)))
+		}
+	}
+}
+
+// TestResumeWindow covers #624: a chat template drops earlier thinking at the next user
+// message, so the prompt leaves the cache at the end of the turn's first prompt, further
+// back than the sliding window's memory reaches.
+func TestResumeWindow(t *testing.T) {
+	const window, memory, batch = 8, 64, 16
+	newCache := func() *WrapperCache {
+		c := NewWrapperCache(NewSWAMemCache(window, memory, nil), NewCausalCache(nil))
+		c.Init(&testBackend{}, ml.DTypeF16, 2, 1024, batch)
+		return c
+	}
+
+	c := newCache()
+	// the turn's first prompt ends at 100, then replies and tool results follow to 300
+	if got := c.ResumeWindow(0, 0, 100); got != 0 {
+		t.Fatalf("an empty cache resumes at %d", got)
+	}
+	decode(t, c, 0, 0, 100, batch)
+	decode(t, c, 0, 100, 120, 1)
+	for from := int32(120); from < 300; from += 60 { // each extends the cache: the window stays at 100
+		if got := c.ResumeWindow(0, from, from+40); got != from {
+			t.Fatalf("a prompt that extends the cache resumes at %d, want %d", got, from)
+		}
+		decode(t, c, 0, from, from+40, batch)
+		decode(t, c, 0, from+40, from+60, 1)
+	}
+
+	if !c.Continues(0, 100) || !c.Continues(0, 300) || c.Continues(0, 99) || c.Continues(1, 100) {
+		t.Fatal("only a prompt that shares the kept window's end continues its sequence")
+	}
+
+	// the next user message leaves the cache at 100
+	if got := c.ResumeWindow(0, 100, 250); got != 100 {
+		t.Fatalf("a prompt that leaves the cache at 100 resumes at %d", got)
+	}
+	if err := c.Remove(0, 100, math.MaxInt32); err != nil {
+		t.Fatal(err)
+	}
+	decode(t, c, 0, 100, 250, batch)
+	decode(t, c, 0, 250, 400, 1)
+
+	// that prompt's end is the new window; the old one is gone, and a point in between
+	// falls back to nothing held before it
+	for pos, want := range map[int32]int32{100: 0, 251: 250, 250: 250, 247: 247, 399: 399} {
+		cc := *c.caches[0].(*Causal)
+		cc.kept = maps.Clone(cc.kept)
+		if got := cc.ResumeWindow(0, pos, 500); got != want {
+			t.Errorf("resume at %d gives %d, want %d", pos, got, want)
+		}
+	}
+
+	// a fork keeps the window, and the memory stays within what it was before
+	c.CopyPrefix(0, 1, 250)
+	if got := c.ResumeWindow(1, 250, 260); got != 250 {
+		t.Fatalf("a fork resumes at %d, want 250", got)
+	}
+	// a fork that goes on with the same turn keeps that turn's window
+	c.CopyPrefix(0, 1, 399)
+	if got := c.ResumeWindow(1, 399, 420); got != 399 {
+		t.Fatalf("a fork of the whole cache resumes at %d, want 399", got)
+	}
+	decode(t, c, 1, 399, 500, 1)
+	if got := c.ResumeWindow(1, 250, 260); got != 250 {
+		t.Fatalf("a fork resumes at %d after its turn went on, want 250", got)
+	}
+
+	held := 0
+	for _, cell := range c.caches[0].(*Causal).cells {
+		if slices.Contains(cell.sequences, 0) {
+			held++
+		}
+	}
+	if held > memory+batch {
+		t.Fatalf("the sequence holds %d cells, more than its memory of %d and a batch", held, memory)
+	}
+}
+
+// TestResumeWindowShort: a cache whose memory is only its window keeps nothing more.
+func TestResumeWindowShort(t *testing.T) {
+	c := NewSWACache(8, nil)
+	c.Init(&testBackend{}, ml.DTypeF16, 1, 1024, 16)
+	c.ResumeWindow(0, 0, 100)
+	decode(t, c, 0, 0, 100, 16)
+	decode(t, c, 0, 100, 300, 16)
+	if got := c.ResumeWindow(0, 100, 400); got != 0 {
+		t.Fatalf("resumes at %d, want 0", got)
+	}
+}
+
+// TestResumeWindowDefrag: two sequences that keep a window each still find room for every batch.
+func TestResumeWindowDefrag(t *testing.T) {
+	const window, memory, batch = 8, 64, 16
+	c := NewSWAMemCache(window, memory, nil)
+	c.Init(&testBackend{}, ml.DTypeF16, 2, 4096, batch)
+	pos := []int32{0, 0}
+	for turn := range 40 {
+		seq := turn % 2
+		resume := c.ResumeWindow(seq, pos[seq], pos[seq]+50)
+		decode(t, c, seq, resume, pos[seq]+50, batch)
+		decode(t, c, seq, pos[seq]+50, pos[seq]+90, 1)
+		pos[seq] += 90
+	}
 }

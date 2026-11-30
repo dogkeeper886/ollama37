@@ -35,25 +35,31 @@ var (
 	_ SnapshotCache = (*WrapperCache)(nil)
 )
 
-// causalSnapshot holds positions [first, first+n) of every layer's keys and
-// values, laid out as n consecutive cells.
+// causalSnapshot holds a sequence's positions of every layer's keys and values,
+// laid out as consecutive cells. A kept window leaves a gap in the positions.
 type causalSnapshot struct {
-	first  int32
-	n      int
+	pos    []int32
+	kept   int32 // the kept window's end, or 0
 	runs   int   // stretches of cells the positions were spread over
 	window int32 // the sliding window, math.MaxInt32 without one
 	k, v   map[int][]byte
 	size   int64
 }
 
-func (s *causalSnapshot) Len() int32  { return s.first + int32(s.n) }
+func (s *causalSnapshot) Len() int32  { return s.pos[len(s.pos)-1] + 1 }
 func (s *causalSnapshot) Size() int64 { return s.size }
 func (s *causalSnapshot) Runs() int   { return s.runs }
 
 // Resumable matches Causal.CanResume: the window ending at pos must lie in the
 // positions held.
 func (s *causalSnapshot) Resumable(pos int32) bool {
-	return pos <= s.Len() && (s.window == math.MaxInt32 || max(0, pos-s.window) >= s.first)
+	if pos > s.Len() || s.window == math.MaxInt32 {
+		return pos <= s.Len()
+	}
+	start := max(0, pos-s.window)
+	i, ok := slices.BinarySearch(s.pos, start)
+	last := i + int(pos-start) - 1
+	return ok && last < len(s.pos) && (pos == start || s.pos[last] == pos-1)
 }
 
 // cellRun is a stretch of cells that hold consecutive positions of one sequence.
@@ -61,9 +67,9 @@ type cellRun struct {
 	cell, off, n int
 }
 
-// seqRuns returns seq's cells as runs in position order, its first position and
-// its position count. The positions must be consecutive.
-func (c *Causal) seqRuns(seq int) (runs []cellRun, first int32, n int, err error) {
+// seqRuns returns seq's cells as runs in position order, and their positions. Only a
+// sliding window may skip positions.
+func (c *Causal) seqRuns(seq int) (runs []cellRun, pos []int32, err error) {
 	var cells []int
 	for i := range c.cells {
 		if slices.Contains(c.cells[i].sequences, seq) {
@@ -71,21 +77,22 @@ func (c *Causal) seqRuns(seq int) (runs []cellRun, first int32, n int, err error
 		}
 	}
 	if len(cells) == 0 {
-		return nil, 0, 0, ErrNotSupported
+		return nil, nil, ErrNotSupported
 	}
 	slices.SortFunc(cells, func(a, b int) int { return int(c.cells[a].pos - c.cells[b].pos) })
-	first = c.cells[cells[0]].pos
 	for i, cell := range cells {
-		if c.cells[cell].pos != first+int32(i) {
-			return nil, 0, 0, fmt.Errorf("%w: seq %d skips position %d", ErrNotSupported, seq, first+int32(i))
+		p := c.cells[cell].pos
+		if i > 0 && p != pos[i-1]+1 && c.swaWindowSize == math.MaxInt32 {
+			return nil, nil, fmt.Errorf("%w: seq %d skips position %d", ErrNotSupported, seq, pos[i-1]+1)
 		}
+		pos = append(pos, p)
 		if i > 0 && cell == cells[i-1]+1 {
 			runs[len(runs)-1].n++
 		} else {
 			runs = append(runs, cellRun{cell: cell, off: i, n: 1})
 		}
 	}
-	return runs, first, len(cells), nil
+	return runs, pos, nil
 }
 
 // permutedVOK reports whether a permuted value tensor can be cut by cells: a
@@ -95,11 +102,12 @@ func permutedVOK(dtype ml.DType) bool {
 }
 
 func (c *Causal) Snapshot(seq int) (Snapshot, error) {
-	runs, first, n, err := c.seqRuns(seq)
+	runs, pos, err := c.seqRuns(seq)
 	if err != nil {
 		return nil, err
 	}
-	s := &causalSnapshot{first: first, n: n, runs: len(runs), window: c.swaWindowSize, k: make(map[int][]byte), v: make(map[int][]byte)}
+	n := len(pos)
+	s := &causalSnapshot{pos: pos, kept: c.kept[seq], runs: len(runs), window: c.swaWindowSize, k: make(map[int][]byte), v: make(map[int][]byte)}
 
 	// A copy of permuted values moves the whole span between their rows, however few
 	// cells it takes. Past two runs, the number a sliding window wraps into, each layer
@@ -200,11 +208,12 @@ func (c *Causal) RestoreSnapshot(seq int, snap Snapshot) error {
 	if err := c.Remove(seq, 0, math.MaxInt32); err != nil {
 		return err
 	}
-	loc, ok := c.freeBlock(s.n)
+	n := len(s.pos)
+	loc, ok := c.freeBlock(n)
 	if !ok {
 		c.defrag()
-		if loc, ok = c.freeBlock(s.n); !ok {
-			return fmt.Errorf("%w: no %d free cells", ErrKvCacheFull, s.n)
+		if loc, ok = c.freeBlock(n); !ok {
+			return fmt.Errorf("%w: no %d free cells", ErrKvCacheFull, n)
 		}
 	}
 
@@ -215,25 +224,29 @@ func (c *Causal) RestoreSnapshot(seq int, snap Snapshot) error {
 		}
 		ctx := c.backend.NewContext()
 		kHeadDim, numKVHeads := key.Dim(0), key.Dim(1)
-		ctx.Forward(ctx.Input().FromBytes(key.DType(), k, kHeadDim*numKVHeads*s.n).
-			Copy(ctx, key.View(ctx, key.Stride(2)*loc, kHeadDim*numKVHeads*s.n)))
+		ctx.Forward(ctx.Input().FromBytes(key.DType(), k, kHeadDim*numKVHeads*n).
+			Copy(ctx, key.View(ctx, key.Stride(2)*loc, kHeadDim*numKVHeads*n)))
 		if c.config.PermutedV {
 			vHeadDim, elem := value.Dim(1), value.Stride(0)
-			ctx.Forward(ctx.Input().FromBytes(value.DType(), s.v[layer], s.n, vHeadDim*numKVHeads).
-				Copy(ctx, value.View(ctx, elem*loc, s.n, len(c.cells)*elem, vHeadDim*numKVHeads)))
+			ctx.Forward(ctx.Input().FromBytes(value.DType(), s.v[layer], n, vHeadDim*numKVHeads).
+				Copy(ctx, value.View(ctx, elem*loc, n, len(c.cells)*elem, vHeadDim*numKVHeads)))
 		} else {
 			vHeadDim := value.Dim(0)
-			ctx.Forward(ctx.Input().FromBytes(value.DType(), s.v[layer], vHeadDim*numKVHeads*s.n).
-				Copy(ctx, value.View(ctx, value.Stride(2)*loc, vHeadDim*numKVHeads*s.n)))
+			ctx.Forward(ctx.Input().FromBytes(value.DType(), s.v[layer], vHeadDim*numKVHeads*n).
+				Copy(ctx, value.View(ctx, value.Stride(2)*loc, vHeadDim*numKVHeads*n)))
 		}
 		ctx.Compute()
 		ctx.Close()
 	}
 
-	for i := range s.n {
-		c.cells[loc+i] = cacheCell{pos: s.first + int32(i), sequences: []int{seq}}
+	for i, pos := range s.pos {
+		c.cells[loc+i] = cacheCell{pos: pos, sequences: []int{seq}}
 	}
-	c.cellRanges[seq] = cellRange{min: loc, max: loc + s.n - 1}
+	c.cellRanges[seq] = cellRange{min: loc, max: loc + n - 1}
+	delete(c.kept, seq)
+	if s.kept > 0 {
+		c.kept[seq] = s.kept
+	}
 	return nil
 }
 
@@ -268,8 +281,8 @@ func (c *Recurrent) Snapshot(seq int) (Snapshot, error) {
 	}
 	// The state must sit where the attention layers end, or it would resume
 	// on positions they lack.
-	if kvs := kv.(*causalSnapshot); kvs.first != 0 || c.statePos[seq] != kvs.Len() {
-		return nil, fmt.Errorf("%w: state at %d, attention cache at [%d, %d)", ErrNotSupported, c.statePos[seq], kvs.first, kvs.Len())
+	if kvs := kv.(*causalSnapshot); kvs.pos[0] != 0 || c.statePos[seq] != kvs.Len() {
+		return nil, fmt.Errorf("%w: state at %d, attention cache at [%d, %d)", ErrNotSupported, c.statePos[seq], kvs.pos[0], kvs.Len())
 	}
 	s := &recurrentSnapshot{kv: kv.(*causalSnapshot), conv: make(map[int][]byte), recurrent: make(map[int][]byte), size: kv.Size()}
 
