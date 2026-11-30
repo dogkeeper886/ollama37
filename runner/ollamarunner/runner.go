@@ -547,7 +547,7 @@ func (s *Server) forwardBatch(pendingBatch batchState) (nextBatch batchState, er
 	// promptEnds are the cache slots that take a checkpoint after this batch:
 	// their prompt ends in it, or ends promptTail inputs after it (#608).
 	var promptEnds []int
-	_, splitTail := s.cache.cache.(kvcache.CheckpointCache)
+	_, recurrent := s.cache.cache.(kvcache.CheckpointCache)
 
 	resumeSeq := -1
 	seqIdx := s.nextSeq - 1
@@ -626,7 +626,7 @@ func (s *Server) forwardBatch(pendingBatch batchState) (nextBatch batchState, er
 			// prompt, differently: end the batch promptTail inputs early, so a
 			// checkpoint sits just ahead of it. A short prefill skips it: the
 			// extra forward costs more than reading it again.
-			if splitTail && seq.numPredicted == 0 && i > 0 && i == len(seq.inputs)-promptTail && inp.SameBatch == 0 &&
+			if recurrent && seq.numPredicted == 0 && i > 0 && i == len(seq.inputs)-promptTail && inp.SameBatch == 0 &&
 				seq.numPrefilled+len(seq.inputs) >= promptTailMinPrefill {
 				promptEnds = append(promptEnds, seq.cache.Id)
 				break
@@ -657,6 +657,12 @@ func (s *Server) forwardBatch(pendingBatch batchState) (nextBatch batchState, er
 		}
 
 		seq.inputs = seq.inputs[len(seq.pendingInputs):]
+
+		// A recurrent cache takes only equal-length sequences in a batch: the others
+		// take the next ones (#620).
+		if recurrent && len(batchInputs) > 0 {
+			break
+		}
 	}
 
 	startedAt := time.Now()
