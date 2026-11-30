@@ -752,6 +752,8 @@ struct ggml_backend_sched {
 
     int batch_size; // a hint on the batch size to optimize processing, -1 to use heuristics
 
+    bool overlap; // see ggml_backend_sched_set_overlap
+
     int debug;
 
     // allocate buffers on attached ggml_backend_buffer_type_t's and during reservation
@@ -1410,6 +1412,19 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     }
 }
 
+// only prefill overlaps: a decode step waits for its token anyway, and the K80's clock filler (clock-k80.cu)
+// keeps a die's clocks up until its turn is issued
+static bool ggml_backend_sched_overlaps(ggml_backend_sched_t sched) {
+    return sched->overlap && sched->batch_size >= 32;
+}
+
+static void ggml_backend_sched_sync_backends(void * user_data) {
+    ggml_backend_sched_t sched = (ggml_backend_sched_t) user_data;
+    for (int i = 0; i < sched->n_backends; i++) {
+        ggml_backend_synchronize(sched->backends[i]);
+    }
+}
+
 static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
     bool backend_ids_changed = false;
     for (int i = 0; i < sched->graph.n_nodes; i++) {
@@ -1433,8 +1448,10 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
     if (backend_ids_changed || !ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
         // the re-allocation may cause the split inputs to be moved to a different address
         // synchronize without ggml_backend_sched_synchronize to avoid changing cur_copy
-        for (int i = 0; i < sched->n_backends; i++) {
-            ggml_backend_synchronize(sched->backends[i]);
+        // with overlap, a moved input is written only after its backend is waited for in compute_splits,
+        // and a buffer is freed only after all backends are waited for
+        if (!ggml_backend_sched_overlaps(sched)) {
+            ggml_backend_sched_sync_backends(sched);
         }
 #ifndef NDEBUG
         GGML_LOG_DEBUG("%s: failed to allocate graph, reserving (backend_ids_changed = %d)\n", __func__, backend_ids_changed);
@@ -1462,6 +1479,16 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         int split_backend_id = split->backend_id;
         ggml_backend_t split_backend = sched->backends[split_backend_id];
 
+        // with overlap, one wait covers all the split's inputs: nothing is computed on its backend until they
+        // are copied, and a second wait would also wait for the backend that computes the first input
+        bool waited = false;
+        auto wait_split_backend = [&]() {
+            if (!ggml_backend_sched_overlaps(sched) || !waited) {
+                ggml_backend_synchronize(split_backend);
+                waited = true;
+            }
+        };
+
         // copy the input tensors to the split backend
         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
             ggml_backend_t input_backend = ggml_backend_sched_get_tensor_backend(sched, split->inputs[input_id]);
@@ -1473,7 +1500,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
                     ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
                 } else {
-                    ggml_backend_synchronize(split_backend);
+                    wait_split_backend();
                 }
                 ggml_backend_tensor_copy(input, input_cpy);
             } else {
@@ -1481,7 +1508,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
                     ggml_backend_event_wait(split_backend, sched->events[split_backend_id][sched->cur_copy]);
                 } else {
-                    ggml_backend_synchronize(split_backend);
+                    wait_split_backend();
                 }
 
                 // when offloading MoE weights, we can reduce the amount of data copied by copying only the experts that are used
@@ -1577,7 +1604,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
                             ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
                         } else {
-                            ggml_backend_synchronize(split_backend);
+                            wait_split_backend();
                         }
                         ggml_backend_tensor_copy(input, input_cpy);
                     }
@@ -1739,6 +1766,12 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
 
 void ggml_backend_sched_set_batch_size(ggml_backend_sched_t sched, int batch_size) {
     sched->batch_size = batch_size;
+}
+
+void ggml_backend_sched_set_overlap(ggml_backend_sched_t sched, bool overlap) {
+    GGML_ASSERT(sched->n_copies == 1); // with more copies the events do this
+    sched->overlap = overlap;
+    ggml_gallocr_set_before_free(sched->galloc, overlap ? ggml_backend_sched_sync_backends : NULL, sched);
 }
 
 void ggml_backend_sched_reset(ggml_backend_sched_t sched) {

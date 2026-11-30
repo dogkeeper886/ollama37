@@ -327,6 +327,10 @@ extern "C" {
     // Provide a hint on the batch size to optimize processing (uses heuristics if unset)
     GGML_API void                 ggml_backend_sched_set_batch_size(ggml_backend_sched_t sched, int batch_size);
 
+    // Let the backends work on consecutive graphs of 32 or more tokens at once (ollama37 #617): a backend is
+    // waited for only before its own next split, and all of them only before a compute buffer is freed
+    GGML_API void                 ggml_backend_sched_set_overlap(ggml_backend_sched_t sched, bool overlap);
+
     // Initialize backend buffers from a measure graph
     GGML_API bool                 ggml_backend_sched_reserve(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph); // returns success
 

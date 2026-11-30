@@ -453,6 +453,10 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		C._Bool(true),
 		C._Bool(params.AllocMemory),
 	)
+	if keplerOnly {
+		// the dies prefill consecutive batches at once (#617)
+		C.ggml_backend_sched_set_overlap(sched, true)
+	}
 
 	// allocate buffers for each context
 	bbs := make(map[*C.struct_ggml_context]C.ggml_backend_buffer_t, len(ctxs))
