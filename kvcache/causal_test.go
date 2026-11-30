@@ -792,7 +792,11 @@ func (t *testTensor) View(ctx ml.Context, offset int, shape ...int) ml.Tensor {
 	return view
 }
 
+// testCopies counts Copy calls.
+var testCopies int
+
 func (t *testTensor) Copy(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
+	testCopies++
 	copy(t2.(*testTensor).data, t.data)
 	return nil
 }

@@ -313,7 +313,7 @@ func (c *InputCache) saveSlot(slot *InputCacheSlot) {
 		c.host = slices.Delete(c.host, oldest, oldest+1)
 	}
 	c.host = append(c.host, &hostEntry{inputs: slices.Clone(slot.Inputs), snapshot: snap, lastUsed: time.Now()})
-	slog.Info("host cache: saved slot", "slot", slot.Id, "inputs", n, "MiB", snap.Size()>>20,
+	slog.Info("host cache: saved slot", "slot", slot.Id, "inputs", n, "runs", snap.Runs(), "MiB", snap.Size()>>20,
 		"elapsed", time.Since(start), "saved", len(c.host), "used_MiB", used>>20)
 }
 
