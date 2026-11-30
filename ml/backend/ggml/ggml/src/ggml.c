@@ -5573,16 +5573,16 @@ struct ggml_tensor * ggml_gated_delta_step(
 
     const int64_t D      = v->ne[0];
     const int64_t H      = v->ne[1];
+    const int64_t T      = v->ne[2];
     const int64_t n_seqs = v->ne[3];
-    GGML_ASSERT(v->ne[2] == 1); // one token per sequence
     GGML_ASSERT(ggml_are_same_shape(q, v) && ggml_are_same_shape(k, v));
-    GGML_ASSERT(ggml_nelements(g) == H * n_seqs && ggml_nelements(beta) == H * n_seqs);
+    GGML_ASSERT(ggml_nelements(g) == H * T * n_seqs && ggml_nelements(beta) == H * T * n_seqs);
     GGML_ASSERT(ggml_nelements(state) == D * D * H * n_seqs);
     GGML_ASSERT(q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32);
     GGML_ASSERT(g->type == GGML_TYPE_F32 && beta->type == GGML_TYPE_F32 && state->type == GGML_TYPE_F32);
 
     // concat output and new state
-    const int64_t ne[4] = { D * H, n_seqs + D * n_seqs, 1, 1 };
+    const int64_t ne[4] = { D * H, T * n_seqs + D * n_seqs, 1, 1 };
     struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
 
     float params[2] = { eps, scale };

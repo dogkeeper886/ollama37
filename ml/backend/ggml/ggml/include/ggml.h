@@ -2357,11 +2357,12 @@ extern "C" {
             struct ggml_tensor  * b,
             struct ggml_tensor  * state);
 
-    // One Gated DeltaNet decode step per sequence (ollama37 #571). Per head, with q and k L2-normalized
-    // (eps), q scaled (scale), beta = sigmoid(beta) and g = exp(g):
+    // The Gated DeltaNet recurrence over a batch of tokens per sequence (ollama37 #571, #616). Per head and
+    // token, with q and k L2-normalized (eps), q scaled (scale), beta = sigmoid(beta) and g = exp(g):
     //   S = g*S;  delta = beta*(v - S k);  S = S + delta k^T;  out = S q
-    // q, k, v: [D, H, 1, n_seqs]; g, beta: H*n_seqs values; state: D*D*H*n_seqs values, S[d1][d0] with
-    // d0 (the value index) fastest. Returns [D*H, n_seqs + D*n_seqs]: the outputs, then the new states.
+    // q, k, v: [D, H, T, n_seqs]; g, beta: H*T*n_seqs values, the head fastest; state: D*D*H*n_seqs values,
+    // S[d1][d0] with d0 (the value index) fastest. Returns [D*H, T*n_seqs + D*n_seqs]: the outputs, one token
+    // after the other, then the new states.
     GGML_API struct ggml_tensor * ggml_gated_delta_step(
             struct ggml_context * ctx,
             struct ggml_tensor  * q,
