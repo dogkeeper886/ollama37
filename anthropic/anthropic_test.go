@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -81,4 +82,30 @@ func TestStreamConverterBlockOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStreamConverterUsage covers #618: the prompt's token count arrives with the
+// last chunk, after message_start, so message_delta must carry it.
+func TestStreamConverterUsage(t *testing.T) {
+	c := NewStreamConverter("msg_test", "test")
+	events := c.Process(api.ChatResponse{Message: api.Message{Role: "assistant", Content: "Hi."}})
+	events = append(events, c.Process(api.ChatResponse{
+		Done:       true,
+		DoneReason: "stop",
+		Metrics:    api.Metrics{PromptEvalCount: 16319, EvalCount: 2},
+	})...)
+
+	for _, e := range events {
+		if d, ok := e.Data.(MessageDeltaEvent); ok {
+			b, err := json.Marshal(d.Usage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := string(b), `{"input_tokens":16319,"output_tokens":2}`; got != want {
+				t.Fatalf("message_delta usage = %s, want %s", got, want)
+			}
+			return
+		}
+	}
+	t.Fatal("no message_delta event")
 }
