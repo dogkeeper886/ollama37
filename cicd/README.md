@@ -79,5 +79,3 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 | `OLLAMA_HOST` (default `http://localhost:11434`) | everything |
 | `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | the model list when `--models` is not given |
 | `MCP_COMMAND`, `MCP_ARGS`, `MCP_ENV` | the MCP server under test (default testlink-mcp) |
-
-The previous harness, and the report sweep that regenerated `docs/reports`, are in [`archive/v2-test-framework/`](../archive/v2-test-framework/).
