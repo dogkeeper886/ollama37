@@ -1,7 +1,7 @@
 # Ollama37 Docker build
 
-How the images are built, configured and repaired. To run the published image, start with
-the [Quick Start](../README.md#quick-start).
+This page covers building, configuring and repairing the images. To run the published image,
+start with the [Quick Start](../README.md#quick-start).
 
 ## What gets built
 
@@ -10,18 +10,18 @@ the [Quick Start](../README.md#quick-start).
 | `ollama37-builder` | [`builder/Dockerfile`](builder/Dockerfile) | ~19 GB | Rocky Linux 8, the CUDA 11.4 toolkit, GCC 10 and CMake 4 built from source, Go 1.25.3. Never shipped |
 | `ollama37` | [`runtime/Dockerfile`](runtime/Dockerfile) | ~1.3 GB | `/usr/bin/ollama`, the GGML and CUDA libraries in `/usr/lib/ollama`, the GCC 10 runtime libraries. No compilers |
 
-The runtime image is compiled inside the builder image with the `CUDA 11 K80` preset
-(native CUBIN for `sm_37` to `sm_86`), then only the artifacts are copied to a slim Rocky
-Linux 8 base. Neither image ships an NVIDIA driver: the NVIDIA Container Runtime mounts the
-host's driver at run time. Only the Tesla K80 is tested.
+The builder image compiles the runtime image's code with the `CUDA 11 K80` preset (native
+CUBIN for `sm_37` to `sm_86`), and the runtime image keeps only the artifacts, on a slim
+Rocky Linux 8 base. Both images rely on the host's driver, which the NVIDIA Container
+Runtime mounts at run time. Only the Tesla K80 is tested.
 
 `runtime/Dockerfile` clones the source from GitHub. `runtime/Dockerfile.local` uses the
 source on this host.
 
 ## Prerequisites
 
-- NVIDIA driver 470 on the host for a K80: it's the last branch that supports the K80, and newer drivers dropped it.
-  Other cards need 470 or newer.
+- NVIDIA driver 470 on the host for a K80: it's the last branch that supports the K80. Other
+  cards need 470 or newer.
 - Docker, Docker Compose and the NVIDIA Container Runtime:
   ```bash
   docker run --rm --runtime=nvidia --gpus all ubuntu nvidia-smi
@@ -29,8 +29,9 @@ source on this host.
 
 ## Build
 
-From this folder. The first build also builds GCC 10 and CMake 4 from source, which takes far
-longer than the rest. After that a runtime build takes about 25 minutes on the K80 host.
+Run the commands below from this folder. The first build builds GCC 10 and CMake 4 from source
+too, which takes far longer than the rest. After that a runtime build takes about 25 minutes on
+the K80 host.
 
 | Command | What it does |
 |---|---|
@@ -46,7 +47,7 @@ longer than the rest. After that a runtime build takes about 25 minutes on the K
 `OLLAMA_VERSION` sets the version in the binary. It comes from the environment, or from a
 `.env` file in this folder (copy [`.env.example`](.env.example)), and is 0.0.0 otherwise.
 
-To build on the host instead of in Docker, see the build skill,
+The build skill covers a build on the host, without Docker:
 [`.claude/skills/build-ollama37`](../.claude/skills/build-ollama37/SKILL.md).
 
 ## Run
@@ -65,8 +66,9 @@ docker compose down
   docker run -d --name ollama37 --runtime=nvidia --gpus all \
     -p 11434:11434 -v ollama-data:/root/.ollama ollama37:latest
   ```
-- `docker compose down -v` doesn't remove `ollama-data`: the compose file marks it external.
-- [`docker-compose.ci.yml`](docker-compose.ci.yml) is for CI only: it serves models from the
+- `docker compose down -v` leaves `ollama-data` in place, because the compose file marks it
+  external.
+- [`docker-compose.ci.yml`](docker-compose.ci.yml) applies to CI only: it serves models from the
   CI host's store.
 
 Then pull and run a model:
@@ -100,15 +102,15 @@ docker run --gpus '"device=0"' ...        # one
 docker run --gpus '"device=0,1"' ...      # two
 ```
 
-A Tesla K80 board is two GPUs of 12 GB each. Size a model to fit one or more of them: the
+A Tesla K80 board holds two GPUs of 12 GB each. Size a model to fit one or more of them: the
 [README](../README.md#tested-models) has a table.
 
 ## Troubleshooting
 
 ### Ollama reports 0 GPUs, but `nvidia-smi` works
 
-The host is missing the UVM device files, which CUDA needs for memory and kernels
-(`nvidia-smi` doesn't). On the **host**, not in the container:
+CUDA needs the UVM device files for memory and kernels, and `nvidia-smi` works without them.
+The host lacks them. Run this on the **host**:
 
 ```bash
 nvidia-modprobe -u -c=0
@@ -140,7 +142,7 @@ docker run --rm --runtime=nvidia --gpus all -e OLLAMA_DEBUG=1 -e GGML_CUDA_DEBUG
 
 ### A library is missing from the image
 
-Without `--gpus`, `libcuda.so.1` is always missing: the driver supplies it.
+The driver supplies `libcuda.so.1`, so it shows as missing without `--gpus`.
 
 ```bash
 docker run --rm --runtime=nvidia --gpus all --entrypoint bash ollama37:latest -c \
