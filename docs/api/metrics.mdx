@@ -2,7 +2,7 @@
 title: Metrics
 ---
 
-`GET /api/metrics` reports the GPUs, the loaded models and the server's counters as JSON. It loads no model, and GPUs are listed even when none is loaded.
+`GET /api/metrics` reports the GPUs, the loaded models and the server's counters as JSON. It reads the current state, and lists the GPUs even on an empty server.
 
 ```shell
 curl http://localhost:11434/api/metrics

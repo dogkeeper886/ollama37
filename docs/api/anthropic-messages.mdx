@@ -12,7 +12,7 @@ curl http://localhost:11434/v1/messages -H 'content-type: application/json' -d '
 }'
 ```
 
-No API key is checked. The context length is the model's `num_ctx`, or else the server's `OLLAMA_CONTEXT_LENGTH` (4096), and there is no `POST /v1/messages/count_tokens`.
+The server ignores API keys. The context length is the model's `num_ctx`, or else the server's `OLLAMA_CONTEXT_LENGTH` (4096). `POST /v1/messages/count_tokens` answers 404.
 
 ## Request
 
@@ -26,7 +26,7 @@ No API key is checked. The context length is the model's `num_ctx`, or else the 
 | `thinking` | `{"type": "enabled"}` turns thinking on. `budget_tokens` is ignored |
 | `tool_choice`, `metadata`, `tool_result.is_error` | accepted, ignored |
 
-An image with a `url` source is refused.
+The server refuses an image with a `url` source.
 
 ## Response
 
@@ -34,8 +34,8 @@ An image with a `url` source is refused.
 
 ## Streaming
 
-With `"stream": true` the events are `message_start`, then `content_block_start`, `content_block_delta` and `content_block_stop` for each block, then `message_delta` and `message_stop`. When the model hasn't answered for 5 seconds, `message_start` goes out early and a `ping` follows every 10 seconds until the first token, so a long prompt doesn't look like a dead connection. An error after that arrives as an `error` event.
+With `"stream": true` the server sends `message_start`, then `content_block_start`, `content_block_delta` and `content_block_stop` for each block, then `message_delta` and `message_stop`. `message_start` carries `input_tokens` 0; `message_delta` carries both counts. When the model takes longer than 5 seconds to answer, the server sends `message_start` early and then a `ping` every 10 seconds until the first token, so the connection stays visibly alive through a long prompt. An error after that arrives as an `error` event.
 
 ## Errors
 
-A failed request answers `{"type": "error", "error": {"type": …, "message": …}, "request_id": …}`, for example `invalid_request_error` (400) for a missing field and `not_found_error` (404) for an unknown model.
+The server answers a failed request with `{"type": "error", "error": {"type": …, "message": …}, "request_id": …}`, for example `invalid_request_error` (400) for a missing field and `not_found_error` (404) for an unknown model.
