@@ -23,8 +23,8 @@ kernels written for Ampere/Hopper). On sm_37 an "optimization" can be **slower**
 naive path it replaces. Building and producing correct output is **not** evidence that a
 ported optimization helps — measure it.
 
-**Worked example — flash attention.** Both upstream and our own `docker/.env.example`
-assumed FA was a small win ("~3% tok/s"). On the K80 it is the opposite: for `gemma4:26b`,
+**Worked example — flash attention.** Both upstream and our own `docker/.env.example`, at
+the time, assumed FA was a small win ("~3% tok/s"). On the K80 it is the opposite: for `gemma4:26b`,
 FA off decodes ~22% faster at short context and **7.4× faster** at a 6,800-token prompt
 (8.74 vs 1.18 tok/s; a 25-minute tool-calling run drops to under 3 minutes with FA off). The
 "optimization" was the bottleneck. See **#337**. FA is now gated off on the K80 in code

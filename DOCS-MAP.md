@@ -66,3 +66,12 @@
     - runner/common/progress.go
     - kvcache/recurrent_checkpoints.go
     - kvcache/causal.go
+- path: ml/backend/ggml/README.md
+  - purpose: Map the K80 code this fork added to the vendored ggml, and where it plugs in
+  - stale when: the fork's K80 code moves out of this folder
+  - drifts when these change:
+    - ml/backend/ggml/ggml/src/ggml-cuda
+    - ml/backend/ggml/ggml.go
+    - ml/backend/ggml/ggml/src/ggml-backend.cpp
+    - ml/backend/ggml/ggml/src/ggml-cpu/ops.cpp
+    - docs/porting-k80.md

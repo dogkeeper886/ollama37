@@ -11,6 +11,8 @@ Before an image ships, CI answers one question: does this build still produce la
 | Tests | three scripts, `cicd/tests/` | a prompt name × a model list, nothing else |
 | Workflow | GitHub Actions, `.github/workflows/` | wiring only |
 
+`cicd/scripts/scrub-session-log.sh` isn't part of a run: it masks a Claude Code session log before it is kept in `.sessions/` (#532).
+
 Setup is shell, not tests: it leaves a usable image and a healthy server, or fails the job, and adds nothing to a test count.
 
 ## Every reply is checked and judged
@@ -75,6 +77,9 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 |---|---|
 | `OLLAMA37_SERVICE`, `OLLAMA37_YIELD_SERVICE` | the GPU hand-over; unset = test whatever serves `OLLAMA_HOST` |
 | `OLLAMA37_CONTAINER` (default `ollama37`) | `deploy.sh`, VRAM attribution |
+| `OLLAMA37_ROOT` (default: two levels above the script) | `deploy.sh`, `gpu-yield.sh`: the repo root that holds `docker/` |
+| `OLLAMA37_COMPOSE_FALLBACK` (`1`) | `gpu-yield.sh`: on a host with no `OLLAMA37_SERVICE`, start the container with docker compose |
+| `OLLAMA37_DIE_MIB` (default 11441) | `models.ts`: one die's memory, for the VRAM check |
 | `OLLAMA37_MODELS_DIR` | the model store the CI container and the judge mount |
 | `OLLAMA_HOST` (default `http://localhost:11434`) | everything |
 | `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | the model list when `--models` is not given |

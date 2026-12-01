@@ -48,7 +48,7 @@ and wrangling end-of-life drivers.
 - **Fast cold start** — compiled to native CUBIN, so there's no multi-minute PTX JIT on
   container start (a PTX build re-JITs for ~3–4 min on every restart).
 - **Qwen3.5 DeltaNet** — first Ollama fork to support the DeltaNet recurrent architecture.
-- **Tool calling** — verified via the API and LangChain.
+- **Tool calling** — verified via the API.
 
 ## Requirements
 
@@ -174,7 +174,11 @@ in [docker/README.md](docker/README.md#troubleshooting).
   commands, configuration, and troubleshooting.
 - **[CLAUDE.md](CLAUDE.md)** — behavioral guidelines for coding agents in this repo.
 - **[API reference](docs/api/)** — OpenAI compatibility, errors, streaming, usage, and the
-  endpoints in [`docs/openapi.yaml`](docs/openapi.yaml).
+  endpoints in [`docs/openapi.yaml`](docs/openapi.yaml). Includes [Anthropic messages](docs/api/anthropic-messages.mdx)
+  (`POST /v1/messages`, used by Claude Code) and [metrics](docs/api/metrics.mdx) (`GET /api/metrics`).
+- **[docs/porting-k80.md](docs/porting-k80.md)** — the rules for porting code to the K80 and measuring it.
+- **[docs/server-log-metrics.md](docs/server-log-metrics.md)** — how to read prefill and decode speed in the server log.
+- **[ml/backend/ggml/README.md](ml/backend/ggml/README.md)** — where this fork's K80 code is.
 - **[Upstream Ollama](https://github.com/ollama/ollama)** — the original project.
 
 ## Contributing
