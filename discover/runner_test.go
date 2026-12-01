@@ -1,13 +1,16 @@
 package discover
 
 import (
+	"log/slog"
+	"os"
 	"testing"
 
-	"github.com/ollama/ollama/app/lifecycle"
+	"github.com/ollama/ollama/envconfig"
+	"github.com/ollama/ollama/logutil"
 )
 
 func init() {
-	lifecycle.InitLogging()
+	slog.SetDefault(logutil.NewLogger(os.Stderr, envconfig.LogLevel()))
 }
 
 func TestFilterOverlapByLibrary(t *testing.T) {
