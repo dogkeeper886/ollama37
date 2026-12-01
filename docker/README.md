@@ -20,7 +20,8 @@ source on this host.
 
 ## Prerequisites
 
-- NVIDIA driver 470 or newer on the host. 470 is the last branch that supports the K80.
+- NVIDIA driver 470 on the host for a K80: it's the last branch that supports the K80, and newer drivers dropped it.
+  Other cards need 470 or newer.
 - Docker, Docker Compose and the NVIDIA Container Runtime:
   ```bash
   docker run --rm --runtime=nvidia --gpus all ubuntu nvidia-smi

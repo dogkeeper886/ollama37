@@ -1,21 +1,21 @@
 # Ollama37
 
-**Ollama for the Tesla K80.** A fork of [Ollama](https://github.com/ollama/ollama) that runs
-modern models on the 2014 Tesla K80 (CUDA compute capability 3.7), which upstream no longer
-supports. Only the K80 is tested. The image also holds code for other NVIDIA cards with
-compute capability 5.0 to 8.6; those are untested.
+**Ollama for the Tesla K80.** This fork of [Ollama](https://github.com/ollama/ollama) runs
+modern models on the 2014 Tesla K80 (CUDA compute capability 3.7), a GPU upstream dropped.
+Only the K80 is tested. The image holds code for other NVIDIA cards with compute capability
+5.0 to 8.6.
 
 ## Run
 
-You need an NVIDIA driver (470 or newer; 470 is the last that supports the K80) and Docker
-with the NVIDIA Container Runtime on the host.
+You need NVIDIA driver 470, the last branch that supports the K80, and Docker with the
+NVIDIA Container Runtime on the host.
 
 ```bash
 docker run -d --name ollama37 --runtime=nvidia --gpus all \
   -p 11434:11434 -v ollama-data:/root/.ollama dogkeeper886/ollama37:latest
 ```
 
-The `ollama-data` volume keeps your models. Then pull and run one:
+The `ollama-data` volume keeps your models. Pull and run one:
 
 ```bash
 docker exec ollama37 ollama pull gemma3:4b
@@ -35,4 +35,4 @@ nvidia-modprobe -u -c=0
 - [Models CI tests on the K80](https://github.com/dogkeeper886/ollama37#tested-models)
 - [Source, issues and releases](https://github.com/dogkeeper886/ollama37)
 
-Same license as Ollama (MIT).
+This fork keeps Ollama's MIT license.

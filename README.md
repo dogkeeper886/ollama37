@@ -54,8 +54,8 @@ and wrangling end-of-life drivers.
 
 - A **Tesla K80** (the tested target), or another NVIDIA datacenter card in the
   `sm_37`–`sm_86` range (Maxwell→Ampere) — experimental, see the note at the top.
-- **NVIDIA driver 470+** on the host. 470 is the last branch that supports Kepler —
-  newer drivers dropped the K80.
+- **NVIDIA driver 470** on the host for a K80: it's the last branch that supports Kepler, and
+  newer drivers dropped the K80. Other cards need 470 or newer.
 - **Docker** with the **NVIDIA Container Runtime**.
 
 The container ships no driver of its own. At run time the NVIDIA Container Runtime mounts
