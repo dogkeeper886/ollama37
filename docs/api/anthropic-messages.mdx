@@ -1,0 +1,41 @@
+---
+title: Anthropic messages
+---
+
+`POST /v1/messages` accepts the [Anthropic Messages](https://platform.claude.com/docs/en/api/messages) request and answers in that format, so Claude Code and other Anthropic clients can use a model on this server.
+
+```shell
+curl http://localhost:11434/v1/messages -H 'content-type: application/json' -d '{
+  "model": "gemma4:26b",
+  "max_tokens": 200,
+  "messages": [{"role": "user", "content": "Why is the sky blue?"}]
+}'
+```
+
+The server ignores API keys. The context length is the model's `num_ctx`, or else the server's `OLLAMA_CONTEXT_LENGTH` (4096). `POST /v1/messages/count_tokens` answers 404.
+
+## Request
+
+| Field | Support |
+|---|---|
+| `model`, `max_tokens`, `messages` | required. `max_tokens` must be above 0 and becomes `num_predict` |
+| `system` | a string, or a list of text blocks |
+| `messages[].content` | a string, or blocks: `text`, `image` (base64 only), `tool_use`, `tool_result` (text only), `thinking` |
+| `stream`, `temperature`, `top_p`, `top_k`, `stop_sequences` | used |
+| `tools` | used: `name`, `description`, `input_schema` |
+| `thinking` | `{"type": "enabled"}` turns thinking on. `budget_tokens` is ignored |
+| `tool_choice`, `metadata`, `tool_result.is_error` | accepted, ignored |
+
+The server refuses an image with a `url` source.
+
+## Response
+
+`content` holds `thinking`, `text` and `tool_use` blocks. `stop_reason` is `end_turn`, `max_tokens`, `tool_use`, or `stop_sequence` for any other reason the model gives. `usage.input_tokens` counts the whole prompt, cached tokens included; `usage.output_tokens` counts the reply.
+
+## Streaming
+
+With `"stream": true` the server sends `message_start`, then `content_block_start`, `content_block_delta` and `content_block_stop` for each block, then `message_delta` and `message_stop`. `message_start` carries `input_tokens` 0; `message_delta` carries both counts. When the model takes longer than 5 seconds to answer, the server sends `message_start` early and then a `ping` every 10 seconds until the first token, so the connection stays visibly alive through a long prompt. An error after that arrives as an `error` event.
+
+## Errors
+
+The server answers a failed request with `{"type": "error", "error": {"type": …, "message": …}, "request_id": …}`, for example `invalid_request_error` (400) for a missing field and `not_found_error` (404) for an unknown model.

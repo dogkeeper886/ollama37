@@ -1,0 +1,22 @@
+---
+title: Metrics
+---
+
+`GET /api/metrics` reports the GPUs, the loaded models and the server's counters as JSON. It reads the current state, and lists the GPUs even on an empty server.
+
+```shell
+curl http://localhost:11434/api/metrics
+```
+
+| Field | What it holds |
+|---|---|
+| `gpus[].id`, `name`, `compute_cap`, `library_path` | the GPU: its id, its product name (for example `Tesla K80`), its compute capability (`3.7`) and the folder of the libraries loaded for it |
+| `gpus[].vram_total`, `vram_free`, `vram_used` | memory in bytes. `vram_used` is total minus free, as the driver reports it, so it counts every process on the GPU |
+| `gpus[].vram_accounted`, `vram_unaccounted` | what the loaded models report placing here, and the rest of `vram_used` (CUDA contexts and other processes) |
+| `gpus[].has_model_layers` | a loaded model has layers on this GPU |
+| `gpus[].ghost` | true when the GPU has memory in use above idle but no model layers: something to look into, not proof of a leak |
+| `models[].name`, `engine`, `context_length` | the model, the engine (`ollama` or `llamacpp`) and its context length |
+| `models[].gpus`, `vram_total`, `vram_by_gpu` | the GPUs the model is on, and its memory in total and per GPU, in bytes |
+| `models[].vram_breakdown` | `ollama` engine only, per GPU: `weights`, `kv_cache`, `graph`, `context`, `cublas` |
+| `errors` | counters since the server started: `load_failures`, `load_require_full`, `load_other`, `evictions_total` |
+| `totals` | `loaded_models`, `gpu_count` |

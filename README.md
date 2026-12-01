@@ -48,14 +48,14 @@ and wrangling end-of-life drivers.
 - **Fast cold start** — compiled to native CUBIN, so there's no multi-minute PTX JIT on
   container start (a PTX build re-JITs for ~3–4 min on every restart).
 - **Qwen3.5 DeltaNet** — first Ollama fork to support the DeltaNet recurrent architecture.
-- **Tool calling** — verified via the API and LangChain.
+- **Tool calling** — verified via the API.
 
 ## Requirements
 
 - A **Tesla K80** (the tested target), or another NVIDIA datacenter card in the
   `sm_37`–`sm_86` range (Maxwell→Ampere) — experimental, see the note at the top.
-- **NVIDIA driver 470+** on the host. 470 is the last branch that supports Kepler —
-  newer drivers dropped the K80.
+- **NVIDIA driver 470** on the host for a K80: it's the last branch that supports Kepler, and
+  newer drivers dropped the K80. Other cards need 470 or newer.
 - **Docker** with the **NVIDIA Container Runtime**.
 
 The container ships no driver of its own. At run time the NVIDIA Container Runtime mounts
@@ -115,8 +115,12 @@ A K80 has **12 GB VRAM per GPU** (24 GB for a dual-GPU board). Size quantization
 | Medium (7–8B) | Q4_K_M               |
 | Large (13B+)  | Q4_0 or multi-GPU    |
 
-Verified on K80: `gemma3:4b`, `gemma3:27b`, `gemma4:e4b`, `gemma4:26b`, `qwen3.5:9b`,
-`qwen3.5:27b`, `qwen3.8:27b`, `gpt-oss:20b`, `deepseek-r1:7b`, `ministral-3`, `functiongemma`.
+CI checks that these answer on the K80: `deepseek-r1:1.5b`, `deepseek-r1:8b`,
+`gemma3:270m`, `gemma3:27b`, `gemma3n:e2b`, `gemma4:12b`, `gemma4:31b`, `gemma4:e2b`,
+`gpt-oss:20b`, `lfm2.5:8b`, `lfm2.5-thinking:1.2b`, `llama3.1:8b`, `ministral-3:3b`,
+`muse-glimmer:30b`, `ornith:35b`, `ornith-1.5:9b`, `ornith-1.5:35b`, `qwen3.5:9b`,
+`qwen3.6:35b`, `qwen3.8:27b`, `qwen3-vl:2b` and `qwen3-vl:30b`. Verified on the K80 earlier:
+`gemma3:4b`, `gemma4:e4b`, `gemma4:26b`, `qwen3.5:27b`, `deepseek-r1:7b` and `functiongemma`.
 
 ## How It's Built
 
@@ -124,9 +128,9 @@ Ollama37 is split into two Docker images so the thing you run stays small:
 
 ![Source compiles in a ~15 GB builder image into a ~1 GB runtime image, published to Docker Hub](docs/images/readme/build-pipeline.png)
 
-- **`ollama37-builder` (~15 GB)** — the build environment only: CUDA 11.4 toolkit, GCC 10
+- **`ollama37-builder` (~19 GB)** — the build environment only: CUDA 11.4 toolkit, GCC 10
   and CMake 4 (compiled from source, ~90 min the first time), and Go. It is never shipped.
-- **`ollama37` (~1 GB)** — a multi-stage build. The code is compiled *inside* the builder
+- **`ollama37` (~1.3 GB)** — a multi-stage build. The code is compiled *inside* the builder
   with the `CUDA 11 K80` preset (native CUBIN for `sm_37`–`sm_86`, the 470 datacenter sweep), then only the
   artifacts — the `ollama` binary, the GGML/CUDA libraries, the bundled CUDA runtime libs
   (cuBLAS, cuBLASLt, cudart), and the GCC 10 runtime libs — are copied onto a slim
@@ -168,7 +172,13 @@ in [docker/README.md](docker/README.md#troubleshooting).
 
 - **[docker/README.md](docker/README.md)** — full build system: architecture, build
   commands, configuration, and troubleshooting.
-- **[CLAUDE.md](CLAUDE.md)** — development process and contribution workflow.
+- **[CLAUDE.md](CLAUDE.md)** — behavioral guidelines for coding agents in this repo.
+- **[API reference](docs/api/)** — OpenAI compatibility, errors, streaming, usage, and the
+  endpoints in [`docs/openapi.yaml`](docs/openapi.yaml). Includes [Anthropic messages](docs/api/anthropic-messages.mdx)
+  (`POST /v1/messages`, used by Claude Code) and [metrics](docs/api/metrics.mdx) (`GET /api/metrics`).
+- **[docs/porting-k80.md](docs/porting-k80.md)** — the rules for porting code to the K80 and measuring it.
+- **[docs/server-log-metrics.md](docs/server-log-metrics.md)** — how to read prefill and decode speed in the server log.
+- **[ml/backend/ggml/README.md](ml/backend/ggml/README.md)** — where this fork's K80 code is.
 - **[Upstream Ollama](https://github.com/ollama/ollama)** — the original project.
 
 ## Contributing
