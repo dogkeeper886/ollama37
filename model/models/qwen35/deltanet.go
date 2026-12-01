@@ -270,6 +270,20 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	return out.Reshape(ctx, out.Dim(0), nSeqTokens*nSeqs), nil
 }
 
+// fusedDeltaNet runs the recurrence over all the batch's tokens as one op that reads and writes the state once
+// (#571, #616). It returns nil where the backend keeps the generic ops: everywhere but a Kepler-only GPU set.
+func fusedDeltaNet(ctx ml.Context, q, k, v, gate, beta, state ml.Tensor, opts *Options, scale float64, layer int, cache *HybridCache) ml.Tensor {
+	headVDim, numVHeads, nTokens, nSeqs := v.Dim(0), v.Dim(1), v.Dim(2), v.Dim(3)
+	step := q.GatedDeltaStep(ctx, k, v, gate, beta, state, opts.eps, float32(scale))
+	if step == nil {
+		return nil
+	}
+	n := headVDim * numVHeads * nTokens * nSeqs
+	stateLen := headVDim * headVDim * numVHeads * nSeqs
+	cache.UpdateDeltaState(ctx, layer, step.View(ctx, n*4, stateLen).Reshape(ctx, headVDim, headVDim*numVHeads, nSeqs))
+	return step.View(ctx, 0, n).Reshape(ctx, headVDim, numVHeads, nTokens, nSeqs)
+}
+
 // deltaNetAutoregressive implements single-token state update.
 // NOTE: Assumes headKDim == headVDim (state shape is [headVDim, headVDim, numVHeads, nSeqs]).
 func (gdn *GatedDeltaNet) deltaNetAutoregressive(
@@ -284,11 +298,8 @@ func (gdn *GatedDeltaNet) deltaNetAutoregressive(
 	nSeqs := q.Dim(3)
 	scale := 1.0 / math.Sqrt(float64(headVDim))
 
-	// Kepler: the whole step as one op that reads and writes the state once (#571)
-	if step := q.GatedDeltaStep(ctx, k, v, gate, beta, state, opts.eps, float32(scale)); step != nil {
-		n := headVDim * numVHeads * nSeqs
-		cache.UpdateDeltaState(ctx, layer, step.View(ctx, n*4, n*headVDim).Reshape(ctx, headVDim, headVDim*numVHeads, nSeqs))
-		return step.View(ctx, 0, n).Reshape(ctx, headVDim, numVHeads, 1, nSeqs)
+	if out := fusedDeltaNet(ctx, q, k, v, gate, beta, state, opts, scale, layer, cache); out != nil {
+		return out
 	}
 
 	// L2 normalize Q and K
@@ -362,6 +373,10 @@ func (gdn *GatedDeltaNet) deltaNetChunked(
 	headVDim := v.Dim(0)
 	nTokens := q.Dim(2)
 	nSeqs := q.Dim(3)
+
+	if out := fusedDeltaNet(ctx, q, k, v, gate, beta, state, opts, 1.0/math.Sqrt(float64(headVDim)), layer, cache); out != nil {
+		return out
+	}
 
 	// L2 normalize Q and K
 	q = q.L2Norm(ctx, opts.eps)

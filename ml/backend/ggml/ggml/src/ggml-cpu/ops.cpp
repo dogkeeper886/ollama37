@@ -9918,6 +9918,7 @@ static void ggml_compute_forward_gated_delta_step_f32(
 
     const int64_t D      = v->ne[0];
     const int64_t H      = v->ne[1];
+    const int64_t T      = v->ne[2];
     const int64_t n_seqs = v->ne[3];
 
     float eps;
@@ -9932,40 +9933,46 @@ static void ggml_compute_forward_gated_delta_step_f32(
     const float * bd = (const float *) beta->data;
     const float * sd = (const float *) state->data;
     float * out  = (float *) dst->data;
-    float * snew = out + D * H * n_seqs;
+    float * snew = out + D * H * T * n_seqs;
 
-    // one (sequence, head) per task; S[d1][d0] with d0 fastest
+    // one (sequence, head) per task, its tokens in order; S[d1][d0] with d0 fastest
     for (int64_t t = params->ith; t < H * n_seqs; t += params->nth) {
-        const float * qh = qd + t * D;
-        const float * kh = kd + t * D;
-        const float * vh = vd + t * D;
-        const float * S  = sd   + t * D * D;
-        float       * N  = snew + t * D * D;
+        const int64_t h   = t % H;
+        const int64_t seq = t / H;
+        float * N = snew + t * D * D;
 
-        ggml_float nq = 0.0;
-        ggml_float nk = 0.0;
-        for (int64_t i = 0; i < D; i++) {
-            nq += (ggml_float) (qh[i] * qh[i]);
-            nk += (ggml_float) (kh[i] * kh[i]);
-        }
-        const float sq = 1.0f/fmaxf(sqrtf(nq), eps) * scale;
-        const float sk = 1.0f/fmaxf(sqrtf(nk), eps);
-        const float gh = expf(gd[t]);
-        const float bh = 1.0f/(1.0f + expf(-bd[t]));
+        for (int64_t tok = 0; tok < T; tok++) {
+            const int64_t idx = (seq * T + tok) * H + h;
+            const float * qh = qd + idx * D;
+            const float * kh = kd + idx * D;
+            const float * vh = vd + idx * D;
+            const float * S  = tok == 0 ? sd + t * D * D : N;
 
-        for (int64_t d0 = 0; d0 < D; d0++) {
-            float kv = 0.0f;
-            for (int64_t d1 = 0; d1 < D; d1++) {
-                kv += gh * S[d1 * D + d0] * (kh[d1] * sk);
+            ggml_float nq = 0.0;
+            ggml_float nk = 0.0;
+            for (int64_t i = 0; i < D; i++) {
+                nq += (ggml_float) (qh[i] * qh[i]);
+                nk += (ggml_float) (kh[i] * kh[i]);
             }
-            const float delta = bh * (vh[d0] - kv);
-            float o = 0.0f;
-            for (int64_t d1 = 0; d1 < D; d1++) {
-                const float s = gh * S[d1 * D + d0] + delta * (kh[d1] * sk);
-                N[d1 * D + d0] = s;
-                o += s * (qh[d1] * sq);
+            const float sq = 1.0f/fmaxf(sqrtf(nq), eps) * scale;
+            const float sk = 1.0f/fmaxf(sqrtf(nk), eps);
+            const float gh = expf(gd[idx]);
+            const float bh = 1.0f/(1.0f + expf(-bd[idx]));
+
+            for (int64_t d0 = 0; d0 < D; d0++) {
+                float kv = 0.0f;
+                for (int64_t d1 = 0; d1 < D; d1++) {
+                    kv += gh * S[d1 * D + d0] * (kh[d1] * sk);
+                }
+                const float delta = bh * (vh[d0] - kv);
+                float o = 0.0f;
+                for (int64_t d1 = 0; d1 < D; d1++) {
+                    const float s = gh * S[d1 * D + d0] + delta * (kh[d1] * sk);
+                    N[d1 * D + d0] = s;
+                    o += s * (qh[d1] * sq);
+                }
+                out[idx * D + d0] = o;
             }
-            out[t * D + d0] = o;
         }
     }
 }

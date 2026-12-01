@@ -126,6 +126,10 @@ type Backend struct {
 	// attention; 0 runs every query row at once (#609).
 	attnScoreBytes int64
 
+	// groupHeads multiplies the query heads that share a key/value head in one matmul:
+	// Kepler converts the f16 cache to FP32 for every matmul (#615)
+	groupHeads bool
+
 	// gatedDeltaStep enables the fused Gated DeltaNet decode op (#571): every GPU is CUDA below cc 5.0 (Kepler)
 	gatedDeltaStep bool
 
@@ -449,6 +453,10 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		C._Bool(true),
 		C._Bool(params.AllocMemory),
 	)
+	if keplerOnly {
+		// the dies prefill consecutive batches at once (#617)
+		C.ggml_backend_sched_set_overlap(sched, true)
+	}
 
 	// allocate buffers for each context
 	bbs := make(map[*C.struct_ggml_context]C.ggml_backend_buffer_t, len(ctxs))
@@ -486,6 +494,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		allocMemory:       params.AllocMemory,
 		flashAttention:    params.FlashAttention,
 		attnScoreBytes:    int64(envconfig.AttnChunkMiB()) << 20,
+		groupHeads:        keplerOnly,
 		gatedDeltaStep:    keplerOnly,
 		meta:              meta,
 		tensorLoadTargets: targets,
@@ -1915,19 +1924,44 @@ func (t *Tensor) ScaledDotProductAttention(ctx ml.Context, key, value, mask, sin
 		if chunk := t.b.attnQueryChunk(key.Dim(1), query.Dim(1), query.Dim(2)); chunk < query.Dim(1) {
 			return chunkedAttention(ctx, query.(*Tensor), key, value, kqMask, sinks, scale, chunk)
 		}
-
-		kq := key.MulmatFullPrec(ctx, query)
-		kq = &Tensor{
-			b: t.b,
-			t: C.ggml_soft_max_ext(ctx.(*Context).ctx, kq.(*Tensor).t, kqMask, C.float(scale), 0),
-		}
-		if sinks != nil {
-			C.ggml_soft_max_add_sinks(kq.(*Tensor).t, sinks.(*Tensor).t)
-		}
-
-		kqv := value.Mulmat(ctx, kq)
-		return kqv.Permute(ctx, 0, 2, 1, 3).Contiguous(ctx)
+		return attention(ctx, query, key, value, kqMask, sinks, scale)
 	}
+}
+
+// groupMinRows is the fewest query rows whose heads are worth grouping: a batch of one
+// takes the decode kernels, which need a row per matmul.
+const groupMinRows = 32
+
+// attention is attention without flash attention: query is [d, rows, heads], key
+// [d, keys, kvHeads] and value [keys, d, kvHeads].
+func attention(ctx ml.Context, query, key, value ml.Tensor, mask *C.struct_ggml_tensor, sinks ml.Tensor, scale float64) ml.Tensor {
+	rows, heads, kvHeads := query.Dim(1), query.Dim(2), key.Dim(2)
+	grouped := query.(*Tensor).b.groupHeads && rows >= groupMinRows && heads > kvHeads
+	if grouped {
+		// the heads that share a key/value head are consecutive
+		query = query.Contiguous(ctx, query.Dim(0), rows*heads/kvHeads, kvHeads)
+	}
+
+	kq := key.MulmatFullPrec(ctx, query)
+	if grouped {
+		kq = kq.Reshape(ctx, key.Dim(1), rows, heads)
+	}
+	kq = &Tensor{
+		b: query.(*Tensor).b,
+		t: C.ggml_soft_max_ext(ctx.(*Context).ctx, kq.(*Tensor).t, mask, C.float(scale), 0),
+	}
+	if sinks != nil {
+		C.ggml_soft_max_add_sinks(kq.(*Tensor).t, sinks.(*Tensor).t)
+	}
+	if grouped {
+		kq = kq.Reshape(ctx, key.Dim(1), rows*heads/kvHeads, kvHeads)
+	}
+
+	kqv := value.Mulmat(ctx, kq)
+	if grouped {
+		kqv = kqv.Reshape(ctx, kqv.Dim(0), rows, heads)
+	}
+	return kqv.Permute(ctx, 0, 2, 1, 3).Contiguous(ctx)
 }
 
 // attnQueryChunk returns how many query rows one chunk of attention without
@@ -1955,11 +1989,7 @@ func chunkedAttention(ctx ml.Context, query *Tensor, key, value ml.Tensor, mask 
 		if mask != nil {
 			mc = C.ggml_view_4d(c, mask, mask.ne[0], n, mask.ne[2], mask.ne[3], mask.nb[1], mask.nb[2], mask.nb[3], C.size_t(q0)*mask.nb[1])
 		}
-		kq := &Tensor{b: query.b, t: C.ggml_soft_max_ext(c, key.MulmatFullPrec(ctx, qc).(*Tensor).t, mc, C.float(scale), 0)}
-		if sinks != nil {
-			C.ggml_soft_max_add_sinks(kq.t, sinks.(*Tensor).t)
-		}
-		part := value.Mulmat(ctx, kq).Permute(ctx, 0, 2, 1, 3).Contiguous(ctx)
+		part := attention(ctx, qc, key, value, mc, sinks, scale)
 		if out == nil {
 			out = part
 		} else {
