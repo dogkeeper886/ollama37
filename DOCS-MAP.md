@@ -1,0 +1,77 @@
+- path: .claude/skills/build-ollama37/SKILL.md
+  - purpose: Give an agent the steps that build ollama37 with CUDA 11.4 and GCC 10 for the K80
+  - stale when: the build leaves CUDA 11.4 or GCC 10, or a script or preset it names is renamed
+  - drifts when these change:
+    - build-local.sh
+    - CMakePresets.json
+    - docker/builder/Dockerfile
+    - .github/workflows/build.yml
+- path: .claude/skills/study-hardware/SKILL.md
+  - purpose: Make an agent study the hardware, the build chain and the code path before a rewrite
+  - stale when: never
+  - drifts when these change: none
+- path: CLAUDE.md
+  - purpose: Set the behavioral rules for coding agents in this repo
+  - stale when: the rules move to another file
+  - drifts when these change: none
+- path: README.md
+  - purpose: Introduce the fork: what runs on the K80, how to start it and how it is built
+  - stale when: never
+  - drifts when these change:
+    - CMakePresets.json
+    - docker/README.md
+    - docker/docker-compose.yml
+    - cicd/runner.env.example
+    - CLAUDE.md
+- path: cicd/README.md
+  - purpose: Explain how CI builds, tests and judges each image, and how a runner is configured
+  - stale when: the harness is replaced
+  - drifts when these change:
+    - .github/workflows
+    - cicd/scripts
+    - cicd/tests
+    - cicd/runner.env.example
+- path: docker/README.md
+  - purpose: Explain how the images are built, configured and repaired
+  - stale when: never
+  - drifts when these change:
+    - docker/builder/Dockerfile
+    - docker/runtime/Dockerfile
+    - docker/runtime/Dockerfile.local
+    - docker/docker-compose.yml
+    - docker/Makefile
+    - docker/.env.example
+    - ml/path.go
+    - CLAUDE.md
+- path: docker/dockerhub-readme.md
+  - purpose: Hold the text of the Docker Hub page
+  - stale when: the page is written elsewhere
+  - drifts when these change:
+    - docker/docker-compose.yml
+    - README.md
+- path: docs/porting-k80.md
+  - purpose: State the rules for porting upstream code to the K80 and measuring it
+  - stale when: K80 support ends
+  - drifts when these change:
+    - cicd/README.md
+    - docs/server-log-metrics.md
+    - ml/device.go
+    - docker/.env.example
+- path: docs/server-log-metrics.md
+  - purpose: Explain the prefill and decode lines of the server log
+  - stale when: the log lines are removed
+  - drifts when these change:
+    - docs/porting-k80.md
+    - fs/ggml/ggml.go
+    - runner/common/progress.go
+    - kvcache/recurrent_checkpoints.go
+    - kvcache/causal.go
+- path: llama/README.md
+  - purpose: Upstream guide to vendoring and patching llama.cpp
+  - stale when: Makefile.sync is removed
+  - drifts when these change:
+    - Makefile.sync
+- path: runner/README.md
+  - purpose: Upstream notes on the model runner binary
+  - stale when: the runner folder is removed
+  - drifts when these change: none
