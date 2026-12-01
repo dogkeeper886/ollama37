@@ -87,3 +87,17 @@ type CheckpointCache interface {
 	// ends a prompt, where the next request on the slot most likely diverges.
 	CheckpointNext(seq int)
 }
+
+// WindowCache optionally keeps the sliding window a turn's first prompt ends with. A chat
+// template may drop earlier thinking at the next user message, and that prompt then leaves
+// the cache there, further back than the window's memory reaches (#624).
+type WindowCache interface {
+	// ResumeWindow returns the last position up to pos, the length of the prefix the
+	// cache shares with a prompt of end positions, where seq can resume. A prompt that
+	// resumes no later than the window kept so far starts a new turn: the window that
+	// ends at end is kept instead.
+	ResumeWindow(seq int, pos, end int32) int32
+	// Continues reports whether a prompt that shares pos positions with seq shares all
+	// up to the kept window's end: it goes on with that conversation.
+	Continues(seq int, pos int32) bool
+}

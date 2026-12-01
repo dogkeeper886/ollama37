@@ -2,6 +2,7 @@ package kvcache
 
 import (
 	"math"
+	"slices"
 
 	"github.com/ollama/ollama/ml"
 	"github.com/ollama/ollama/model/input"
@@ -107,4 +108,24 @@ func (c *WrapperCache) Remove(seq int, beginIndex, endIndex int32) error {
 	}
 
 	return nil
+}
+
+func (c *WrapperCache) ResumeWindow(seq int, pos, end int32) int32 {
+	for _, cache := range c.caches {
+		if wc, ok := cache.(WindowCache); ok {
+			pos = wc.ResumeWindow(seq, pos, end)
+		}
+	}
+
+	if !c.CanResume(seq, pos) {
+		return 0
+	}
+	return pos
+}
+
+func (c *WrapperCache) Continues(seq int, pos int32) bool {
+	return slices.ContainsFunc(c.caches, func(cache Cache) bool {
+		wc, ok := cache.(WindowCache)
+		return ok && wc.Continues(seq, pos)
+	})
 }
