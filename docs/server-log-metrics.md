@@ -79,14 +79,15 @@ How much of a cached prompt a request reuses depends on the model family. Observ
 |---|---|
 | `gpt-oss` | Yes — a 25k conversation read only the 1–1500 new tokens each turn |
 | `deepseek-r1` | Yes |
-| `gemma3`, `gemma4` | Yes — a repeated 865-token prompt took 0.19s on `gemma3:27b`, against 27.4s the first time; `gemma4:31b` took 0.23s against 32.1s |
+| `gemma3`, `gemma4` | Yes — a repeated 865-token prompt took 0.19s on `gemma3:27b`, against 27.4s the first time; `gemma4:31b` took 0.23s against 32.1s. On `gemma4`, a message after a tool round reads that round again, a few thousand tokens, because its template drops the round's thinking (#624; before, it read the whole session) |
 | `qwen3.5`, `qwen3.6`, `qwen3.8`, `ornith` | From a checkpoint — a 3184-token second turn took 8.7s on `ornith:35b`, against 40.0s for the first; `qwen3.8:27b` took 24.8s against 106.8s |
 
-The `qwen3.5` family keeps a state it cannot roll back token by token, so it saves a
-checkpoint about every 2,000 tokens and resumes from the last one before the first changed
-token. Each turn re-reads up to that much history, not only the new tokens. And a cache only
-helps while the prompt's start stays byte for byte the same: if a run feels far slower than
-the generation rate suggests, watch whether `prefill_tokens` stays large turn after turn.
+The `qwen3.5` family keeps a state it cannot roll back token by token, so it saves a checkpoint
+every 1,664 tokens, plus one at the end of each prompt, and resumes from the last one before the
+first changed token. A turn re-reads from that checkpoint on, often little more than the new
+tokens. And a cache only helps while the prompt's start stays byte for byte the same: if a run
+feels far slower than the generation rate suggests, watch whether `prefill_tokens` stays large
+turn after turn.
 
 ## The two engines measure prefill differently
 

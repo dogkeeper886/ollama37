@@ -15,7 +15,7 @@ This Docker build system uses a multi-stage architecture to build and run Ollama
 
 2. **Runtime Image** (`runtime/Dockerfile`) - Multi-stage build
    - **Build stage**: Compile C/C++/CUDA libraries and Go binary in builder image
-   - **Runtime stage**: Copy only artifacts to slim RockyLinux 8 minimal image (~1 GB)
+   - **Runtime stage**: Copy only artifacts to slim RockyLinux 8 minimal image (~1.3 GB)
 
 The runtime image contains only: ollama binary, GGML/CUDA libraries, CUDA runtime libs (cublas, cublasLt, cudart), and GCC 10 runtime libs. No compilers, build tools, or source code.
 
@@ -34,7 +34,7 @@ The runtime image contains only: ollama binary, GGML/CUDA libraries, CUDA runtim
 ### 1. Build Images
 
 ```bash
-cd /home/jack/Documents/ollama37/docker
+cd docker
 make build
 ```
 
@@ -139,7 +139,7 @@ docker/
 
 **Build time:** ~90 minutes (first time), cached thereafter
 
-**Image size:** ~15 GB
+**Image size:** ~19 GB
 
 #### Stage 2: Runtime Image (`runtime/Dockerfile`)
 
@@ -161,7 +161,7 @@ docker/
 
 **Build time:** ~10 minutes
 
-**Image size:** ~1 GB (vs ~10+ GB for single-stage)
+**Image size:** ~1.3 GB (vs ~10+ GB for single-stage)
 
 ### Library Resolution
 
@@ -267,6 +267,9 @@ docker exec -it ollama37 bash
 | `NVIDIA_DRIVER_CAPABILITIES` | `compute,utility` | GPU capabilities |
 | `OLLAMA_DEBUG` | (unset) | Enable verbose Ollama logging |
 | `GGML_CUDA_DEBUG` | (unset) | Enable CUDA/CUBLAS debug logging |
+| `OLLAMA_FLASH_ATTENTION` | (unset) | Turn flash attention on where the GPU supports it; the K80 keeps it off |
+| `OLLAMA_KV_CACHE_TYPE` | `f16` | K/V cache type; `q8_0` needs flash attention |
+| `OLLAMA_GRAPH_SAFETY_MULTIPLIER` | (unset, 2.5) | Margin for the compute buffer that keeps large models on the K80's dies |
 
 ### Volume Mounts
 
@@ -528,8 +531,8 @@ docker run --rm -it --runtime=nvidia --gpus all ollama37-builder bash
 
 | Image | Size | Contents |
 |-------|------|----------|
-| `ollama37-builder:latest` | ~15 GB | CUDA, GCC, CMake, Go, build deps |
-| `ollama37:latest` | ~1 GB | Ollama binary + GGML/CUDA libraries only |
+| `ollama37-builder:latest` | ~19 GB | CUDA, GCC, CMake, Go, build deps |
+| `ollama37:latest` | ~1.3 GB | Ollama binary + GGML/CUDA libraries only |
 
 ## Build Times
 
@@ -548,7 +551,7 @@ docker run --rm -it --runtime=nvidia --gpus all ollama37-builder bash
 
 ## Documentation
 
-- **[../CLAUDE.md](../CLAUDE.md)** - Project goals, implementation details, and technical notes
+- **[../CLAUDE.md](../CLAUDE.md)** - Behavioral guidelines for coding agents in this repo
 - **[Upstream Ollama](https://github.com/ollama/ollama)** - Original Ollama project
 - **[dogkeeper886/ollama37](https://github.com/dogkeeper886/ollama37)** - This fork with K80 support
 

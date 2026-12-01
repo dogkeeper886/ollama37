@@ -34,7 +34,7 @@ Run modern LLMs on the NVIDIA Tesla K80. While official Ollama dropped legacy GP
 ### Docker (Recommended)
 ```bash
 # Pull and run
-docker pull dogkeeper886/ollama37:v2.1.0
+docker pull dogkeeper886/ollama37:latest
 docker run --runtime=nvidia --gpus all -p 11434:11434 dogkeeper886/ollama37
 ```
 
@@ -64,7 +64,7 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/usr/local/bin/ollama", "list"]
+      test: ["CMD", "/usr/bin/ollama", "list"]
       interval: 30s
       timeout: 10s
       retries: 3
