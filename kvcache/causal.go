@@ -214,7 +214,10 @@ func (c *Causal) StartForward(ctx ml.Context, batch input.Batch, reserve bool) e
 		c.updateSlidingWindow()
 
 		var err error
-		c.curLoc, err = c.findStartLoc()
+		var ok bool
+		if c.curLoc, ok = c.ringStartLoc(); !ok {
+			c.curLoc, err = c.findStartLoc()
+		}
 		if errors.Is(err, ErrKvCacheFull) {
 			c.defrag()
 			c.curLoc, err = c.findStartLoc()
@@ -277,6 +280,108 @@ func (c *Causal) findStartLoc() (int, error) {
 	}
 
 	return 0, fmt.Errorf("%w (cache: %v batch: %v)", ErrKvCacheFull, len(c.cells), c.curBatchSize)
+}
+
+// ringStartLoc places a batch right after its sequence's newest cell, so a sliding window's cells stay in
+// position order and local attention reads one run of about the window's length, where the first free cells
+// spread it across the cache (#628). At the end of the cache it first shifts the cells down over the freed
+// ones. It applies to a sliding-window memory cache that holds only the batch's one sequence.
+func (c *Causal) ringStartLoc() (int, bool) {
+	if c.swaMemorySize == math.MaxInt32 || len(c.cellRanges) != 1 {
+		return 0, false
+	}
+	seq := c.curSequences[0]
+	for _, s := range c.curSequences {
+		if s != seq {
+			return 0, false
+		}
+	}
+	r, ok := c.cellRanges[seq]
+	if !ok || r.max < r.min {
+		return 0, false
+	}
+	if r.max+1+c.curBatchSize > len(c.cells) {
+		c.compact()
+		r = c.cellRanges[seq]
+	}
+	start := r.max + 1
+	if start+c.curBatchSize > len(c.cells) {
+		return 0, false
+	}
+	for i := start; i < start+c.curBatchSize; i++ {
+		if len(c.cells[i].sequences) != 0 {
+			return 0, false
+		}
+	}
+	return start, true
+}
+
+// compact shifts every used cell down over the free cells before it, keeping the cells' order, and moves
+// their keys and values with them.
+func (c *Causal) compact() {
+	ctx := c.backend.NewContext()
+	layers := 0
+	for _, key := range c.keys {
+		if key != nil {
+			layers++
+		}
+	}
+	maxMoves := (ctx.MaxGraphNodes() - 2*layers) / (6 * max(layers, 1))
+	moves := 0
+	move := func(src, dst, length int) {
+		// a run moves in pieces no longer than its shift, so no piece overlaps its own destination
+		for length > 0 {
+			n := min(length, src-dst)
+			c.moveCells(ctx, src, dst, n)
+			src, dst, length = src+n, dst+n, length-n
+			if moves++; moves >= maxMoves {
+				ctx.Compute()
+				ctx.Close()
+				ctx = c.backend.NewContext()
+				moves = 0
+			}
+		}
+	}
+
+	var runSrc, runDst, runLen, dst int
+	for src := range c.cells {
+		if len(c.cells[src].sequences) == 0 {
+			continue
+		}
+		if src != dst {
+			if runLen > 0 && src == runSrc+runLen && dst == runDst+runLen {
+				runLen++
+			} else {
+				if runLen > 0 {
+					move(runSrc, runDst, runLen)
+				}
+				runSrc, runDst, runLen = src, dst, 1
+			}
+			c.cells[dst] = c.cells[src]
+			c.cells[src] = cacheCell{}
+		}
+		dst++
+	}
+	if runLen > 0 {
+		move(runSrc, runDst, runLen)
+	}
+	if moves > 0 {
+		ctx.Compute()
+	}
+	ctx.Close()
+
+	for seq := range c.cellRanges {
+		seqRange := newRange()
+		for i, cell := range c.cells {
+			if slices.Contains(cell.sequences, seq) {
+				seqRange.min = min(seqRange.min, i)
+				seqRange.max = max(seqRange.max, i)
+			}
+		}
+		c.cellRanges[seq] = seqRange
+	}
+
+	c.updateSlidingWindow()
 }
 
 func (c *Causal) updateSlidingWindow() {

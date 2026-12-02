@@ -85,11 +85,11 @@ func TestSWA(t *testing.T) {
 			inShape:       []int{1, 1, 2},
 			seqs:          []int{0, 0},
 			pos:           []int32{4, 5},
-			expected:      []float32{5, 6, 3, 4},
-			expectedShape: []int{1, 1, 4},
+			expected:      []float32{4, 5, 6}, // the batch follows position 3's cell (#628)
+			expectedShape: []int{1, 1, 3},
 			expectedMask: []float32{
-				0, x, x, 0,
-				0, 0, x, x,
+				0, 0, x,
+				x, 0, 0,
 			},
 		},
 	}
