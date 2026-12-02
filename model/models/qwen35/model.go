@@ -130,6 +130,8 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 		routingWeights = routingWeights.Div(ctx, routingWeights.SumRows(ctx))
 		routingWeights = routingWeights.Reshape(ctx, 1, opts.numExpertsUsed, hiddenStates2D.Dim(1))
 	}
+	// The routing ops enter the graph before the experts, in the order ggml fuses into one top-k MoE launch (#628).
+	ctx.Forward(routingWeights)
 
 	hiddenStates3D := hiddenStates2D.Reshape(ctx, hiddenStates2D.Dim(0), 1, hiddenStates2D.Dim(1))
 
@@ -140,10 +142,15 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 	experts = mlp.Down.Forward(ctx, experts, selectedExperts)
 	experts = experts.Mul(ctx, routingWeights)
 
-	// Sum over experts
-	moeOut := experts.View(ctx, 0, experts.Dim(0), experts.Stride(2), experts.Dim(2))
-	for i := 1; i < opts.numExpertsUsed; i++ {
-		moeOut = moeOut.Add(ctx, experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2)))
+	// Sum over experts. The views enter the graph ahead of the adds, so ggml fuses the adds into one launch (#628).
+	views := make([]ml.Tensor, opts.numExpertsUsed)
+	for i := range views {
+		views[i] = experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2))
+	}
+	ctx.Forward(views...)
+	moeOut := views[0]
+	for _, view := range views[1:] {
+		moeOut = moeOut.Add(ctx, view)
 	}
 
 	// Add shared experts if present
