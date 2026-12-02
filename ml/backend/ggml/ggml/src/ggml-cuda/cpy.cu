@@ -149,6 +149,23 @@ static void ggml_cpy_flt_cuda(
         (cx, cdst, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, cdst_indirect, graph_cpynode_index++);
 }
 
+// K80 (#628): a contiguous F32 to F32 copy moves 16 bytes a thread with no index math; cpy_flt spends six
+// 64-bit divisions on each float. The pointers are checked on the GPU, because a CUDA graph replays the
+// copy with destinations the host never saw.
+static __global__ void cpy_f32_contiguous_k80(const char * cx, char * cdst_direct, const int ne, char ** cdst_indirect, int graph_cpynode_index) {
+    const float * x   = (const float *) cx;
+    float       * dst = (float *) ((cdst_indirect != nullptr) ? cdst_indirect[graph_cpynode_index] : cdst_direct);
+    const int i = 4*(blockDim.x*blockIdx.x + threadIdx.x);
+
+    if (i + 4 <= ne && (((uintptr_t) x | (uintptr_t) dst) & 15) == 0) {
+        *(float4 *) (dst + i) = *(const float4 *) (x + i);
+        return;
+    }
+    for (int j = i; j < i + 4 && j < ne; j++) {
+        dst[j] = x[j];
+    }
+}
+
 static void ggml_cpy_f32_q8_0_cuda(
     const char * cx, char * cdst, const int ne,
     const int ne00, const int ne01, const int ne02, const int nb00, const int nb01, const int nb02,
@@ -370,7 +387,11 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
         } else
 #endif // GGML_USE_MUSA && GGML_MUSA_MUDNN_COPY
         {
-            if (src0->type == GGML_TYPE_F32) {
+            const int cc = ggml_cuda_info().devices[ctx.device].cc;
+            if (src0->type == GGML_TYPE_F32 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500) { // Kepler
+                const int num_blocks = ((ne + 3)/4 + 255) / 256;
+                cpy_f32_contiguous_k80<<<num_blocks, 256, 0, main_stream>>>(src0_ddc, src1_ddc, ne, dest_ptrs_d, graph_cpynode_index++);
+            } else if (src0->type == GGML_TYPE_F32) {
                 ggml_cpy_flt_cuda<float, float> (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream, dest_ptrs_d, graph_cpynode_index);
             } else {
                 CUDA_CHECK(cudaMemcpyAsync(src1_ddc, src0_ddc, ggml_nbytes(src0), cudaMemcpyDeviceToDevice, main_stream));
