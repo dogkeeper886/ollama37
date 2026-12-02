@@ -452,35 +452,45 @@ static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor *
     cudaStream_t stream = ctx.stream();
 
     const bool q4_K = src0->type == GGML_TYPE_Q4_K;
-    ggml_cuda_pool_alloc<float> ys(ctx.pool(), (size_t) ncols*ch.ny);
+    // q6_K, q5_1 and q8_0 need no group sums, so they read an input aligned for float4 where it is; the prep
+    // would only copy it (#628).
+    const bool in_place = !q4_K && src0->type != GGML_TYPE_MXFP4 && (uintptr_t) src1 % 16 == 0 && src1_stride % 4 == 0;
+    ggml_cuda_pool_alloc<float> ys(ctx.pool());
     ggml_cuda_pool_alloc<float> ysum16(ctx.pool()); // q4_K's min term and MXFP4's bias use it
-    if (q4_K || src0->type == GGML_TYPE_MXFP4) {
-        ysum16.alloc((size_t) ncols/16*ch.ny);
+    const float * y = src1;
+    if (in_place) {
+        ch.y_stride = src1_stride;
+    } else {
+        ys.alloc((size_t) ncols*ch.ny);
+        if (q4_K || src0->type == GGML_TYPE_MXFP4) {
+            ysum16.alloc((size_t) ncols/16*ch.ny);
+        }
+        mmvq_k80_prep<<<dim3((ncols + 255)/256, ch.ny), 256, 0, stream>>>(src1, src1_stride, ys.get(), ysum16.get(), ncols);
+        ch.y_stride = ncols;
+        y = ys.get();
     }
-    mmvq_k80_prep<<<dim3((ncols + 255)/256, ch.ny), 256, 0, stream>>>(src1, src1_stride, ys.get(), ysum16.get(), ncols);
-    ch.y_stride = ncols;
 
     const dim3 block_dims(WARP_SIZE, MMVQ_K80_WARPS, 1);
     if (src0->type == GGML_TYPE_MXFP4) {
         const int rows_per_block = MMVQ_K80_MXFP4_ROWS*MMVQ_K80_WARPS;
         mmvq_k80_mxfp4<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
-            (const char *) src0->data, ys.get(), ysum16.get(), dst, ncols, nrows, src0->nb[1], ch);
+            (const char *) src0->data, y, ysum16.get(), dst, ncols, nrows, src0->nb[1], ch);
     } else if (src0->type == GGML_TYPE_Q5_1) {
         const int rows_per_block = MMVQ_K80_Q5_1_ROWS*MMVQ_K80_WARPS;
         mmvq_k80_q5_1<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
-            (const char *) src0->data, ys.get(), dst, ncols, nrows, src0->nb[1], ch);
+            (const char *) src0->data, y, dst, ncols, nrows, src0->nb[1], ch);
     } else if (src0->type == GGML_TYPE_Q8_0) {
         const int rows_per_block = MMVQ_K80_Q8_0_ROWS*MMVQ_K80_WARPS;
         mmvq_k80_q8_0<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
-            (const char *) src0->data, ys.get(), dst, ncols, nrows, src0->nb[1], ch);
+            (const char *) src0->data, y, dst, ncols, nrows, src0->nb[1], ch);
     } else if (src0->type == GGML_TYPE_Q6_K) {
         const int rows_per_block = MMVQ_K80_Q6_K_ROWS*MMVQ_K80_WARPS;
         mmvq_k80_q6_K<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
-            (const char *) src0->data, ys.get(), dst, ncols, nrows, src0->nb[1], ch);
+            (const char *) src0->data, y, dst, ncols, nrows, src0->nb[1], ch);
     } else {
         const int rows_per_block = MMVQ_K80_ROWS*MMVQ_K80_WARPS;
         mmvq_k80_q4_K<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
-            (const char *) src0->data, ys.get(), ysum16.get(), dst, ncols, nrows, src0->nb[1], ch);
+            (const char *) src0->data, y, ysum16.get(), dst, ncols, nrows, src0->nb[1], ch);
     }
     CUDA_CHECK(cudaGetLastError());
 }
