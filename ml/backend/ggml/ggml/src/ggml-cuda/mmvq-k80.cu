@@ -13,7 +13,7 @@ struct mmvq_k80_channels {
     int64_t dst_stride; // floats between dst slots
 };
 
-// ys[i] = y[i]. ysum16[g] = sum of y over the 16 values of group g, for the q4_K min term; skipped when
+// ys[i] = y[i]. ysum16[g] = sum of y over the 16 values of group g, for MXFP4's bias; skipped when
 // ysum16 is null.
 // Block y prepares input c: y + c*y_stride into ys + c*k (and ysum16 + c*k/16).
 static __global__ void mmvq_k80_prep(const float * __restrict__ y, const int64_t y_stride, float * __restrict__ ys,
@@ -50,15 +50,24 @@ static __device__ __forceinline__ float mmvq_k80_byte(const uint32_t q) {
     return __int_as_float(__byte_perm(q, 0x4B000000u, 0x7440 + k));
 }
 
+// The sum of 16 inputs, added in the order mmvq_k80_prep's shuffles add them, so the result is the same (#628).
+static __device__ __forceinline__ float mmvq_k80_sum16(const float4 v[4]) {
+    // value i is component i%4 of v[i/4]; the shuffles first add values i and i+8, then i and i+4, i+2, i+1
+    const float b0 = (v[0].x + v[2].x) + (v[1].x + v[3].x);
+    const float b1 = (v[0].y + v[2].y) + (v[1].y + v[3].y);
+    const float b2 = (v[0].z + v[2].z) + (v[1].z + v[3].z);
+    const float b3 = (v[0].w + v[2].w) + (v[1].w + v[3].w);
+    return (b0 + b2) + (b1 + b3);
+}
+
 // One warp computes MMVQ_K80_ROWS rows. Lane t reads 16 qs bytes of block (b0 + t/8): chunk j = (t%8)/2,
 // offset l = 16*(t%2). Low nibbles are values 64j+l.., sub-block 2j; high nibbles are 64j+32+l.., sub-block 2j+1.
 static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q4_K(
-        const char * __restrict__ x, const float * __restrict__ ys, const float * __restrict__ ysum16,
+        const char * __restrict__ x, const float * __restrict__ ys,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
     x      += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
     ys     += (c % ch.ny) * ch.y_stride;
-    ysum16 += (c % ch.ny) * (ch.y_stride / 16);
     dst    += c * ch.dst_stride;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_ROWS;
@@ -87,8 +96,8 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q4_K
             yl[w] = __ldg((const float4 *) (ys + e) + w);
             yh[w] = __ldg((const float4 *) (ys + e + 32) + w);
         }
-        const float sl = __ldg(ysum16 + (e >> 4));
-        const float sh_sum = __ldg(ysum16 + ((e + 32) >> 4));
+        const float sl = mmvq_k80_sum16(yl);
+        const float sh_sum = mmvq_k80_sum16(yh);
 
         uint4 hd[MMVQ_K80_ROWS], qv[MMVQ_K80_ROWS];
 #pragma unroll
@@ -451,18 +460,16 @@ static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor *
     const int nrows = src0->ne[1];
     cudaStream_t stream = ctx.stream();
 
-    const bool q4_K = src0->type == GGML_TYPE_Q4_K;
-    // q6_K, q5_1 and q8_0 need no group sums, so they read an input aligned for float4 where it is; the prep
-    // would only copy it (#628).
-    const bool in_place = !q4_K && src0->type != GGML_TYPE_MXFP4 && (uintptr_t) src1 % 16 == 0 && src1_stride % 4 == 0;
+    // Every type but MXFP4 reads an input aligned for float4 where it is; q4_K sums its groups itself (#628).
+    const bool in_place = src0->type != GGML_TYPE_MXFP4 && (uintptr_t) src1 % 16 == 0 && src1_stride % 4 == 0;
     ggml_cuda_pool_alloc<float> ys(ctx.pool());
-    ggml_cuda_pool_alloc<float> ysum16(ctx.pool()); // q4_K's min term and MXFP4's bias use it
+    ggml_cuda_pool_alloc<float> ysum16(ctx.pool()); // MXFP4's bias uses it
     const float * y = src1;
     if (in_place) {
         ch.y_stride = src1_stride;
     } else {
         ys.alloc((size_t) ncols*ch.ny);
-        if (q4_K || src0->type == GGML_TYPE_MXFP4) {
+        if (src0->type == GGML_TYPE_MXFP4) {
             ysum16.alloc((size_t) ncols/16*ch.ny);
         }
         mmvq_k80_prep<<<dim3((ncols + 255)/256, ch.ny), 256, 0, stream>>>(src1, src1_stride, ys.get(), ysum16.get(), ncols);
@@ -490,7 +497,7 @@ static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor *
     } else {
         const int rows_per_block = MMVQ_K80_ROWS*MMVQ_K80_WARPS;
         mmvq_k80_q4_K<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
-            (const char *) src0->data, y, ysum16.get(), dst, ncols, nrows, src0->nb[1], ch);
+            (const char *) src0->data, y, dst, ncols, nrows, src0->nb[1], ch);
     }
     CUDA_CHECK(cudaGetLastError());
 }
