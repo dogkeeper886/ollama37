@@ -353,6 +353,8 @@ func (moe *TextMoEBlock) Forward(ctx ml.Context, hiddenState, routingWeights, se
 	routingWeights = routingWeights.Reshape(ctx, opts.numExpertsUsed, hiddenState.Dim(1))
 	routingWeights = routingWeights.Div(ctx, routingWeights.SumRows(ctx))
 	routingWeights = routingWeights.Reshape(ctx, 1, opts.numExpertsUsed, hiddenState.Dim(1))
+	// The routing ops enter the graph before the experts, in the order ggml fuses into one top-k MoE launch (#628).
+	ctx.Forward(routingWeights)
 
 	hiddenState = hiddenState.Reshape(ctx, hiddenState.Dim(0), 1, hiddenState.Dim(1))
 
@@ -383,10 +385,15 @@ func (moe *TextMoEBlock) Forward(ctx ml.Context, hiddenState, routingWeights, se
 	// Apply routing weights
 	experts = experts.Mul(ctx, routingWeights)
 
-	// Sum across experts
-	nextStates := experts.View(ctx, 0, experts.Dim(0), experts.Stride(2), experts.Dim(2))
-	for i := 1; i < opts.numExpertsUsed; i++ {
-		nextStates = nextStates.Add(ctx, experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2)))
+	// Sum across experts. The views enter the graph ahead of the adds, so ggml fuses the adds into one launch (#628).
+	views := make([]ml.Tensor, opts.numExpertsUsed)
+	for i := range views {
+		views[i] = experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2))
+	}
+	ctx.Forward(views...)
+	nextStates := views[0]
+	for _, view := range views[1:] {
+		nextStates = nextStates.Add(ctx, view)
 	}
 
 	return nextStates

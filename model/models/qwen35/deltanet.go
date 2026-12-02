@@ -195,18 +195,24 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	convOutput := convInput.SSMConv(ctx, gdn.SSMConv1D.Weight)
 	convOutput = convOutput.SILU(ctx)
 
-	// Reshape for extraction
-	convQKVMix := convOutput.Contiguous(ctx, qkvDim, nSeqTokens*nSeqs)
+	// Reshape for extraction. The SILU output is contiguous, so this is a view, not a copy (#628).
+	convQKVMix := convOutput.Reshape(ctx, qkvDim, nSeqTokens*nSeqs)
 
 	// Extract convolved Q, K, V
 	qConv := convQKVMix.Slice(ctx, 0, 0, headKDim*numKHeads, 1)
 	kConv := convQKVMix.Slice(ctx, 0, headKDim*numKHeads, 2*headKDim*numKHeads, 1)
 	vConv := convQKVMix.Slice(ctx, 0, 2*headKDim*numKHeads, qkvDim, 1)
 
-	// Reshape to 4D
-	qConv = qConv.Contiguous(ctx, headKDim, numKHeads, nSeqTokens, nSeqs)
-	kConv = kConv.Contiguous(ctx, headKDim, numKHeads, nSeqTokens, nSeqs)
-	vConv = vConv.Contiguous(ctx, headVDim, numVHeads, nSeqTokens, nSeqs)
+	// Reshape to 4D. A one-token slice is contiguous already, so it needs no copy (#628).
+	if nSeqTokens*nSeqs == 1 {
+		qConv = qConv.Reshape(ctx, headKDim, numKHeads, nSeqTokens, nSeqs)
+		kConv = kConv.Reshape(ctx, headKDim, numKHeads, nSeqTokens, nSeqs)
+		vConv = vConv.Reshape(ctx, headVDim, numVHeads, nSeqTokens, nSeqs)
+	} else {
+		qConv = qConv.Contiguous(ctx, headKDim, numKHeads, nSeqTokens, nSeqs)
+		kConv = kConv.Contiguous(ctx, headKDim, numKHeads, nSeqTokens, nSeqs)
+		vConv = vConv.Contiguous(ctx, headVDim, numVHeads, nSeqTokens, nSeqs)
+	}
 
 	// Get delta state from cache
 	state, err := cache.DeltaState(ctx, layer, headVDim, numVHeads)
@@ -254,9 +260,9 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 		attnOut = gdn.deltaNetChunked(ctx, qConv, kConv, vConv, gate, beta, state, opts.masks, opts, layer, cache)
 	}
 
-	// Apply gated normalization
-	attnOut2D := attnOut.Contiguous(ctx, headVDim, numVHeads*nSeqTokens*nSeqs)
-	z2D := z.Contiguous(ctx, headVDim, numVHeads*nSeqTokens*nSeqs)
+	// Apply gated normalization. Both inputs are contiguous on every path, so these are views (#628).
+	attnOut2D := attnOut.Reshape(ctx, headVDim, numVHeads*nSeqTokens*nSeqs)
+	z2D := z.Reshape(ctx, headVDim, numVHeads*nSeqTokens*nSeqs)
 
 	// norm(attnOut, z) = RMSNorm(attnOut) * silu(z)
 	attnOutNorm := gdn.SSMNorm.Forward(ctx, attnOut2D, opts.eps)

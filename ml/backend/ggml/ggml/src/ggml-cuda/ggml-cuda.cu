@@ -2377,6 +2377,8 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_vec_q_k80(ctx, src0, src1, dst);
     } else if (!split && ggml_cuda_should_use_mmvf_k80(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
         ggml_cuda_mul_mat_vec_f_k80(ctx, src0, src1, dst);
+    } else if (!split && ggml_cuda_should_use_kqv_k80(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
+        ggml_cuda_kqv_k80(ctx, src0, src1, dst);
     } else if (!split && use_mul_mat_vec_f) {
         // the custom F16 vector kernel can be used over batched cuBLAS GEMM
         // but this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
@@ -3323,8 +3325,12 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
 
                 static bool disable_fusion = (getenv("GGML_CUDA_DISABLE_FUSION") != nullptr);
                 if (!disable_fusion) {
+                    // K80 (#628): fuse top-k MoE routing for one token only. Over a prompt batch the fused kernel
+                    // changed ornith's replies from run to run. Other GPUs keep the unfused routing.
+                    const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+                    const bool topk_moe = GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 && node->ne[1] == 1;
 
-                    if (ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ true), {})) {
+                    if (topk_moe && ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ true), {})) {
                         ggml_tensor * weights = cgraph->nodes[i+8];
                         ggml_tensor * selected_experts = cgraph->nodes[i+3];
                         ggml_cuda_op_topk_moe(*cuda_ctx, node, weights, selected_experts, /*with norm*/ true);
@@ -3332,7 +3338,7 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                         continue;
                     }
 
-                    if (ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ false), {})) {
+                    if (topk_moe && ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ false), {})) {
                         ggml_tensor * weights = cgraph->nodes[i+4];
                         ggml_tensor * selected_experts = cgraph->nodes[i+3];
                         ggml_cuda_op_topk_moe(*cuda_ctx, node, weights, selected_experts, /*with norm*/ false);

@@ -210,24 +210,16 @@ template <> struct mmid_k80_raw<GGML_TYPE_Q8_0> {
     }
 };
 
-template <ggml_type type, int S>
-static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
-        const char * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
-        const int * __restrict__ slots, const mmid_k80_tile * __restrict__ tiles, const int * __restrict__ n_tiles,
-        const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used, const int ne11,
-        const int64_t y_nb1, const int64_t y_nb2, const int64_t dst_nb1, const int64_t dst_nb2) {
-    static_assert(S == 16 || S == 32, "a tile holds 16 or 32 slots");
-    constexpr int P  = S/16; // slots each thread loads, 4 values each
-    constexpr int SJ = S/4;  // slots each thread computes
-    if ((int) blockIdx.y >= *n_tiles) {
-        return;
-    }
-    const mmid_k80_tile tile = tiles[blockIdx.y];
+// One tile of up to S slots, computing 4*SJ of them: a tile with few slots skips the FMAs of the empty ones (#628).
+template <ggml_type type, int S, int SJ>
+static __device__ __forceinline__ void mmid_k80_tile_gemm(
+        float (&ws)[MMID_K80_SLICE][MMID_K80_ROWS], float (&xs)[MMID_K80_SLICE][S],
+        const mmid_k80_tile tile, const char * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
+        const int * __restrict__ slots, const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used,
+        const int ne11, const int64_t y_nb1, const int64_t y_nb2, const int64_t dst_nb1, const int64_t dst_nb2) {
+    constexpr int P = S/16; // slots each thread loads, 4 values each
     const int tid  = threadIdx.x;
     const int row0 = blockIdx.x*MMID_K80_ROWS;
-
-    __shared__ float ws[MMID_K80_SLICE][MMID_K80_ROWS];
-    __shared__ float xs[MMID_K80_SLICE][S];
 
     // decode: thread -> one row's whole slice; load: thread -> P slots (ls, ls + 16, ...), 4 values each
     const char * wrow = x + tile.expert*expert_nb + (row0 + tid)*row_nb;
@@ -241,7 +233,7 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
             yrow[p] = y + (s / n_used)*y_nb2 + ((s % n_used) % ne11)*y_nb1;
         }
     }
-    // compute: each warp a 32-row x S-slot tile, each thread 4 rows x SJ slots
+    // compute: each warp a 32-row x 4*SJ-slot tile, each thread 4 rows x SJ slots
     const int lane = tid % WARP_SIZE;
     const int cr = (tid / WARP_SIZE)*32 + (lane % 8)*4, cs = (lane / 8)*SJ;
     float acc[4][SJ] = {};
@@ -305,6 +297,31 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
             *(float4 *) d = make_float4(acc[0][j], acc[1][j], acc[2][j], acc[3][j]);
         }
     }
+}
+
+template <ggml_type type, int S>
+static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
+        const char * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
+        const int * __restrict__ slots, const mmid_k80_tile * __restrict__ tiles, const int * __restrict__ n_tiles,
+        const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used, const int ne11,
+        const int64_t y_nb1, const int64_t y_nb2, const int64_t dst_nb1, const int64_t dst_nb2) {
+    static_assert(S == 16 || S == 32, "a tile holds 16 or 32 slots");
+    if ((int) blockIdx.y >= *n_tiles) {
+        return;
+    }
+    const mmid_k80_tile tile = tiles[blockIdx.y];
+    __shared__ float ws[MMID_K80_SLICE][MMID_K80_ROWS];
+    __shared__ float xs[MMID_K80_SLICE][S];
+#define MMID_K80_TILE_GEMM(SJ) mmid_k80_tile_gemm<type, S, SJ>(ws, xs, tile, x, y, dst, slots, K, row_nb, expert_nb, n_used, ne11, \
+        y_nb1, y_nb2, dst_nb1, dst_nb2)
+    if (tile.n <= 8) {
+        MMID_K80_TILE_GEMM(2);
+    } else if (S == 16 || tile.n <= 16) {
+        MMID_K80_TILE_GEMM(4);
+    } else {
+        MMID_K80_TILE_GEMM(S/4);
+    }
+#undef MMID_K80_TILE_GEMM
 }
 
 // The fewest tokens at which this path beats ggml's per-expert mat-vecs, per weight type; 0 for a type it
