@@ -931,3 +931,54 @@ func TestResumeWindowDefrag(t *testing.T) {
 		pos[seq] += 90
 	}
 }
+
+// TestStartRead checks the read-only pass an MTP drafter uses (#461): each query sees the cells its sequence
+// holds up to its own position, and the pass reserves no cell.
+func TestStartRead(t *testing.T) {
+	backend := &testBackend{}
+	cache := NewCausalCache(nil)
+	defer cache.Close()
+	cache.Init(backend, ml.DTypeF16, 2, 16, 16)
+
+	x := float32(math.Inf(-1))
+	testCache(t, backend, cache, []testCase{{
+		name:          "Fill",
+		in:            []float32{1, 2, 3, 4},
+		inShape:       []int{1, 1, 4},
+		seqs:          []int{0, 0, 0, 0},
+		pos:           []int32{0, 1, 2, 3},
+		expected:      []float32{1, 2, 3, 4},
+		expectedShape: []int{1, 1, 4},
+		expectedMask:  []float32{0, x, x, x, 0, 0, x, x, 0, 0, 0, x, 0, 0, 0, 0},
+	}})
+
+	ctx := backend.NewContext()
+	defer ctx.Close()
+	if err := cache.StartRead(ctx, 0, []int32{4, 2}); err != nil {
+		t.Fatal(err)
+	}
+	cache.SetLayer(0)
+	key, _, mask := cache.Get(ctx)
+	ctx.Forward(key, mask).Compute(key, mask)
+	if !slices.Equal(key.Floats(), []float32{1, 2, 3, 4}) {
+		t.Errorf("read keys: have %v; want [1 2 3 4]", key.Floats())
+	}
+	if want := []float32{0, 0, 0, 0, 0, 0, 0, x}; !slices.Equal(mask.Floats(), want) {
+		t.Errorf("read mask: have %v; want %v", mask.Floats(), want)
+	}
+	if err := cache.StartRead(ctx, 1, []int32{0}); err == nil {
+		t.Error("a sequence with no cells: want an error")
+	}
+
+	// the read reserved nothing: position 4 still lands right after position 3
+	testCache(t, backend, cache, []testCase{{
+		name:          "After",
+		in:            []float32{5},
+		inShape:       []int{1, 1, 1},
+		seqs:          []int{0},
+		pos:           []int32{4},
+		expected:      []float32{1, 2, 3, 4, 5},
+		expectedShape: []int{1, 1, 5},
+		expectedMask:  []float32{0, 0, 0, 0, 0},
+	}})
+}

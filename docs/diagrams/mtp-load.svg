@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="820" viewBox="0 0 1080 820" font-family="DejaVu Sans, sans-serif" font-size="14">
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#4a5568"/>
+    </marker>
+  </defs>
+  <rect width="1080" height="820" fill="#ffffff"/>
+  <text x="540" y="28" text-anchor="middle" font-size="18" font-weight="bold" fill="#1a202c">Loading: which model gets an MTP drafter (#461)</text>
+
+  <!-- Band A: tensor placement -->
+  <text x="30" y="62" font-size="13" font-weight="bold" fill="#718096">TENSOR PLACEMENT</text>
+  <rect x="30" y="90" width="160" height="50" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="110" y="120" text-anchor="middle" fill="#1a202c">model file</text>
+  <rect x="300" y="90" width="170" height="50" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="385" y="120" text-anchor="middle" fill="#1a202c">ggml loader</text>
+  <rect x="700" y="66" width="340" height="44" rx="8" fill="#ebf8ff" stroke="#2b6cb0" stroke-width="1.5"/>
+  <text x="870" y="93" text-anchor="middle" fill="#1a202c">last die, with the output layer</text>
+  <rect x="700" y="122" width="340" height="44" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="870" y="149" text-anchor="middle" fill="#1a202c">placed as on main</text>
+  <line x1="190" y1="115" x2="296" y2="115" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="243" y="107" text-anchor="middle" font-size="12" fill="#4a5568">holds tensors</text>
+  <line x1="470" y1="105" x2="696" y2="88" stroke="#2b6cb0" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="585" y="86" text-anchor="middle" font-size="12" fill="#2b6cb0">places draft.* tensors</text>
+  <line x1="470" y1="125" x2="696" y2="144" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="585" y="153" text-anchor="middle" font-size="12" fill="#4a5568">places other tensors</text>
+
+  <!-- Band B: gemma4 New -->
+  <text x="30" y="210" font-size="13" font-weight="bold" fill="#718096">MODEL</text>
+  <rect x="30" y="238" width="160" height="50" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="110" y="268" text-anchor="middle" fill="#1a202c">gemma4 New</text>
+  <polygon points="450,223 600,263 450,303 300,263" fill="#fffbea" stroke="#b7791f" stroke-width="1.5"/>
+  <text x="450" y="259" text-anchor="middle" font-size="13" fill="#1a202c">gemma4.draft.</text>
+  <text x="450" y="276" text-anchor="middle" font-size="13" fill="#1a202c">block_count set?</text>
+  <rect x="700" y="214" width="340" height="44" rx="8" fill="#e6ffed" stroke="#2f855a" stroke-width="1.5"/>
+  <text x="870" y="241" text-anchor="middle" fill="#1a202c">Draft built</text>
+  <rect x="700" y="270" width="340" height="44" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="870" y="297" text-anchor="middle" fill="#1a202c">Draft = nil</text>
+  <line x1="190" y1="263" x2="296" y2="263" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="243" y="255" text-anchor="middle" font-size="12" fill="#4a5568">reads</text>
+  <line x1="580" y1="252" x2="696" y2="237" stroke="#2f855a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="640" y="236" text-anchor="middle" font-size="12" fill="#2f855a">yes</text>
+  <line x1="580" y1="274" x2="696" y2="291" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="640" y="298" text-anchor="middle" font-size="12" fill="#4a5568">no</text>
+
+  <!-- Band C: runner -->
+  <text x="30" y="360" font-size="13" font-weight="bold" fill="#718096">RUNNER</text>
+  <rect x="30" y="388" width="160" height="50" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="110" y="418" text-anchor="middle" fill="#1a202c">runner loadModel</text>
+  <polygon points="450,373 600,413 450,453 300,413" fill="#fffbea" stroke="#b7791f" stroke-width="1.5"/>
+  <text x="450" y="418" text-anchor="middle" font-size="13" fill="#1a202c">OLLAMA_DRAFTS &gt; 0 ?</text>
+  <rect x="700" y="391" width="340" height="44" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="870" y="418" text-anchor="middle" fill="#1a202c">drafts = 0, batches pipelined (as main)</text>
+  <polygon points="450,493 600,533 450,573 300,533" fill="#fffbea" stroke="#b7791f" stroke-width="1.5"/>
+  <text x="450" y="529" text-anchor="middle" font-size="13" fill="#1a202c">gemma4 model</text>
+  <text x="450" y="546" text-anchor="middle" font-size="13" fill="#1a202c">with a Draft?</text>
+  <rect x="700" y="511" width="340" height="44" rx="8" fill="#fff5f5" stroke="#c53030" stroke-width="1.5"/>
+  <text x="870" y="538" text-anchor="middle" fill="#1a202c">warning; drafts = 0, pipelined</text>
+  <rect x="340" y="613" width="220" height="44" rx="8" fill="#e6ffed" stroke="#2f855a" stroke-width="1.5"/>
+  <text x="450" y="640" text-anchor="middle" fill="#1a202c">drafts = n, compute in step</text>
+  <line x1="190" y1="413" x2="296" y2="413" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="243" y="405" text-anchor="middle" font-size="12" fill="#4a5568">checks</text>
+  <line x1="600" y1="413" x2="696" y2="413" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="648" y="405" text-anchor="middle" font-size="12" fill="#4a5568">no</text>
+  <line x1="450" y1="453" x2="450" y2="489" stroke="#2f855a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="462" y="476" font-size="12" fill="#2f855a">yes</text>
+  <line x1="600" y1="533" x2="696" y2="533" stroke="#c53030" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="648" y="525" text-anchor="middle" font-size="12" fill="#c53030">no</text>
+  <line x1="450" y1="573" x2="450" y2="609" stroke="#2f855a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="462" y="596" font-size="12" fill="#2f855a">yes</text>
+
+  <!-- Band D: outcomes -->
+  <text x="30" y="700" font-size="13" font-weight="bold" fill="#718096">WHAT EACH MODEL GETS</text>
+  <rect x="30" y="712" width="280" height="30" rx="6" fill="#e6ffed" stroke="#2f855a"/>
+  <text x="170" y="732" text-anchor="middle" fill="#1a202c">gemma4:31b-mtp</text>
+  <text x="490" y="732" text-anchor="middle" fill="#1a202c">Draft built</text>
+  <text x="870" y="732" text-anchor="middle" font-weight="bold" fill="#2f855a">drafting ON</text>
+  <rect x="30" y="748" width="280" height="30" rx="6" fill="#f5f7fa" stroke="#4a5568"/>
+  <text x="170" y="768" text-anchor="middle" fill="#1a202c">gemma4:26b, gemma4:31b</text>
+  <text x="490" y="768" text-anchor="middle" fill="#1a202c">no draft keys: Draft = nil</text>
+  <text x="870" y="768" text-anchor="middle" font-weight="bold" fill="#4a5568">drafting OFF</text>
+  <rect x="30" y="784" width="280" height="30" rx="6" fill="#f5f7fa" stroke="#4a5568"/>
+  <text x="170" y="804" text-anchor="middle" fill="#1a202c">qwen35, ornith, llama, …</text>
+  <text x="490" y="804" text-anchor="middle" fill="#1a202c">no drafter interface</text>
+  <text x="870" y="804" text-anchor="middle" font-weight="bold" fill="#4a5568">drafting OFF</text>
+  <line x1="314" y1="727" x2="404" y2="727" stroke="#4a5568" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="580" y1="727" x2="790" y2="727" stroke="#4a5568" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="314" y1="763" x2="384" y2="763" stroke="#4a5568" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="600" y1="763" x2="790" y2="763" stroke="#4a5568" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="314" y1="799" x2="404" y2="799" stroke="#4a5568" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="580" y1="799" x2="790" y2="799" stroke="#4a5568" stroke-width="1.2" marker-end="url(#arr)"/>
+</svg>

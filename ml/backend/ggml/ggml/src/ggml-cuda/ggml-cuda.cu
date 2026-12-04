@@ -2313,6 +2313,35 @@ static void ggml_cuda_mul_mat_batched_cublas(ggml_backend_cuda_context & ctx, co
     }
 }
 
+// Attention for 2-MMVQ_K80_MAX_NY query tokens, as a speculative-decoding check issues (#461): runs the 1-token K80
+// kernels (mul_mat_vec_f_k80 for K*Q, kqv_k80 for V*softmax) once per token on views of the batch tensors, so each column
+// equals the 1-token result. Returns false, launching nothing, when either kernel does not take the views.
+static bool ggml_cuda_k80_attn_per_token(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+    if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500) || src0->type != GGML_TYPE_F16
+            || src1->ne[1] < 2 || src1->ne[1] > MMVQ_K80_MAX_NY || dst->ne[1] != src1->ne[1]) {
+        return false;
+    }
+    ggml_tensor s1 = *src1, d = *dst;
+    s1.ne[1] = 1;
+    d.ne[1]  = 1;
+    const bool mmvf = ggml_cuda_should_use_mmvf_k80(src0, &s1, &d, cc);
+    const bool kqv  = !mmvf && ggml_cuda_should_use_kqv_k80(src0, &s1, &d, cc);
+    if (!mmvf && !kqv) {
+        return false;
+    }
+    for (int t = 0; t < src1->ne[1]; ++t) {
+        s1.data = (char *) src1->data + t*src1->nb[1];
+        d.data  = (char *) dst->data  + t*dst->nb[1];
+        if (mmvf) {
+            ggml_cuda_mul_mat_vec_f_k80(ctx, src0, &s1, &d);
+        } else {
+            ggml_cuda_kqv_k80(ctx, src0, &s1, &d);
+        }
+    }
+    return true;
+}
+
 static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const bool split = ggml_backend_buft_is_cuda_split(src0->buffer->buft);
 
@@ -2375,10 +2404,14 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
 
     if (!split && !bad_padding_clear && ggml_cuda_should_use_mmvq_k80(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
         ggml_cuda_mul_mat_vec_q_k80(ctx, src0, src1, dst);
+    } else if (!split && !bad_padding_clear && ggml_cuda_should_use_mmvq_k80_ny(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
+        ggml_cuda_mul_mat_vec_q_k80_ny(ctx, src0, src1, dst);
     } else if (!split && ggml_cuda_should_use_mmvf_k80(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
         ggml_cuda_mul_mat_vec_f_k80(ctx, src0, src1, dst);
     } else if (!split && ggml_cuda_should_use_kqv_k80(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
         ggml_cuda_kqv_k80(ctx, src0, src1, dst);
+    } else if (!split && ggml_cuda_k80_attn_per_token(ctx, src0, src1, dst)) {
+        // done: each query token ran the 1-token K80 attention kernel (#461)
     } else if (!split && use_mul_mat_vec_f) {
         // the custom F16 vector kernel can be used over batched cuBLAS GEMM
         // but this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)

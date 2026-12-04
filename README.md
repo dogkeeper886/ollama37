@@ -179,6 +179,7 @@ in [docker/README.md](docker/README.md#troubleshooting).
 - **[docs/porting-k80.md](docs/porting-k80.md)** — the rules for porting code to the K80 and measuring it.
 - **[docs/server-log-metrics.md](docs/server-log-metrics.md)** — how to read prefill and decode speed in the server log.
 - **[ml/backend/ggml/README.md](ml/backend/ggml/README.md)** — where this fork's K80 code is.
+- **[docs/mtp-drafting.md](docs/mtp-drafting.md)** — faster Gemma 4 decode with an MTP drafter: how to build the model and turn it on.
 - **[Upstream Ollama](https://github.com/ollama/ollama)** — the original project.
 
 ## Contributing

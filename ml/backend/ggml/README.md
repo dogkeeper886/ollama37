@@ -13,11 +13,11 @@ attention in query chunks runs wherever flash attention is off.
 | File | What it does | Issues |
 |---|---|---|
 | `mmid-k80.cu` | Mixture-of-experts matmul at prefill: groups the (token, expert) pairs routed to one expert into 16- or 32-slot tiles | #583, #609 |
-| `mmvq-k80.cu` | Matrix-vector product for quantized weights at decode, and expert routing for `MUL_MAT_ID` | #563, #567, #572, #580, #584 |
+| `mmvq-k80.cu` | Matrix-vector product for quantized weights at decode, and expert routing for `MUL_MAT_ID`; for q4_K and q6_K also at 2–4 tokens, reading each weight once for all of them | #563, #567, #572, #580, #584, #461 |
 | `mmvf-k80.cu` | Matrix-vector product at decode for F16 matrices with 64, 128, 256 or 512 columns, such as the cache's keys | #565 |
 | `gated-delta.cu` | The Gated DeltaNet recurrence as one op, for decode and for a batch of tokens at prefill | #571, #616 |
 | `clock-k80.cu` | Keeps an idle die's clock up between its turns at decode | #587 |
-| `ggml-cuda.cu` | cuBLAS fallbacks for GPUs before Volta, a faster K80 q4_K dequantize, the calls to the kernels above | #585 |
+| `ggml-cuda.cu` | cuBLAS fallbacks for GPUs before Volta, a faster K80 q4_K dequantize, attention for 2–4 query tokens through the 1-token kernels, the calls to the kernels above | #585, #461 |
 
 ## K80 choices in Go and in ggml's scheduler
 

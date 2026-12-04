@@ -1,6 +1,7 @@
 package kvcache
 
 import (
+	"fmt"
 	"math"
 	"slices"
 
@@ -56,6 +57,23 @@ func (c *WrapperCache) StartForward(ctx ml.Context, batch input.Batch, reserve b
 		}
 	}
 
+	c.curType = 0
+	return nil
+}
+
+// StartRead prepares every wrapped cache for a pass whose queries only read seq's cells (#461).
+func (c *WrapperCache) StartRead(ctx ml.Context, seq int, positions []int32) error {
+	for _, cache := range c.caches {
+		r, ok := cache.(interface {
+			StartRead(ml.Context, int, []int32) error
+		})
+		if !ok {
+			return fmt.Errorf("kv cache: %T cannot serve a read-only pass", cache)
+		}
+		if err := r.StartRead(ctx, seq, positions); err != nil {
+			return err
+		}
+	}
 	c.curType = 0
 	return nil
 }

@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="880" viewBox="0 0 1000 880" font-family="DejaVu Sans, sans-serif" font-size="14">
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#4a5568"/>
+    </marker>
+    <marker id="arrg" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#2f855a"/>
+    </marker>
+    <marker id="arrb" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#2b6cb0"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="880" fill="#ffffff"/>
+  <text x="500" y="30" text-anchor="middle" font-size="18" font-weight="bold" fill="#1a202c">One decode step with drafting on (gemma4:31b-mtp)</text>
+
+  <!-- forwardBatch -->
+  <rect x="250" y="56" width="500" height="58" rx="8" fill="#ebf8ff" stroke="#2b6cb0" stroke-width="1.5"/>
+  <text x="500" y="80" text-anchor="middle" font-weight="bold" fill="#1a202c">forwardBatch</text>
+  <text x="500" y="101" text-anchor="middle" font-size="13" fill="#1a202c">[token, d1 … dk], logits kept at every position</text>
+  <line x1="500" y1="114" x2="500" y2="152" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="512" y="138" font-size="12" fill="#4a5568">builds the batch</text>
+
+  <!-- target model -->
+  <rect x="300" y="156" width="400" height="48" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="500" y="185" text-anchor="middle" fill="#1a202c">target model (60 layers, 3 dies)</text>
+  <line x1="500" y1="204" x2="500" y2="246" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="512" y="230" font-size="12" fill="#4a5568">logits + final hidden, per position</text>
+
+  <!-- specDecode -->
+  <rect x="300" y="250" width="400" height="48" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="500" y="279" text-anchor="middle" fill="#1a202c">specDecode: sample position j</text>
+  <line x1="500" y1="298" x2="500" y2="336" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="512" y="322" font-size="12" fill="#4a5568">samples</text>
+
+  <!-- decision -->
+  <polygon points="500,340 660,385 500,430 340,385" fill="#fffbea" stroke="#b7791f" stroke-width="1.5"/>
+  <text x="500" y="381" text-anchor="middle" font-size="13" fill="#1a202c">sample j ==</text>
+  <text x="500" y="398" text-anchor="middle" font-size="13" fill="#1a202c">draft j+1 ?</text>
+  <path d="M 660 385 L 840 385 L 840 274 L 704 274" fill="none" stroke="#2f855a" stroke-width="1.5" marker-end="url(#arrg)"/>
+  <text x="852" y="322" font-size="12" fill="#2f855a">yes: accept the draft,</text>
+  <text x="852" y="338" font-size="12" fill="#2f855a">next position</text>
+  <line x1="500" y1="430" x2="500" y2="466" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="512" y="453" font-size="12" fill="#4a5568">no, or out of drafts</text>
+
+  <!-- return -->
+  <rect x="270" y="470" width="460" height="48" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="500" y="499" text-anchor="middle" fill="#1a202c">return the accepted drafts + this sample</text>
+
+  <!-- side effects -->
+  <rect x="150" y="566" width="330" height="58" rx="8" fill="#fff5f5" stroke="#c53030" stroke-width="1.5"/>
+  <text x="315" y="590" text-anchor="middle" font-weight="bold" fill="#1a202c">cache</text>
+  <text x="315" y="611" text-anchor="middle" font-size="13" fill="#1a202c">removes the rejected drafts' cells</text>
+  <rect x="540" y="566" width="330" height="58" rx="8" fill="#f5f7fa" stroke="#4a5568" stroke-width="1.5"/>
+  <text x="705" y="590" text-anchor="middle" font-weight="bold" fill="#1a202c">emitToken, each token</text>
+  <text x="705" y="611" text-anchor="middle" font-size="13" fill="#1a202c">EOS, stop, flush (as main)</text>
+  <line x1="380" y1="518" x2="340" y2="562" stroke="#c53030" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="320" y="545" text-anchor="end" font-size="12" fill="#c53030">rejected drafts</text>
+  <line x1="620" y1="518" x2="660" y2="562" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="680" y="545" font-size="12" fill="#4a5568">returned tokens</text>
+  <line x1="500" y1="518" x2="500" y2="662" stroke="#2b6cb0" stroke-width="1.5" marker-end="url(#arrb)"/>
+  <text x="512" y="645" font-size="12" fill="#2b6cb0">last token + its hidden state</text>
+
+  <!-- draft -->
+  <rect x="230" y="666" width="540" height="58" rx="8" fill="#ebf8ff" stroke="#2b6cb0" stroke-width="1.5"/>
+  <text x="500" y="690" text-anchor="middle" font-weight="bold" fill="#1a202c">draft(): the drafter runs k times</text>
+  <text x="500" y="711" text-anchor="middle" font-size="13" fill="#1a202c">from the hidden state at the last accepted position (see Draft.Forward)</text>
+  <line x1="500" y1="724" x2="500" y2="762" stroke="#4a5568" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="512" y="748" font-size="12" fill="#4a5568">k new drafts</text>
+
+  <!-- next batch -->
+  <rect x="270" y="766" width="460" height="48" rx="8" fill="#e6ffed" stroke="#2f855a" stroke-width="1.5"/>
+  <text x="500" y="795" text-anchor="middle" fill="#1a202c">next batch = [returned token, new drafts]</text>
+  <path d="M 270 790 L 110 790 L 110 85 L 246 85" fill="none" stroke="#2f855a" stroke-width="1.5" marker-end="url(#arrg)"/>
+  <text x="98" y="440" text-anchor="middle" font-size="12" fill="#2f855a" transform="rotate(-90 98 440)">next decode step</text>
+  <text x="500" y="855" text-anchor="middle" font-size="12" fill="#718096">Every returned token is the target's own sample: drafting changes the speed, not the tokens.</text>
+</svg>
