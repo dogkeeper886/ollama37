@@ -11,6 +11,7 @@ import (
 	"image"
 	"log"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -109,6 +110,19 @@ type Sequence struct {
 
 	// progress emits the prefill/decode progress lines to the log
 	progress common.Progress
+
+	// MTP drafting (#461): the drafts queued after the next input, the batch output where that input's
+	// logits start, and the drafts this sequence proposed and the target accepted
+	specDrafts                   []int32
+	specFirst                    int
+	draftProposed, draftAccepted int
+}
+
+// drafter is a model that drafts tokens with an MTP head (#461).
+type drafter interface {
+	DraftReady() bool
+	LastHidden() ml.Tensor
+	DraftStep(ctx ml.Context, seq int, token, pos int32, h []float32) (logits, hNext ml.Tensor, err error)
 }
 
 type NewSequenceParams struct {
@@ -290,6 +304,9 @@ type batchState struct {
 	// modelOutput holds the outputs from this batch
 	modelOutput ml.Tensor
 
+	// hidden holds the final-norm hidden states of the outputs, which MTP drafting starts from (#461)
+	hidden ml.Tensor
+
 	// batchInputs holds the input token pointers which may start as
 	// placeholders later filled in before calling ctx.Compute
 	batchInputs []*input.Input
@@ -341,6 +358,9 @@ type Server struct {
 	// maximum number of elements in a batch (per sequence)
 	// TODO (jmorganca): make this n_batch
 	batchSize int
+
+	// drafts is how many MTP drafts each decode step checks (#461, OLLAMA_DRAFTS); 0 drafts nothing
+	drafts int
 
 	// whether flash attention is enabled for this model
 	flashAttention bool
@@ -436,6 +456,9 @@ func (s *Server) removeSequence(seqIndex int, reason llm.DoneReason) {
 
 		common.Summary(seqIndex, reason.String(), seq.numPrefilled, prefillElapsed,
 			seq.numPredicted, decodeElapsed)
+		if s.drafts > 0 {
+			slog.Info("mtp: drafts", "seq", seqIndex, "per_step", s.drafts, "proposed", seq.draftProposed, "accepted", seq.draftAccepted)
+		}
 	}
 
 	seq.doneReason = reason
@@ -480,7 +503,8 @@ func keepFinishedInputs(batch input.Batch, seq *Sequence) {
 func (s *Server) run(ctx context.Context) {
 	s.ready.Wait()
 
-	supportsAsync := pooling.Type(s.model.Backend().Config().Uint("pooling_type")) == pooling.TypeNone
+	// MTP drafting sizes the next batch from this one's samples, so it computes in step (#461)
+	supportsAsync := pooling.Type(s.model.Backend().Config().Uint("pooling_type")) == pooling.TypeNone && s.drafts == 0
 
 	var previousBatch batchState
 	for {
@@ -646,7 +670,11 @@ func (s *Server) forwardBatch(pendingBatch batchState) (nextBatch batchState, er
 			batch.Sequences = append(batch.Sequences, seq.cache.Id)
 
 			seq.iBatch = len(batchOutputs)
-			if i+1 == len(seq.inputs) || seq.embeddingOnly {
+			if i == 0 && len(seq.specDrafts) > 0 {
+				seq.specFirst = len(batchOutputs)
+			}
+			// an MTP step checks every draft, so each of its inputs keeps its logits (#461)
+			if i+1 == len(seq.inputs) || seq.embeddingOnly || len(seq.specDrafts) > 0 {
 				batchOutputs = append(batchOutputs, int32(len(batchInputs)-1))
 			}
 			if i+1 == len(seq.inputs) && seq.numPredicted == 0 {
@@ -702,6 +730,9 @@ func (s *Server) forwardBatch(pendingBatch batchState) (nextBatch batchState, er
 		err = fmt.Errorf("failed to build graph: %w", err)
 		return
 	}
+	if s.drafts > 0 {
+		nextBatch.hidden = s.model.(drafter).LastHidden()
+	}
 	nextBatch.batchInputs = batchInputs
 	nextBatch.batch = batch
 
@@ -741,6 +772,8 @@ func (s *Server) computeBatch(activeBatch batchState) {
 	// decoded tokens.
 	nextBatchTokens := make([]*input.Input, len(s.seqs))
 	iBatches := make([]int, len(s.seqs)) // Record the iBatch values before releasing the lock
+	specDrafts := make([][]int32, len(s.seqs))
+	specFirst := make([]int, len(s.seqs))
 	for i, seq := range s.seqs {
 		iBatches[i] = -1
 		if old := activeBatch.seqs[i]; old != nil && old != seq {
@@ -817,20 +850,30 @@ func (s *Server) computeBatch(activeBatch batchState) {
 		seq.inputs = []*input.Input{nextToken}
 		nextBatchTokens[i] = nextToken
 		iBatches[i] = seq.iBatch
+		specDrafts[i], specFirst[i] = seq.specDrafts, seq.specFirst
+		seq.specDrafts = nil
 	}
 
 	// At this point the seqs are ready for forwardBatch to move forward so unblock
 	s.mu.Unlock()
 
+	computeOutputs := []ml.Tensor{activeBatch.modelOutput}
+	if activeBatch.hidden != nil {
+		computeOutputs = append(computeOutputs, activeBatch.hidden)
+	}
 	activeBatch.batch.Inputs.FromInts(batchInputs)
 	activeBatch.ctx.ComputeWithNotify(
 		func() {
 			logutil.Trace("computeBatch: signaling computeStartedCh", "batchID", activeBatch.id)
 			activeBatch.computeStartedCh <- struct{}{}
 		},
-		activeBatch.modelOutput)
+		computeOutputs...)
 
 	outputs := activeBatch.modelOutput.Floats()
+	var hidden []float32
+	if activeBatch.hidden != nil {
+		hidden = activeBatch.hidden.Floats()
+	}
 	t := time.Now()
 
 	logutil.Trace("computeBatch: logits ready", "batchID", activeBatch.id)
@@ -863,69 +906,17 @@ func (s *Server) computeBatch(activeBatch batchState) {
 		// sample a token
 		vocabSize := len(outputs) / activeBatch.batch.Outputs.Dim(0)
 		logutil.Trace("computeBatch: vocab details", "batchID", activeBatch.id, "seqIdx", i, "len(logits)", len(outputs), "len(activeBatch.batch.Outputs)", activeBatch.batch.Outputs.Dim(0), "vocabSize", vocabSize, "iBatches", iBatches)
+		if s.drafts > 0 {
+			s.specDecode(i, seq, outputs, vocabSize, hidden, activeBatch.batch.Outputs.Dim(0), iBatches[i], specDrafts[i], specFirst[i], nextBatchTokens[i])
+			continue
+		}
 		token, err := seq.sampler.Sample(outputs[iBatches[i]*vocabSize : (iBatches[i]+1)*vocabSize])
 		if err != nil {
 			panic("failed to sample token")
 		}
 
 		nextBatchTokens[i].Token = token
-
-		// if it's an end of sequence token, break
-		if s.model.(model.TextProcessor).Is(token, model.SpecialEOS) {
-			// TODO (jmorganca): we should send this back
-			// as it's important for the /api/generate context
-			// seq.responses <- piece
-			logutil.Trace("computeBatch: EOS", "batchID", activeBatch.id, "seqIdx", i)
-			s.removeSequence(i, llm.DoneReasonStop)
-			continue
-		}
-
-		piece, err := s.model.(model.TextProcessor).Decode([]int32{token})
-		if err != nil {
-			panic("failed to decode token")
-		}
-
-		seq.pendingResponses = append(seq.pendingResponses, piece)
-		sequence := strings.Join(seq.pendingResponses, "")
-
-		if ok, stop := common.FindStop(sequence, seq.stop); ok {
-			slog.Debug("hit stop token", "pending", seq.pendingResponses, "stop", stop)
-
-			var tokenTruncated bool
-			origLen := len(seq.pendingResponses)
-			seq.pendingResponses, tokenTruncated = common.TruncateStop(seq.pendingResponses, stop)
-			newLen := len(seq.pendingResponses)
-
-			// Update the cache based on the tokens that will be returned:
-			// - We have 1 token more than is currently in the cache because
-			// the last one generated wasn't submitted to Decode
-			// - Remove any stop sequences that we stripped out
-			// - If truncateStop removed a portion of a token, drop that
-			// - As defense-in-depth, if truncatedToken didn't find a stop token
-			// remove the extra one that we added to the cache len
-			tokenLen := len(seq.cache.Inputs) + 1
-			tokenLen -= origLen - newLen
-			if tokenTruncated || origLen == newLen {
-				tokenLen--
-			}
-
-			seq.cache.Inputs = seq.cache.Inputs[:tokenLen]
-
-			s.removeSequence(i, llm.DoneReasonStop)
-			continue
-		}
-
-		if common.ContainsStopSuffix(sequence, seq.stop) {
-			continue
-		}
-
-		if common.IncompleteUnicode(sequence) {
-			continue
-		}
-
-		if !flushPending(seq) {
-			s.removeSequence(i, llm.DoneReasonConnectionClosed)
-		}
+		s.emitToken(i, seq, token)
 	}
 
 	samplingDuration := time.Since(t)
@@ -937,6 +928,174 @@ func (s *Server) computeBatch(activeBatch batchState) {
 			seq.progress.Decode(i, seq.numPredicted, seq.lastUpdatedAt.Sub(seq.startedAt)-seq.samplingDuration)
 		}
 	}
+}
+
+// emitToken returns a sampled token to the sequence, and reports whether the sequence goes on. The cache
+// holds the inputs before token, not token itself.
+func (s *Server) emitToken(i int, seq *Sequence, token int32) bool {
+	// if it's an end of sequence token, break
+	if s.model.(model.TextProcessor).Is(token, model.SpecialEOS) {
+		// TODO (jmorganca): we should send this back
+		// as it's important for the /api/generate context
+		// seq.responses <- piece
+		logutil.Trace("computeBatch: EOS", "seqIdx", i)
+		s.removeSequence(i, llm.DoneReasonStop)
+		return false
+	}
+
+	piece, err := s.model.(model.TextProcessor).Decode([]int32{token})
+	if err != nil {
+		panic("failed to decode token")
+	}
+
+	seq.pendingResponses = append(seq.pendingResponses, piece)
+	sequence := strings.Join(seq.pendingResponses, "")
+
+	if ok, stop := common.FindStop(sequence, seq.stop); ok {
+		slog.Debug("hit stop token", "pending", seq.pendingResponses, "stop", stop)
+
+		var tokenTruncated bool
+		origLen := len(seq.pendingResponses)
+		seq.pendingResponses, tokenTruncated = common.TruncateStop(seq.pendingResponses, stop)
+		newLen := len(seq.pendingResponses)
+
+		// Update the cache based on the tokens that will be returned:
+		// - We have 1 token more than is currently in the cache because
+		// the last one generated wasn't submitted to Decode
+		// - Remove any stop sequences that we stripped out
+		// - If truncateStop removed a portion of a token, drop that
+		// - As defense-in-depth, if truncatedToken didn't find a stop token
+		// remove the extra one that we added to the cache len
+		tokenLen := len(seq.cache.Inputs) + 1
+		tokenLen -= origLen - newLen
+		if tokenTruncated || origLen == newLen {
+			tokenLen--
+		}
+
+		seq.cache.Inputs = seq.cache.Inputs[:tokenLen]
+
+		s.removeSequence(i, llm.DoneReasonStop)
+		return false
+	}
+
+	if common.ContainsStopSuffix(sequence, seq.stop) {
+		return true
+	}
+
+	if common.IncompleteUnicode(sequence) {
+		return true
+	}
+
+	if !flushPending(seq) {
+		s.removeSequence(i, llm.DoneReasonConnectionClosed)
+		return false
+	}
+	return true
+}
+
+// specDecode checks the drafts this batch carried for seq and drafts the next ones (#461). It samples the
+// target at each drafted position and keeps a draft only while it equals that sample, so every token returned
+// is the target's own sample: drafting changes the speed, not the tokens. The first sample that differs from
+// its draft is returned too, and becomes the next input. Rejected drafts leave the cache.
+func (s *Server) specDecode(i int, seq *Sequence, logits []float32, vocab int, hidden []float32, nOut, iBatch int,
+	drafts []int32, first int, next *input.Input) {
+	start := iBatch
+	if len(drafts) > 0 {
+		start = first
+	}
+	var emitted []int32
+	for j := 0; ; j++ {
+		o := start + j
+		token, err := seq.sampler.Sample(logits[o*vocab : (o+1)*vocab])
+		if err != nil {
+			panic("failed to sample token")
+		}
+		emitted = append(emitted, token)
+		if j < len(drafts) && token == drafts[j] {
+			continue
+		}
+		break
+	}
+	accepted := len(emitted) - 1
+	seq.draftProposed += len(drafts)
+	seq.draftAccepted += accepted
+
+	if rejected := len(drafts) - accepted; rejected > 0 {
+		keep := len(seq.cache.Inputs) - rejected
+		if err := s.cache.cache.Remove(seq.cache.Id, int32(keep), math.MaxInt32); err != nil {
+			panic(fmt.Errorf("mtp: removing rejected drafts: %w", err))
+		}
+		seq.cache.Inputs = seq.cache.Inputs[:keep]
+	}
+
+	// the accepted drafts are the cache's last inputs; each is returned with the cache ending just before it.
+	// The first token was counted before the compute, the others count as they are returned.
+	full := seq.cache.Inputs
+	base := len(full) - accepted
+	for m, token := range emitted {
+		if m > 0 {
+			seq.numPredicted++
+		}
+		seq.cache.Inputs = full[:base+m]
+		if !s.emitToken(i, seq, token) {
+			return
+		}
+	}
+	seq.cache.Inputs = full
+
+	token := emitted[len(emitted)-1]
+	next.Token = token
+	// the next step returns up to one token more than it drafts: stay within num_predict
+	n := s.drafts
+	if seq.numPredict > 0 {
+		n = min(n, seq.numPredict-seq.numPredicted-1)
+	}
+	width := len(hidden) / nOut
+	h := hidden[(start+accepted)*width : (start+accepted+1)*width]
+	newDrafts := s.draft(seq, token, h, int32(len(seq.cache.Inputs)), n)
+	if len(newDrafts) == 0 {
+		return
+	}
+	next.SameBatch = len(newDrafts)
+	seq.inputs = []*input.Input{next}
+	for _, d := range newDrafts {
+		seq.inputs = append(seq.inputs, &input.Input{Token: d})
+	}
+	seq.specDrafts = newDrafts
+}
+
+// draft runs the drafter n steps from token at pos, after the target's hidden state h (#461). Each step takes
+// the drafter's most likely token; drafting stops after an end-of-sequence token.
+func (s *Server) draft(seq *Sequence, token int32, h []float32, pos int32, n int) []int32 {
+	d := s.model.(drafter)
+	var drafts []int32
+	for range n {
+		ctx := s.model.Backend().NewContext()
+		logits, hNext, err := d.DraftStep(ctx, seq.cache.Id, token, pos, h)
+		if err != nil {
+			ctx.Close()
+			slog.Warn("mtp: draft step failed", "error", err)
+			return drafts
+		}
+		ctx.Forward(logits, hNext).Compute(logits, hNext)
+		scores := logits.Floats()
+		h = hNext.Floats()
+		ctx.Close()
+
+		best := 0
+		for v := range scores {
+			if scores[v] > scores[best] {
+				best = v
+			}
+		}
+		token = int32(best)
+		drafts = append(drafts, token)
+		pos++
+		if s.model.(model.TextProcessor).Is(token, model.SpecialEOS) {
+			break
+		}
+	}
+	return drafts
 }
 
 func (s *Server) completion(w http.ResponseWriter, r *http.Request) {
@@ -1383,6 +1542,17 @@ func (s *Server) loadModel() {
 		})
 	if err != nil {
 		panic(fmt.Errorf("failed to load model: %v", err))
+	}
+
+	// MTP drafting (#461) needs OLLAMA_DRAFTS above 0, a model type with drafter code, and a model file that
+	// carries a drafter
+	if n := int(envconfig.Drafts()); n > 0 {
+		if d, ok := s.model.(drafter); ok && d.DraftReady() {
+			s.drafts = n
+			slog.Info("mtp: drafting", "drafts", n)
+		} else {
+			slog.Warn("mtp: OLLAMA_DRAFTS is set, but the model carries no drafter")
+		}
 	}
 
 	s.status = llm.ServerStatusReady

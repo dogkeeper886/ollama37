@@ -257,6 +257,22 @@ func (c *Causal) StartForward(ctx ml.Context, batch input.Batch, reserve bool) e
 	return nil
 }
 
+// StartRead prepares a forward pass whose queries only read the cache (#461): an MTP drafter's queries at
+// positions attend to the cells seq already holds. It reserves no cell, so Put must not follow.
+func (c *Causal) StartRead(ctx ml.Context, seq int, positions []int32) error {
+	seqRange, ok := c.cellRanges[seq]
+	if !ok {
+		return fmt.Errorf("kv cache: sequence %d holds no cells to read", seq)
+	}
+	c.curBatchSize = len(positions)
+	c.curPositions = positions
+	c.curSequences = slices.Repeat([]int{seq}, len(positions))
+	c.opts.Except = nil
+	c.curCellRange = seqRange
+	c.curMask = c.buildMask(ctx)
+	return nil
+}
+
 func newRange() cellRange {
 	return cellRange{
 		min: math.MaxInt,

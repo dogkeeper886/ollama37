@@ -28,6 +28,9 @@ type Model struct {
 	*MultiModalProjector      `gguf:"mm"`
 	*AudioMultimodalProjector `gguf:"mm.a"`
 
+	Draft      *Draft `gguf:"draft"` // MTP drafter (#461), when the model file carries one
+	lastHidden ml.Tensor
+
 	ImageProcessor
 
 	imageTokenID    int32
@@ -115,6 +118,7 @@ func New(c fs.Config) (model.Model, error) {
 		audioTokenID:             audioTokenID,
 		audioEndTokenID:          audioEndTokenID,
 		audioOpts:                newAudioModelOptions(c),
+		Draft:                    newDraft(c),
 	}
 
 	slidingWindowLen := int32(c.Uint("attention.sliding_window"))
@@ -166,6 +170,12 @@ func (m *Model) EncodeMultimodal(ctx ml.Context, multimodalData []byte) ([]input
 
 func (m *Model) PostLoad() error {
 	m.VisionModel.InitClamp(m.MultiModalProjector)
+	if m.DraftReady() {
+		// the drafter keeps one RoPE freq_factors tensor for its full-attention layer, as the target does per layer
+		for i := range m.Draft.Layers {
+			m.Draft.Layers[i].SelfAttention.RopeFactors = m.Draft.RopeFactors
+		}
+	}
 	return nil
 }
 
@@ -249,6 +259,7 @@ func (m *Model) PostTokenize(inputs []*input.Input) ([]*input.Input, error) {
 
 func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
 	hiddenState := m.TextModel.Forward(ctx, batch, m.Cache)
+	m.lastHidden = hiddenState // an MTP drafter starts from it (#461)
 
 	hiddenState = m.TextModel.Output.Forward(ctx, hiddenState)
 

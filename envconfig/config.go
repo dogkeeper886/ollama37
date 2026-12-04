@@ -257,6 +257,9 @@ var (
 	// AttnChunkMiB caps, in MiB, the attention scores one chunk of query rows holds
 	// without flash attention; 0 runs the whole batch at once (#609).
 	AttnChunkMiB = Uint("OLLAMA_ATTN_CHUNK_MIB", 256)
+	// Drafts is how many tokens an MTP drafter proposes per decode step, for a model file that carries one;
+	// 0 turns drafting off (#461).
+	Drafts = Uint("OLLAMA_DRAFTS", 0)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {
@@ -302,6 +305,7 @@ func AsMap() map[string]EnvVar {
 		"OLLAMA_SCHED_SPREAD":      {"OLLAMA_SCHED_SPREAD", SchedSpread(), "Always schedule model across all GPUs"},
 		"OLLAMA_MULTIUSER_CACHE":   {"OLLAMA_MULTIUSER_CACHE", MultiUserCache(), "Optimize prompt caching for multi-user scenarios"},
 		"OLLAMA_CACHE_RAM":         {"OLLAMA_CACHE_RAM", CacheRAM(), "Host memory in MiB per model for saved prompt caches; 0 turns them off (default: 4096)"},
+		"OLLAMA_DRAFTS":            {"OLLAMA_DRAFTS", Drafts(), "MTP drafts per decode step, for a model file that carries a drafter; 0 turns drafting off (default: 0)"},
 		"OLLAMA_CONTEXT_LENGTH":    {"OLLAMA_CONTEXT_LENGTH", ContextLength(), "Context length to use unless otherwise specified (default: 4096)"},
 		"OLLAMA_VISION_MAX_PIXELS": {"OLLAMA_VISION_MAX_PIXELS", VisionMaxPixels(), "Max image dimension for vision reservation (default: auto, 2048 with flash, 512 without)"},
 		"OLLAMA_NEW_ENGINE":        {"OLLAMA_NEW_ENGINE", NewEngine(), "Enable the new Ollama engine"},

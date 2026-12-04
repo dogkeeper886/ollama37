@@ -369,6 +369,10 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 
 	for _, t := range items {
 		switch {
+		case strings.HasPrefix(t.Name, "draft."):
+			// An MTP drafter (#461) reads the cache of the target's last layers: keep it with the output layer,
+			// which sits on their device.
+			createTensor(tensor{source: t}, output.bts, blocks)
 		case contains(t.Name, "position_embd", "token_embd", "token_norm_embd", "token_types"):
 			createTensor(tensor{source: t}, input.bts, -1)
 			if _, ok := meta.Tensors().GroupLayers()["output"]; !ok && t.Name == "token_embd.weight" {
