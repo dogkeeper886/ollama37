@@ -527,3 +527,339 @@ void ggml_cuda_mul_mat_vec_q_k80_id(ggml_backend_cuda_context & ctx, const ggml_
     const mmvq_k80_channels ch = { (const int32_t *) ids->data, src0->nb[2], (int) src1->ne[1], 0, (int64_t) (dst->nb[1] / sizeof(float)) };
     mmvq_k80_launch(ctx, src0, (const float *) src1->data, src1->nb[1] / sizeof(float), n_used, ch, (float *) dst->data);
 }
+
+// Batch 2-MMVQ_K80_MAX_NY (#461): q4_K and q6_K for the NY inputs of a speculative-decoding check. Each block stages
+// its inputs in shared memory, so its warps stop re-reading them through Kepler's read-only cache path, which a
+// second token saturates. Persistent blocks stage the input once for many row groups; an input too large for shared
+// memory goes in chunks, and each block keeps the accumulators of MMVQ_K80_NY_GROUPS row groups so it stages each
+// chunk once. Every column runs the batch-1 kernel's arithmetic in its order.
+static constexpr int MMVQ_K80_NY_WARPS   = 16;
+static constexpr int MMVQ_K80_NY_GROUPS  = 2;
+static constexpr int MMVQ_K80_NY_CHUNK   = 1024; // chunks hold whole warp steps of both types
+
+// Shared-memory index of input value k: 4 floats of padding after every 64 spread a warp's float4 reads over all banks.
+static __host__ __device__ __forceinline__ int mmvq_k80_pad(const int k) {
+    return k + (k >> 6) * 4;
+}
+
+static size_t mmvq_k80_ny_smem(const ggml_type type, const int chunk, const int ny) {
+    return (size_t) ny * (mmvq_k80_pad(chunk) + (type == GGML_TYPE_Q4_K ? chunk/16 : 0)) * sizeof(float);
+}
+
+// Stages the inputs' values c0 .. c0+len into sy and, for q4_K, their 16-value sums (mmvq_k80_sum16's order) into ss.
+template <ggml_type type, int NY>
+static __device__ __forceinline__ void mmvq_k80_ny_stage(const float * __restrict__ y, const int64_t y_stride,
+        float * sy, float * ss, const int ncols, const int chunk, const int c0) {
+    const int tid = threadIdx.y*WARP_SIZE + threadIdx.x;
+    const int len = min(chunk, ncols - c0);
+    const int pc  = mmvq_k80_pad(chunk);
+    for (int i = tid; i < NY*len/4; i += WARP_SIZE*MMVQ_K80_NY_WARPS) {
+        const int n = i / (len/4), k = 4*(i % (len/4));
+        *(float4 *) (sy + n*pc + mmvq_k80_pad(k)) = __ldg((const float4 *) (y + n*y_stride + c0 + k));
+    }
+    if (type == GGML_TYPE_Q4_K) {
+        for (int i = tid; i < NY*len/16; i += WARP_SIZE*MMVQ_K80_NY_WARPS) {
+            const int n = i / (len/16), g = i % (len/16);
+            float4 v[4];
+#pragma unroll
+            for (int w = 0; w < 4; ++w) {
+                v[w] = __ldg((const float4 *) (y + n*y_stride + c0 + 16*g + 4*w));
+            }
+            ss[n*(chunk/16) + g] = mmvq_k80_sum16(v);
+        }
+    }
+}
+
+// One warp step of R rows for the NY inputs, read from shared memory relative to c0: the batch-1 kernels' arithmetic.
+template <ggml_type type, int R, int NY>
+static __device__ __forceinline__ void mmvq_k80_ny_step(const char * __restrict__ x, const int b, const int row0,
+        const int nrows, const size_t row_bytes, const float * sy, const float * ss, const int chunk, const int c0,
+        float (&acc)[R][NY]) {
+    const int lane = threadIdx.x;
+    const int pc   = mmvq_k80_pad(chunk);
+    if (type == GGML_TYPE_Q4_K) {
+        const int j    = (lane & 7) >> 1;
+        const int l    = (lane & 1) * 16;
+        const int qoff = offsetof(block_q4_K, qs) + 32*j + l;
+        const bool upper = j >= 2;
+        const int  sh    = 16*(j & 1);
+        const int  e     = b*QK_K + 64*j + l - c0;
+
+        float d[R], dmin[R], scl[R], sch[R], mnl[R], mnh[R];
+        uint32_t q[R][4];
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+            const char * bp = x + (size_t) min(row0 + r, nrows - 1)*row_bytes + (size_t) b*sizeof(block_q4_K);
+            const uint4 hd = __ldg((const uint4 *) bp);
+            const uint4 qv = __ldg((const uint4 *) (bp + qoff));
+            d[r]    = __half2float(__ushort_as_half((unsigned short) (hd.x & 0xFFFF)));
+            dmin[r] = __half2float(__ushort_as_half((unsigned short) (hd.x >> 16)));
+            const uint32_t a = hd.y >> sh, m = hd.z >> sh, c = hd.w >> sh;
+            const uint32_t scw = upper ? (c & 0x0F0Fu) | ((a >> 2) & 0x3030u) : a & 0x3F3Fu;
+            const uint32_t mw  = upper ? ((c >> 4) & 0x0F0Fu) | ((m >> 2) & 0x3030u) : m & 0x3F3Fu;
+            scl[r] = mmvq_k80_magic(scw & 0xFFu);
+            sch[r] = mmvq_k80_magic(scw >> 8);
+            mnl[r] = mmvq_k80_magic(mw  & 0xFFu);
+            mnh[r] = mmvq_k80_magic(mw  >> 8);
+            q[r][0] = qv.x; q[r][1] = qv.y; q[r][2] = qv.z; q[r][3] = qv.w;
+        }
+        float sl[NY], shs[NY];
+#pragma unroll
+        for (int n = 0; n < NY; ++n) {
+            sl[n]  = ss[n*(chunk/16) + (e >> 4)];
+            shs[n] = ss[n*(chunk/16) + ((e + 32) >> 4)];
+        }
+        float al[R][NY] = {}, ah[R][NY] = {};
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            float4 yl[NY], yh[NY];
+#pragma unroll
+            for (int n = 0; n < NY; ++n) {
+                yl[n] = *(const float4 *) (sy + n*pc + mmvq_k80_pad(e) + 4*w);
+                yh[n] = *(const float4 *) (sy + n*pc + mmvq_k80_pad(e) + 32 + 4*w);
+            }
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                const uint32_t lo = q[r][w] & 0x0F0F0F0Fu, hi = (q[r][w] >> 4) & 0x0F0F0F0Fu;
+                const float l0 = mmvq_k80_byte<0>(lo) - 8388608.0f, l1 = mmvq_k80_byte<1>(lo) - 8388608.0f;
+                const float l2 = mmvq_k80_byte<2>(lo) - 8388608.0f, l3 = mmvq_k80_byte<3>(lo) - 8388608.0f;
+                const float h0 = mmvq_k80_byte<0>(hi) - 8388608.0f, h1 = mmvq_k80_byte<1>(hi) - 8388608.0f;
+                const float h2 = mmvq_k80_byte<2>(hi) - 8388608.0f, h3 = mmvq_k80_byte<3>(hi) - 8388608.0f;
+#pragma unroll
+                for (int n = 0; n < NY; ++n) {
+                    al[r][n] = fmaf(l0, yl[n].x, al[r][n]);
+                    al[r][n] = fmaf(l1, yl[n].y, al[r][n]);
+                    al[r][n] = fmaf(l2, yl[n].z, al[r][n]);
+                    al[r][n] = fmaf(l3, yl[n].w, al[r][n]);
+                    ah[r][n] = fmaf(h0, yh[n].x, ah[r][n]);
+                    ah[r][n] = fmaf(h1, yh[n].y, ah[r][n]);
+                    ah[r][n] = fmaf(h2, yh[n].z, ah[r][n]);
+                    ah[r][n] = fmaf(h3, yh[n].w, ah[r][n]);
+                }
+            }
+        }
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+#pragma unroll
+            for (int n = 0; n < NY; ++n) {
+                const float dot  = scl[r]*al[r][n] + sch[r]*ah[r][n];
+                const float mins = mnl[r]*sl[n] + mnh[r]*shs[n];
+                acc[r][n] += d[r]*dot - dmin[r]*mins;
+            }
+        }
+    } else {
+        const int h  = (lane >> 3) & 1;
+        const int l0 = 4 * (lane & 7);
+        const int is = l0 >> 4;
+        const int ql_off = offsetof(block_q6_K, ql) + 64*h + l0;
+        const int qh_off = offsetof(block_q6_K, qh) + 32*h + l0;
+        const int sc_off = offsetof(block_q6_K, scales) + 8*h + is;
+        const int e = b*QK_K + 128*h + l0 - c0;
+
+        float4 yv[4][NY];
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {
+#pragma unroll
+            for (int n = 0; n < NY; ++n) {
+                yv[g][n] = *(const float4 *) (sy + n*pc + mmvq_k80_pad(e + 32*g));
+            }
+        }
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+            const char * bp = x + (size_t) min(row0 + r, nrows - 1)*row_bytes + (size_t) b*sizeof(block_q6_K);
+            const uint32_t qa = mmvq_k80_ld4(bp + ql_off);
+            const uint32_t qb = mmvq_k80_ld4(bp + ql_off + 32);
+            const uint32_t qh = mmvq_k80_ld4(bp + qh_off);
+            const float d = __half2float(__ushort_as_half(__ldg((const uint16_t *) (bp + offsetof(block_q6_K, d)))));
+            const uint32_t q[4] = {
+                ( qa       & 0x0F0F0F0Fu) | ((qh & 0x03030303u) << 4),
+                ( qb       & 0x0F0F0F0Fu) | ((qh & 0x0C0C0C0Cu) << 2),
+                ((qa >> 4) & 0x0F0F0F0Fu) |  (qh & 0x30303030u),
+                ((qb >> 4) & 0x0F0F0F0Fu) | ((qh >> 2) & 0x30303030u)};
+            float s[NY] = {};
+#pragma unroll
+            for (int g = 0; g < 4; ++g) {
+                const float v0 = mmvq_k80_byte<0>(q[g]) - (8388608.0f + 32.0f);
+                const float v1 = mmvq_k80_byte<1>(q[g]) - (8388608.0f + 32.0f);
+                const float v2 = mmvq_k80_byte<2>(q[g]) - (8388608.0f + 32.0f);
+                const float v3 = mmvq_k80_byte<3>(q[g]) - (8388608.0f + 32.0f);
+                const float sc = mmvq_k80_magic((uint32_t) (uint8_t) __ldg(bp + sc_off + 2*g) ^ 0x80u) - 128.0f;
+#pragma unroll
+                for (int n = 0; n < NY; ++n) {
+                    float dot = v0*yv[g][n].x;
+                    dot = fmaf(v1, yv[g][n].y, dot);
+                    dot = fmaf(v2, yv[g][n].z, dot);
+                    dot = fmaf(v3, yv[g][n].w, dot);
+                    s[n] = fmaf(sc, dot, s[n]);
+                }
+            }
+#pragma unroll
+            for (int n = 0; n < NY; ++n) {
+                acc[r][n] = fmaf(d, s[n], acc[r][n]);
+            }
+        }
+    }
+}
+
+template <int R, int NY>
+static __device__ __forceinline__ void mmvq_k80_ny_store(float (&acc)[R][NY], float * __restrict__ dst,
+        const int64_t dst_stride, const int row0, const int nrows) {
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+#pragma unroll
+        for (int n = 0; n < NY; ++n) {
+            const float v = warp_reduce_sum(acc[r][n]);
+            if (threadIdx.x == 0 && row0 + r < nrows) {
+                dst[n*dst_stride + row0 + r] = v;
+            }
+        }
+    }
+}
+
+// The whole input fits in shared memory: persistent blocks stage it once, then walk row groups.
+template <ggml_type type, int R, int NY>
+static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_NY_WARPS) mmvq_k80_ny_once(
+        const char * __restrict__ x, const float * __restrict__ y, const int64_t y_stride,
+        float * __restrict__ dst, const int64_t dst_stride, const int ncols, const int nrows, const size_t row_bytes) {
+    extern __shared__ float mmvq_k80_ny_sy[];
+    float * sy = mmvq_k80_ny_sy;
+    float * ss = sy + NY*mmvq_k80_pad(ncols);
+    mmvq_k80_ny_stage<type, NY>(y, y_stride, sy, ss, ncols, ncols, 0);
+    __syncthreads();
+    constexpr int ps = type == GGML_TYPE_Q4_K ? 4 : 2; // blocks per warp step
+    const int nb = ncols / QK_K;
+    const int ngroups = (nrows + R*MMVQ_K80_NY_WARPS - 1) / (R*MMVQ_K80_NY_WARPS);
+    for (int group = blockIdx.x; group < ngroups; group += gridDim.x) {
+        const int row0 = (group*MMVQ_K80_NY_WARPS + threadIdx.y) * R;
+        float acc[R][NY] = {};
+        for (int b0 = 0; b0 < nb; b0 += ps) {
+            const int b = b0 + threadIdx.x / (WARP_SIZE/ps);
+            if (b < nb) {
+                mmvq_k80_ny_step<type, R, NY>(x, b, row0, nrows, row_bytes, sy, ss, ncols, 0, acc);
+            }
+        }
+        mmvq_k80_ny_store<R, NY>(acc, dst, dst_stride, row0, nrows);
+    }
+}
+
+// The input does not fit: block i owns row groups i*G .. i*G+G-1 and stages each chunk once for all of them.
+template <ggml_type type, int R, int NY>
+static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_NY_WARPS) mmvq_k80_ny_multi(
+        const char * __restrict__ x, const float * __restrict__ y, const int64_t y_stride,
+        float * __restrict__ dst, const int64_t dst_stride, const int ncols, const int nrows, const size_t row_bytes,
+        const int chunk) {
+    extern __shared__ float mmvq_k80_ny_sy[];
+    float * sy = mmvq_k80_ny_sy;
+    float * ss = sy + NY*mmvq_k80_pad(chunk);
+    constexpr int G  = MMVQ_K80_NY_GROUPS;
+    constexpr int ps = type == GGML_TYPE_Q4_K ? 4 : 2;
+    const int nb = ncols / QK_K;
+    const int ngroups = (nrows + R*MMVQ_K80_NY_WARPS - 1) / (R*MMVQ_K80_NY_WARPS);
+    float acc[G][R][NY] = {};
+    for (int c0 = 0; c0 < ncols; c0 += chunk) {
+        if (c0) {
+            __syncthreads();
+        }
+        mmvq_k80_ny_stage<type, NY>(y, y_stride, sy, ss, ncols, chunk, c0);
+        __syncthreads();
+        const int b1 = min(nb, (c0 + chunk) / QK_K);
+#pragma unroll
+        for (int gi = 0; gi < G; ++gi) {
+            const int group = blockIdx.x*G + gi;
+            if (group >= ngroups) {
+                break;
+            }
+            const int row0 = (group*MMVQ_K80_NY_WARPS + threadIdx.y) * R;
+            for (int b0 = c0 / QK_K; b0 < b1; b0 += ps) {
+                const int b = b0 + threadIdx.x / (WARP_SIZE/ps);
+                if (b < b1) {
+                    mmvq_k80_ny_step<type, R, NY>(x, b, row0, nrows, row_bytes, sy, ss, chunk, c0, acc[gi]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int gi = 0; gi < G; ++gi) {
+        const int group = blockIdx.x*G + gi;
+        if (group < ngroups) {
+            mmvq_k80_ny_store<R, NY>(acc[gi], dst, dst_stride, (group*MMVQ_K80_NY_WARPS + threadIdx.y) * R, nrows);
+        }
+    }
+}
+
+bool ggml_cuda_should_use_mmvq_k80_ny(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
+    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
+        && (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K)
+        && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
+        && src1->ne[1] >= 2 && src1->ne[1] <= MMVQ_K80_MAX_NY && src1->ne[2] == 1 && src1->ne[3] == 1
+        && src0->ne[2] == 1 && src0->ne[3] == 1 && src0->ne[0] % QK_K == 0
+        && ggml_is_contiguous(src0) && src1->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float)
+        && (src0->type != GGML_TYPE_Q4_K || (uintptr_t) src0->data % 16 == 0); // the q4_K step reads src0 as uint4
+}
+
+template <ggml_type type, int R_ONCE, int R_MULTI, int NY>
+static void mmvq_k80_ny_launch(const ggml_tensor * src0, const float * y, const int64_t y_stride, float * dst,
+        const int64_t dst_stride, const int nsm, cudaStream_t stream) {
+    const int ncols = src0->ne[0];
+    const int nrows = src0->ne[1];
+    const size_t row_bytes = src0->nb[1];
+    const dim3 block_dims(WARP_SIZE, MMVQ_K80_NY_WARPS, 1);
+    if (mmvq_k80_ny_smem(type, ncols, NY) <= 48*1024) {
+        const size_t smem = mmvq_k80_ny_smem(type, ncols, NY);
+        int per_sm = 0;
+        CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, mmvq_k80_ny_once<type, R_ONCE, NY>, WARP_SIZE*MMVQ_K80_NY_WARPS, smem));
+        const int ngroups = (nrows + R_ONCE*MMVQ_K80_NY_WARPS - 1) / (R_ONCE*MMVQ_K80_NY_WARPS);
+        const int nblocks = std::min(ngroups, std::max(1, per_sm) * nsm);
+        mmvq_k80_ny_once<type, R_ONCE, NY><<<nblocks, block_dims, smem, stream>>>(
+            (const char *) src0->data, y, y_stride, dst, dst_stride, ncols, nrows, row_bytes);
+    } else {
+        int chunk = (ncols - 1) / MMVQ_K80_NY_CHUNK * MMVQ_K80_NY_CHUNK;
+        while (chunk > 0 && mmvq_k80_ny_smem(type, chunk, NY) > 48*1024) {
+            chunk -= MMVQ_K80_NY_CHUNK;
+        }
+        GGML_ASSERT(chunk > 0);
+        const int ngroups = (nrows + R_MULTI*MMVQ_K80_NY_WARPS - 1) / (R_MULTI*MMVQ_K80_NY_WARPS);
+        const int nblocks = (ngroups + MMVQ_K80_NY_GROUPS - 1) / MMVQ_K80_NY_GROUPS;
+        mmvq_k80_ny_multi<type, R_MULTI, NY><<<nblocks, block_dims, mmvq_k80_ny_smem(type, chunk, NY), stream>>>(
+            (const char *) src0->data, y, y_stride, dst, dst_stride, ncols, nrows, row_bytes, chunk);
+    }
+}
+
+// 3-4 inputs overflow 48 KB of shared memory at gemma4:31b's 5,376 values, so they go in chunks; they keep fewer
+// rows per warp, as their accumulators and staged values take more registers.
+template <int NY>
+static void mmvq_k80_ny_dispatch(const ggml_tensor * src0, const float * y, const int64_t y_stride, float * dst,
+        const int64_t dst_stride, const int nsm, cudaStream_t stream) {
+    if (src0->type == GGML_TYPE_Q4_K) {
+        mmvq_k80_ny_launch<GGML_TYPE_Q4_K, NY == 2 ? 4 : 2, NY == 2 ? 4 : 2, NY>(src0, y, y_stride, dst, dst_stride, nsm, stream);
+    } else {
+        mmvq_k80_ny_launch<GGML_TYPE_Q6_K, 2, NY == 2 ? 4 : 2, NY>(src0, y, y_stride, dst, dst_stride, nsm, stream);
+    }
+}
+
+void ggml_cuda_mul_mat_vec_q_k80_ny(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    const int ncols = src0->ne[0];
+    const int ny    = src1->ne[1];
+    cudaStream_t stream = ctx.stream();
+    const int nsm = ggml_cuda_info().devices[ctx.device].nsm;
+
+    // staging reads the inputs as float4: copy them to a packed buffer when they are not aligned for it
+    const float * y = (const float *) src1->data;
+    int64_t y_stride = src1->nb[1] / sizeof(float);
+    ggml_cuda_pool_alloc<float> ys(ctx.pool());
+    if ((uintptr_t) y % 16 != 0 || y_stride % 4 != 0) {
+        ys.alloc((size_t) ncols*ny);
+        mmvq_k80_prep<<<dim3((ncols + 255)/256, ny), 256, 0, stream>>>(y, y_stride, ys.get(), nullptr, ncols);
+        y = ys.get();
+        y_stride = ncols;
+    }
+    float * dst_d = (float *) dst->data;
+    const int64_t dst_stride = dst->nb[1] / sizeof(float);
+    switch (ny) {
+        case 2: mmvq_k80_ny_dispatch<2>(src0, y, y_stride, dst_d, dst_stride, nsm, stream); break;
+        case 3: mmvq_k80_ny_dispatch<3>(src0, y, y_stride, dst_d, dst_stride, nsm, stream); break;
+        case 4: mmvq_k80_ny_dispatch<4>(src0, y, y_stride, dst_d, dst_stride, nsm, stream); break;
+        default: GGML_ABORT("mmvq_k80_ny: unsupported batch %d", ny);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}

@@ -79,7 +79,7 @@ bool ggml_cuda_should_use_mmvf_k80(const ggml_tensor * src0, const ggml_tensor *
         && (ncols == 64 || ncols == 128 || ncols == 256 || ncols == 512) && src1->ne[0] == ncols
         && src1->ne[1] == 1 && src0->ne[3] == 1 && src1->ne[3] == 1 && src1->ne[2] % src0->ne[2] == 0
         && src0->nb[0] == ggml_type_size(GGML_TYPE_F16) && src1->nb[0] == ggml_type_size(GGML_TYPE_F32)
-        && ggml_is_contiguous(dst)
+        && dst->nb[0] == ggml_type_size(GGML_TYPE_F32) // rows along dim 0; heads by dst->nb[2]
         // the kernel reads src0 rows as uint4
         && (uintptr_t) src0->data % 16 == 0 && src0->nb[1] % 16 == 0 && src0->nb[2] % 16 == 0;
 }
