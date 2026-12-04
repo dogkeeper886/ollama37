@@ -49,6 +49,15 @@
   - drifts when these change:
     - docker/docker-compose.yml
     - README.md
+- path: docs/mtp-drafting.md
+  - purpose: Explain Gemma 4 MTP drafting: its gates, how to build a drafter model, how to turn it on, what it measured
+  - stale when: MTP drafting is removed
+  - drifts when these change:
+    - runner/ollamarunner/runner.go
+    - model/models/gemma4/model_draft.go
+    - cmd/mergedraft/main.go
+    - envconfig/config.go
+    - kvcache/causal.go
 - path: docs/porting-k80.md
   - purpose: State the rules for porting upstream code to the K80 and measuring it
   - stale when: K80 support ends
