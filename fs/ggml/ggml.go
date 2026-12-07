@@ -228,6 +228,11 @@ func (kv KV) Uints(key string, defaultValue ...[]uint32) []uint32 {
 	return val.values
 }
 
+func (kv KV) Uint64s(key string, defaultValue ...[]uint64) []uint64 {
+	val, _ := keyValue(kv, key, &array[uint64]{values: append(defaultValue, []uint64(nil))[0]})
+	return val.values
+}
+
 func (kv KV) Floats(key string, defaultValue ...[]float32) []float32 {
 	val, _ := keyValue(kv, key, &array[float32]{values: append(defaultValue, []float32(nil))[0]})
 	return val.values
@@ -255,6 +260,7 @@ func (kv KV) OllamaEngineRequired() bool {
 		"qwen3vl", "qwen3vlmoe",
 		"qwen35", "qwen35moe",
 		"qwen3next",
+		"qwen4exp",
 	}, kv.Architecture())
 }
 

@@ -39,6 +39,13 @@ type Model interface {
 	Config() config
 }
 
+// TokenInputs is a model whose graph reads inputs it derives on the host from the batch's token values.
+// The runner builds a batch's graph before it samples the tokens the batch reads, so it passes the
+// values once they are known, before the graph computes. inputs is the batch's Inputs tensor.
+type TokenInputs interface {
+	SetTokens(inputs ml.Tensor, tokens []int32)
+}
+
 // MultimodalProcessor must be implemented by multimodal models.
 type MultimodalProcessor interface {
 	// EncodeMultimodal processes a single input (such as an image) and

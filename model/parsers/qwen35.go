@@ -40,6 +40,10 @@ type Qwen35Parser struct {
 	// SetThinkValue. ornith leaves it off because its renderer forces thinking on.
 	honorThink bool
 	think      *api.ThinkValue
+
+	// closedThinkPrefill continues every final assistant turn as content: its
+	// renderer closes the think block even when the turn has no content.
+	closedThinkPrefill bool
 }
 
 // SetThinkValue carries the per-request think flag, which the fork's Parser
@@ -69,7 +73,7 @@ func (p *Qwen35Parser) Init(tools []api.Tool, lastMessage *api.Message) []api.To
 		thinkingEnabled = p.think.Bool()
 	}
 
-	assistantPrefill := lastMessage != nil && lastMessage.Role == "assistant" && lastMessage.Content != ""
+	assistantPrefill := lastMessage != nil && lastMessage.Role == "assistant" && (lastMessage.Content != "" || p.closedThinkPrefill)
 	if thinkingEnabled && !assistantPrefill {
 		p.state = qwen35ParserStateCollectingThinking
 		p.allowLeadingThinkOpenTag = true

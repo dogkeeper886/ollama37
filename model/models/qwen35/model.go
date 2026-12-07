@@ -47,6 +47,8 @@ type Options struct {
 	ssmDtRank      int // num_v_heads
 	convKernelSize int // SSM conv kernel size
 	vHeadReordered bool
+	// sigmoidNormGate gates the DeltaNet output norm with sigmoid(z), as qwen4 does, in place of silu(z).
+	sigmoidNormGate bool
 
 	// Per-layer type from GGUF metadata
 	isRecurrent []bool
@@ -498,7 +500,7 @@ func visionTokenID(c fs.Config, key, token string, vocab []string) int32 {
 }
 
 func defaultVHeadReordered(arch string) bool {
-	return arch == "qwen35" || arch == "qwen35moe"
+	return arch == "qwen35" || arch == "qwen35moe" || arch == "qwen4exp"
 }
 
 func inferRecurrentLayers(headCountKV []uint64, numLayers int, fullAttentionInterval uint32) ([]bool, error) {
@@ -739,4 +741,5 @@ func init() {
 	model.Register("qwen35", New)
 	model.Register("qwen35moe", New)
 	model.Register("qwen3next", New)
+	model.Register("qwen4exp", New4)
 }

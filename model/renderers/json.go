@@ -58,6 +58,16 @@ func addJSONSpaces(b []byte) []byte {
 
 const maxPythonJSONDepth = 64
 
+// PythonJSON renders v like Python's json.dumps(v, ensure_ascii=False),
+// indented by indent spaces if indent > 0.
+func PythonJSON(v any, indent int) (string, error) {
+	sep := ", "
+	if indent > 0 {
+		sep = ","
+	}
+	return pythonJSON(v, indent, sep, ": ")
+}
+
 // PythonJSONCompact renders v like json.dumps(v, ensure_ascii=False, separators=(",", ":")).
 func PythonJSONCompact(v any) (string, error) {
 	return pythonJSON(v, 0, ",", ":")

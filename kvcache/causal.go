@@ -711,6 +711,18 @@ func (c *Causal) RelativePositions(ctx ml.Context, extent int32) ml.Tensor {
 	return ctx.Input().FromInts(data, length, c.curBatchSize)
 }
 
+// CellPositions returns, for each cell of the view Get returns, its position when seq holds it and -1 when not.
+func (c *Causal) CellPositions(seq int) []int32 {
+	out := make([]int32, c.curMask.Dim(0))
+	for j := range out {
+		out[j] = -1
+		if cell := c.cells[c.curCellRange.min+j]; slices.Contains(cell.sequences, seq) {
+			out[j] = cell.pos
+		}
+	}
+	return out
+}
+
 type CausalOptions struct {
 	// Enabled controls whether the causal mask is generated for a particular index in a batch
 	Except []int
