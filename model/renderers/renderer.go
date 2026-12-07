@@ -77,6 +77,8 @@ func rendererForName(name string) Renderer {
 		return &GlimmerRenderer{useImgTags: RenderImgTags}
 	case "flint":
 		return &FlintRenderer{}
+	case "inkling2":
+		return &Inkling2Renderer{}
 	default:
 		return nil
 	}

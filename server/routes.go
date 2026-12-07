@@ -358,8 +358,8 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		m.Config.Parser = "harmony"
 	}
 
-	// Validate Think value: string values currently only allowed for harmony/gptoss models
-	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" {
+	// Validate Think value: string values are levels, which harmony/gptoss and inkling2 models take
+	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("think value %q is not supported for this model", req.Think.String())})
 		return
 	}
@@ -2083,6 +2083,16 @@ func (s *Server) ChatHandler(c *gin.Context) {
 	}
 
 	msgs := append(m.Messages, req.Messages...)
+	if m.Config.Renderer == "inkling2" {
+		// Inkling 2's serving protocol maps developer instructions to system messages. The copy
+		// leaves the model's own messages as they are.
+		msgs = slices.Clone(msgs)
+		for i := range msgs {
+			if msgs[i].Role == "developer" {
+				msgs[i].Role = "system"
+			}
+		}
+	}
 	if req.Messages[0].Role != "system" && m.System != "" {
 		msgs = append([]api.Message{{Role: "system", Content: m.System}}, msgs...)
 	}
@@ -2132,8 +2142,8 @@ func (s *Server) ChatHandler(c *gin.Context) {
 		return
 	}
 
-	// Validate Think value: string values currently only allowed for harmony/gptoss models
-	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" {
+	// Validate Think value: string values are levels, which harmony/gptoss and inkling2 models take
+	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("think value %q is not supported for this model", req.Think.String())})
 		return
 	}

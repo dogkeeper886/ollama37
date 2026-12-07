@@ -1940,7 +1940,8 @@ const groupMinRows = 32
 // [d, keys, kvHeads] and value [keys, d, kvHeads].
 func attention(ctx ml.Context, query, key, value ml.Tensor, mask *C.struct_ggml_tensor, sinks ml.Tensor, scale float64) ml.Tensor {
 	rows, heads, kvHeads := query.Dim(1), query.Dim(2), key.Dim(2)
-	grouped := query.(*Tensor).b.groupHeads && rows >= groupMinRows && heads > kvHeads
+	// A mask with a plane per head (inkling2's relative-position bias) keeps the heads apart.
+	grouped := query.(*Tensor).b.groupHeads && rows >= groupMinRows && heads > kvHeads && (mask == nil || mask.ne[2] == 1)
 	if grouped {
 		// the heads that share a key/value head are consecutive
 		query = query.Contiguous(ctx, query.Dim(0), rows*heads/kvHeads, kvHeads)
@@ -1992,6 +1993,10 @@ func chunkedAttention(ctx ml.Context, query *Tensor, key, value ml.Tensor, mask 
 		var mc *C.struct_ggml_tensor
 		if mask != nil {
 			mc = C.ggml_view_4d(c, mask, mask.ne[0], n, mask.ne[2], mask.ne[3], mask.nb[1], mask.nb[2], mask.nb[3], C.size_t(q0)*mask.nb[1])
+			if mask.ne[2] > 1 {
+				// softmax takes a contiguous mask, and a mask with a plane per head is not, cut by rows.
+				mc = C.ggml_cont(c, mc)
+			}
 		}
 		part := attention(ctx, qc, key, value, mc, sinks, scale)
 		if out == nil {

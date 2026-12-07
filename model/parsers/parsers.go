@@ -69,6 +69,8 @@ func ParserForName(name string) Parser {
 		return &GlimmerParser{}
 	case "flint":
 		return &FlintParser{}
+	case "inkling2":
+		return &Inkling2Parser{}
 	case "passthrough":
 		return &PassthroughParser{}
 	case "harmony":
