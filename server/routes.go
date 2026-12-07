@@ -358,17 +358,6 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		m.Config.Parser = "harmony"
 	}
 
-	if !req.Raw && m.Config.Parser != "" {
-		builtinParser = parsers.ParserForName(m.Config.Parser)
-		if builtinParser != nil {
-			if tp, ok := builtinParser.(interface{ SetThinkValue(*api.ThinkValue) }); ok {
-				tp.SetThinkValue(req.Think)
-			}
-			// no tools or last message for generate endpoint
-			builtinParser.Init(nil, nil)
-		}
-	}
-
 	// Validate Think value: string values currently only allowed for harmony/gptoss models
 	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("think value %q is not supported for this model", req.Think.String())})
@@ -390,6 +379,18 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		if req.Think != nil && req.Think.Bool() {
 			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%q does not support thinking", req.Model)})
 			return
+		}
+	}
+
+	// The parser gets the think value after its default, as the renderer does.
+	if !req.Raw && m.Config.Parser != "" {
+		builtinParser = parsers.ParserForName(m.Config.Parser)
+		if builtinParser != nil {
+			if tp, ok := builtinParser.(interface{ SetThinkValue(*api.ThinkValue) }); ok {
+				tp.SetThinkValue(req.Think)
+			}
+			// no tools or last message for generate endpoint
+			builtinParser.Init(nil, nil)
 		}
 	}
 
