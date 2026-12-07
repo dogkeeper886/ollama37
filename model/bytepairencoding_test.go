@@ -320,3 +320,13 @@ func TestSplit(t *testing.T) {
 		})
 	}
 }
+
+// A pattern that does not match every rune leaves gaps; each gap must start
+// where the previous match ended, not at the start of the part.
+func TestSplitGapsBetweenMatches(t *testing.T) {
+	tokenizer := NewBytePairEncoding(nil, `\p{N}{1,3}`)
+	want := []string{"What is ", "123", "4", " * ", "567", "8", "?"}
+	if diff := cmp.Diff(want, slices.Collect(tokenizer.split("What is 1234 * 5678?"))); diff != "" {
+		t.Errorf("no match (-want +got):\n%s", diff)
+	}
+}
