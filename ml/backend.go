@@ -232,6 +232,9 @@ type Tensor interface {
 	Stddev(ctx Context) Tensor
 	Sqr(ctx Context) Tensor
 	Sqrt(ctx Context) Tensor
+	Abs(ctx Context) Tensor
+	// Sgn is -1, 0 or 1 by the sign of each element.
+	Sgn(ctx Context) Tensor
 	Clamp(ctx Context, min, max float32) Tensor
 
 	// Slice extracts a sub-tensor along the given dimension from start to end with stride.

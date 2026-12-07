@@ -136,9 +136,9 @@ func (m *Model) Capabilities() []model.Capability {
 		capabilities = append(capabilities, model.CapabilityInsert)
 	}
 
-	// Check for vision capability in projector-based models. The inkling2_loop port runs the
-	// text model only, and the server leaves its projector unloaded.
-	if len(m.ProjectorPaths) > 0 && arch != "inkling2_loop" {
+	// Check for vision capability in projector-based models. The inkling2_loop and qwen4exp ports
+	// run the text model only, and the server leaves their projectors unloaded.
+	if len(m.ProjectorPaths) > 0 && arch != "inkling2_loop" && arch != "qwen4exp" {
 		capabilities = append(capabilities, model.CapabilityVision)
 	}
 

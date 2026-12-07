@@ -201,6 +201,11 @@ func (c *Recurrent) RelativePositions(ctx ml.Context, extent int32) ml.Tensor {
 	return c.kv.RelativePositions(ctx, extent)
 }
 
+// CellPositions returns, for each cell of the attention view Get returns, its position when seq holds it and -1 when not.
+func (c *Recurrent) CellPositions(seq int) []int32 {
+	return c.kv.CellPositions(seq)
+}
+
 func (c *Recurrent) StartForward(ctx ml.Context, batch input.Batch, reserve bool) error {
 	if err := c.kv.StartForward(ctx, batch, reserve); err != nil {
 		return err

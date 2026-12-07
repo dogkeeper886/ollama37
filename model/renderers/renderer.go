@@ -61,6 +61,8 @@ func rendererForName(name string) Renderer {
 		return renderer
 	case "qwen3.8":
 		return newQwen38Renderer()
+	case "qwen4":
+		return &qwen4Renderer{}
 	case "functiongemma":
 		return &FunctionGemmaRenderer{}
 	case "gemma4", "gemma4-small":

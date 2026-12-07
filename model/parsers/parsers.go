@@ -65,6 +65,9 @@ func ParserForName(name string) Parser {
 		return &Qwen35Parser{}
 	case "qwen3.8":
 		return &Qwen35Parser{honorThink: true}
+	case "qwen4":
+		// qwen4 answers into the same open think block and XML tool markup
+		return &Qwen35Parser{honorThink: true, closedThinkPrefill: true}
 	case "glimmer":
 		return &GlimmerParser{}
 	case "flint":

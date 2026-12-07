@@ -378,7 +378,10 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			if _, ok := meta.Tensors().GroupLayers()["output"]; !ok && t.Name == "token_embd.weight" {
 				createTensor(tensor{source: t, target: "output.weight"}, output.bts, blocks)
 			}
-		case contains(t.Name, "cls", "output", "output_norm",
+		case t.Name == "per_layer_token_embd.weight" && meta.KV().Architecture() == "qwen4exp":
+			// qwen4's n-gram table (14 GB) outgrows a GPU, and a token reads only 16 of its rows.
+			createTensor(tensor{source: t}, input.bts, -1)
+		case contains(t.Name, "cls", "output", "output_norm", "output_hc_down", "output_hc_norm", "output_hc_up",
 			"altup_proj", "altup_unembd_proj",
 			"per_layer_token_embd", "per_layer_model_proj", "per_layer_proj_norm"):
 			createTensor(tensor{source: t}, output.bts, blocks)
@@ -2058,6 +2061,20 @@ func (t *Tensor) Sqrt(ctx ml.Context) ml.Tensor {
 	return &Tensor{
 		b: t.b,
 		t: C.ggml_sqrt(ctx.(*Context).ctx, t.t),
+	}
+}
+
+func (t *Tensor) Abs(ctx ml.Context) ml.Tensor {
+	return &Tensor{
+		b: t.b,
+		t: C.ggml_abs(ctx.(*Context).ctx, t.t),
+	}
+}
+
+func (t *Tensor) Sgn(ctx ml.Context) ml.Tensor {
+	return &Tensor{
+		b: t.b,
+		t: C.ggml_sgn(ctx.(*Context).ctx, t.t),
 	}
 }
 

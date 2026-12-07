@@ -862,6 +862,9 @@ func (s *Server) computeBatch(activeBatch batchState) {
 		computeOutputs = append(computeOutputs, activeBatch.hidden)
 	}
 	activeBatch.batch.Inputs.FromInts(batchInputs)
+	if ti, ok := s.model.(model.TokenInputs); ok {
+		ti.SetTokens(activeBatch.batch.Inputs, batchInputs)
+	}
 	activeBatch.ctx.ComputeWithNotify(
 		func() {
 			logutil.Trace("computeBatch: signaling computeStartedCh", "batchID", activeBatch.id)

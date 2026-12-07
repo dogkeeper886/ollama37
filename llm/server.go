@@ -175,8 +175,8 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 	var textProcessor model.TextProcessor
 	var err error
 	arch := f.KV().Architecture()
-	if arch == "inkling2_loop" {
-		// The Ollama engine runs Inkling 2's text model only; its vision projector stays unloaded.
+	if arch == "inkling2_loop" || arch == "qwen4exp" {
+		// The Ollama engine runs Inkling 2's and Qwen4's text models only; their vision projectors stay unloaded.
 		projectors = nil
 	}
 	if envconfig.NewEngine() || f.KV().OllamaEngineRequired() {

@@ -34,17 +34,19 @@ type Masks struct {
 // GatedDeltaNet implements linear attention with SSM convolution and recurrent state.
 // It implements the Operator interface directly.
 type GatedDeltaNet struct {
-	SSMQKV       *nn.Linear  `gguf:"attn_qkv"`  // -> Q, K, V (concatenated)
-	SSMQKVGate   *nn.Linear  `gguf:"attn_gate"` // -> Z gate
-	SSMIn        *nn.Linear  `gguf:"ssm_in"`
-	SSMBetaAlpha *nn.Linear  `gguf:"ssm_ba"`    // -> beta, alpha (legacy qwen3next)
-	SSMBeta      *nn.Linear  `gguf:"ssm_beta"`  // -> beta (qwen35)
-	SSMAlpha     *nn.Linear  `gguf:"ssm_alpha"` // -> alpha (qwen35)
-	SSMConv1D    *convKernel `gguf:"ssm_conv1d"`
-	SSMDT        ml.Tensor   `gguf:"ssm_dt,alt:ssm_dt.bias"` // alpha bias
-	SSMA         ml.Tensor   `gguf:"ssm_a"`                  // -A_log.exp()
-	SSMNorm      *nn.RMSNorm `gguf:"ssm_norm"`
-	SSMOut       *nn.Linear  `gguf:"ssm_out"`
+	SSMQKV          *nn.Linear  `gguf:"attn_qkv"`  // -> Q, K, V (concatenated)
+	SSMQKVGate      *nn.Linear  `gguf:"attn_gate"` // -> Z gate
+	SSMIn           *nn.Linear  `gguf:"ssm_in"`
+	SSMQKVZ         *nn.Linear  `gguf:"attn_qkv_gate"`  // -> Q, K, V, then Z (qwen4)
+	SSMBetaAlphaCat *nn.Linear  `gguf:"ssm_beta_alpha"` // -> beta, then alpha (qwen4)
+	SSMBetaAlpha    *nn.Linear  `gguf:"ssm_ba"`         // -> beta, alpha (legacy qwen3next)
+	SSMBeta         *nn.Linear  `gguf:"ssm_beta"`       // -> beta (qwen35)
+	SSMAlpha        *nn.Linear  `gguf:"ssm_alpha"`      // -> alpha (qwen35)
+	SSMConv1D       *convKernel `gguf:"ssm_conv1d"`
+	SSMDT           ml.Tensor   `gguf:"ssm_dt,alt:ssm_dt.bias"` // alpha bias
+	SSMA            ml.Tensor   `gguf:"ssm_a"`                  // -A_log.exp()
+	SSMNorm         *nn.RMSNorm `gguf:"ssm_norm"`
+	SSMOut          *nn.Linear  `gguf:"ssm_out"`
 
 	// Layer index for cache access (set during model construction)
 	Layer int
@@ -106,6 +108,10 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	// Support both current split projections and older qwen3-next imports that use ssm_in.
 	var qkvMixed, z ml.Tensor
 	switch {
+	case gdn.SSMQKVZ != nil:
+		qkvz := gdn.SSMQKVZ.Forward(ctx, hiddenStates)
+		qkvMixed = qkvz.View(ctx, 0, qkvDim, qkvz.Stride(1), nSeqTokens, qkvz.Stride(1)*nSeqTokens, nSeqs)
+		z = qkvz.View(ctx, qkvDim*qkvz.Stride(0), headVDim*numVHeads, qkvz.Stride(1), nSeqTokens*nSeqs).Contiguous(ctx)
 	case gdn.SSMQKV != nil && gdn.SSMQKVGate != nil:
 		qkvMixed = gdn.SSMQKV.Forward(ctx, hiddenStates).Reshape(ctx, qkvDim, nSeqTokens, nSeqs)
 		z = gdn.SSMQKVGate.Forward(ctx, hiddenStates)
@@ -128,6 +134,10 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	var beta ml.Tensor
 	var alpha ml.Tensor
 	switch {
+	case gdn.SSMBetaAlphaCat != nil:
+		ba := gdn.SSMBetaAlphaCat.Forward(ctx, hiddenStates)
+		beta = ba.Slice(ctx, 0, 0, numVHeads, 1).Contiguous(ctx, 1, numVHeads, nSeqTokens, nSeqs)
+		alpha = ba.Slice(ctx, 0, numVHeads, 2*numVHeads, 1).Contiguous(ctx, numVHeads, nSeqTokens, nSeqs)
 	case gdn.SSMBetaAlpha != nil:
 		// Legacy qwen3next path: in_proj_ba packs beta/alpha grouped by K-head.
 		mixedBA := gdn.SSMBetaAlpha.Forward(ctx, hiddenStates)
@@ -264,10 +274,15 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	attnOut2D := attnOut.Reshape(ctx, headVDim, numVHeads*nSeqTokens*nSeqs)
 	z2D := z.Reshape(ctx, headVDim, numVHeads*nSeqTokens*nSeqs)
 
-	// norm(attnOut, z) = RMSNorm(attnOut) * silu(z)
+	// norm(attnOut, z) = RMSNorm(attnOut) * silu(z), or * sigmoid(z) for qwen4
 	attnOutNorm := gdn.SSMNorm.Forward(ctx, attnOut2D, opts.eps)
-	zSilu := z2D.SILU(ctx)
-	attnOutGated := attnOutNorm.Mul(ctx, zSilu)
+	var zGate ml.Tensor
+	if opts.sigmoidNormGate {
+		zGate = z2D.SigmoidOut(ctx)
+	} else {
+		zGate = z2D.SILU(ctx)
+	}
+	attnOutGated := attnOutNorm.Mul(ctx, zGate)
 
 	// Reshape for output projection
 	finalOutput := attnOutGated.Reshape(ctx, headVDim*numVHeads, nSeqTokens, nSeqs)
