@@ -89,10 +89,13 @@ func (m *Model) Capabilities() []model.Capability {
 	capabilities := []model.Capability{}
 
 	// Check for completion capability
+	var arch string
 	if m.ModelPath != "" {
 		f, err := gguf.Open(m.ModelPath)
 		if err == nil {
 			defer f.Close()
+
+			arch = f.KeyValue("general.architecture").String()
 
 			if f.KeyValue("pooling_type").Valid() {
 				capabilities = append(capabilities, model.CapabilityEmbedding)
@@ -133,8 +136,9 @@ func (m *Model) Capabilities() []model.Capability {
 		capabilities = append(capabilities, model.CapabilityInsert)
 	}
 
-	// Check for vision capability in projector-based models
-	if len(m.ProjectorPaths) > 0 {
+	// Check for vision capability in projector-based models. The inkling2_loop port runs the
+	// text model only, and the server leaves its projector unloaded.
+	if len(m.ProjectorPaths) > 0 && arch != "inkling2_loop" {
 		capabilities = append(capabilities, model.CapabilityVision)
 	}
 

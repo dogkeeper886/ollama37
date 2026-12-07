@@ -30,6 +30,8 @@ type RecurrentConfig struct {
 	ConvChannels        int
 	RecurrentStateSize  int
 	CheckpointLogPrefix string
+	// DeviceLayer, when set, maps a cache layer to the model layer whose device stores it.
+	DeviceLayer func(layer int) int
 }
 
 var (
@@ -108,8 +110,10 @@ type Recurrent struct {
 }
 
 func NewRecurrentCache(config RecurrentConfig) *Recurrent {
+	kv := NewCausalCache(config.Shift)
+	kv.DeviceLayer = config.DeviceLayer
 	return &Recurrent{
-		kv:                  NewCausalCache(config.Shift),
+		kv:                  kv,
 		convDim:             config.ConvDim,
 		convChannels:        config.ConvChannels,
 		recurrentStateSize:  config.RecurrentStateSize,
@@ -190,6 +194,11 @@ func (c *Recurrent) Get(ctx ml.Context) (ml.Tensor, ml.Tensor, ml.Tensor) {
 
 func (c *Recurrent) Put(ctx ml.Context, key, value ml.Tensor) {
 	c.kv.Put(ctx, key, value)
+}
+
+// RelativePositions returns the KV cache's relative positions; see Causal.RelativePositions.
+func (c *Recurrent) RelativePositions(ctx ml.Context, extent int32) ml.Tensor {
+	return c.kv.RelativePositions(ctx, extent)
 }
 
 func (c *Recurrent) StartForward(ctx ml.Context, batch input.Batch, reserve bool) error {
@@ -621,7 +630,7 @@ func (c *Recurrent) convBuffer(layer int) ml.Tensor {
 	}
 
 	if _, ok := c.convCtxs[layer]; !ok {
-		c.convCtxs[layer] = c.backend.NewContextSize(1).Layer(layer)
+		c.convCtxs[layer] = c.backend.NewContextSize(1).Layer(c.kv.deviceLayer(layer))
 	}
 
 	buf := c.convCtxs[layer].Zeros(ml.DTypeF32, c.convDim*c.convChannels, c.maxSequences)
@@ -642,7 +651,7 @@ func (c *Recurrent) recurrentBuffer(layer int) ml.Tensor {
 	}
 
 	if _, ok := c.recurrentCtxs[layer]; !ok {
-		c.recurrentCtxs[layer] = c.backend.NewContextSize(1).Layer(layer)
+		c.recurrentCtxs[layer] = c.backend.NewContextSize(1).Layer(c.kv.deviceLayer(layer))
 	}
 
 	buf := c.recurrentCtxs[layer].Zeros(ml.DTypeF32, c.recurrentStateSize, c.maxSequences)

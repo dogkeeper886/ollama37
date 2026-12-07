@@ -21,6 +21,10 @@ type shiftFn func(ctx ml.Context, layer int, key, shift ml.Tensor) (ml.Tensor, e
 type Causal struct {
 	DType ml.DType
 
+	// DeviceLayer, when set, maps a cache layer to the model layer whose device stores it,
+	// for a model that runs a layer more than once and keeps a cache layer for each run.
+	DeviceLayer func(layer int) int
+
 	// swaWindowSize is the number of tokens that will be included in the mask
 	// during attention operations. swaMemorySize is the number of tokens that
 	// will be retained in memory for partial prefix caching. Set to math.MaxInt32
@@ -681,6 +685,32 @@ func (c *Causal) SetLayer(layer int) {
 	c.curLayer = layer
 }
 
+func (c *Causal) deviceLayer(layer int) int {
+	if c.DeviceLayer == nil {
+		return layer
+	}
+	return c.DeviceLayer(layer)
+}
+
+// RelativePositions returns [mask length, batch size]: each batch token's distance back to each
+// cached token, with extent for a distance of extent or more and for a cell the token cannot see.
+func (c *Causal) RelativePositions(ctx ml.Context, extent int32) ml.Tensor {
+	length := c.curMask.Dim(0)
+	data := make([]int32, length*c.curBatchSize)
+	for i := range data {
+		data[i] = extent
+	}
+	for i := range c.curBatchSize {
+		for j := range length {
+			cell := c.cells[c.curCellRange.min+j]
+			if d := c.curPositions[i] - cell.pos; d >= 0 && d < extent && slices.Contains(cell.sequences, c.curSequences[i]) {
+				data[i*length+j] = d
+			}
+		}
+	}
+	return ctx.Input().FromInts(data, length, c.curBatchSize)
+}
+
 type CausalOptions struct {
 	// Enabled controls whether the causal mask is generated for a particular index in a batch
 	Except []int
@@ -746,7 +776,7 @@ func (c *Causal) Put(ctx ml.Context, key, value ml.Tensor) {
 	}
 
 	if _, ok := c.ctxs[c.curLayer]; !ok {
-		c.ctxs[c.curLayer] = c.backend.NewContextSize(2).Layer(c.curLayer)
+		c.ctxs[c.curLayer] = c.backend.NewContextSize(2).Layer(c.deviceLayer(c.curLayer))
 	}
 
 	if _, ok := c.keys[c.curLayer]; !ok {

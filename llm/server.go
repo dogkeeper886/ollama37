@@ -175,6 +175,10 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 	var textProcessor model.TextProcessor
 	var err error
 	arch := f.KV().Architecture()
+	if arch == "inkling2_loop" {
+		// The Ollama engine runs Inkling 2's text model only; its vision projector stays unloaded.
+		projectors = nil
+	}
 	if envconfig.NewEngine() || f.KV().OllamaEngineRequired() {
 		// The vendored llama.cpp can't load llama.cpp-format qwen35 GGUFs or
 		// their qwen3vl_merger projector, nor gemma4's newer MoE text layout;
