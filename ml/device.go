@@ -187,6 +187,10 @@ type BackendMemory struct {
 	// InputWeights are always located on the CPU and cannot be moved
 	InputWeights uint64
 
+	// HostWeights stay in system memory too, but unlike InputWeights they do not count as offloaded when
+	// every layer is on the GPUs: qwen4's n-gram table (13.4 GiB) outgrows a GPU.
+	HostWeights uint64
+
 	// CPU model components are located in system memory. This does not
 	// include unified memory allocated through the GPU.
 	CPU DeviceMemory
@@ -199,6 +203,9 @@ func (m BackendMemory) LogValue() slog.Value {
 	var attrs []slog.Attr
 	if m.InputWeights != 0 {
 		attrs = append(attrs, slog.Any("InputWeights", m.InputWeights))
+	}
+	if m.HostWeights != 0 {
+		attrs = append(attrs, slog.Any("HostWeights", m.HostWeights))
 	}
 
 	attrs = append(attrs, slog.Any(m.CPU.Name, m.CPU))
@@ -219,7 +226,7 @@ func (m BackendMemory) Log(level slog.Level) {
 			total += sum
 		}
 	}
-	if sum := m.InputWeights + sumMemory(m.CPU.Weights); sum > 0 {
+	if sum := m.InputWeights + m.HostWeights + sumMemory(m.CPU.Weights); sum > 0 {
 		slog.Log(context.TODO(), level, "model weights", "device", m.CPU.Name, "size", format.HumanBytes2(sum))
 		total += sum
 	}

@@ -1102,7 +1102,7 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 // verifyLayout ensures that we don't exceed limits, such as requirements about partial offloading or system memory
 func (s *ollamaServer) verifyLayout(systemInfo ml.SystemInfo, memory *ml.BackendMemory, requireFull bool, gpuLayers ml.GPULayersList, layers []uint64) error {
 	// These sizes will only increase as we go through additional iterations and get additional information.
-	cpuSize := memory.InputWeights + memory.CPU.Graph
+	cpuSize := memory.InputWeights + memory.HostWeights + memory.CPU.Graph
 	var vramSize uint64
 	for _, gl := range gpuLayers {
 		for _, gpu := range memory.GPUs {
@@ -2040,7 +2040,7 @@ func (s *ollamaServer) TotalSize() uint64 {
 		return 0
 	}
 
-	mem := s.mem.InputWeights
+	mem := s.mem.InputWeights + s.mem.HostWeights
 	mem += s.mem.CPU.Size()
 	for _, g := range s.mem.GPUs {
 		mem += g.Size()
