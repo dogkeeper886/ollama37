@@ -221,8 +221,9 @@ func (bpe BytePairEncoding) Encode(s string, addSpecial bool) ([]int32, error) {
 				}
 			}
 
+			// Merges of equal rank apply left to right, as in llama.cpp and Hugging Face tokenizers.
 			pairs := heap.NewWith(func(i, j *pair) int {
-				return cmp.Compare(i.rank, j.rank)
+				return cmp.Or(cmp.Compare(i.rank, j.rank), cmp.Compare(i.a, j.a))
 			})
 
 			for i := range len(runes) - 1 {

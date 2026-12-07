@@ -330,3 +330,20 @@ func TestSplitGapsBetweenMatches(t *testing.T) {
 		t.Errorf("no match (-want +got):\n%s", diff)
 	}
 }
+
+// Merges of equal rank apply left to right, as in llama.cpp and Hugging Face tokenizers, so a
+// run of seven spaces splits into four and three.
+func TestEncodeEqualRankMergesLeftFirst(t *testing.T) {
+	tokenizer := NewBytePairEncoding(&Vocabulary{
+		Values: []string{"Ġ", "ĠĠ", "ĠĠĠ", "ĠĠĠĠ"},
+		Types:  []int32{TOKEN_TYPE_NORMAL, TOKEN_TYPE_NORMAL, TOKEN_TYPE_NORMAL, TOKEN_TYPE_NORMAL},
+		Merges: []string{"Ġ Ġ", "ĠĠ ĠĠ", "ĠĠ Ġ"},
+	}, `\s+`)
+	ids, err := tokenizer.Encode("       ", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]int32{3, 2}, ids); diff != "" {
+		t.Errorf("no match (-want +got):\n%s", diff)
+	}
+}
