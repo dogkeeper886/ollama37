@@ -207,7 +207,10 @@ type forward struct {
 	// windowEdge is 0 at every distance and -inf at the window, which masks a sliding-window
 	// layer's keys at the window or further back.
 	windowEdge ml.Tensor
-	zeroSinks  ml.Tensor
+	// windowStart counts the cells at the start of the cache's view that no token of the batch sees
+	// within the sliding window, which the sliding-window layers skip.
+	windowStart int
+	zeroSinks   ml.Tensor
 	// normed holds each block output's unweighted RMS norm, so a block is normalized once.
 	normed map[ml.Tensor]ml.Tensor
 }
@@ -308,12 +311,16 @@ func (f *forward) relativePositions(extent int32) ml.Tensor {
 }
 
 // attention runs attention over the cache with a relative-position bias per head and query,
-// bias [extent+1, numHeads, numTokens], whose last row applies past the extent.
-func (f *forward) attention(query, key, value, bias ml.Tensor, extent int32) ml.Tensor {
+// bias [extent+1, numHeads, numTokens], whose last row applies past the extent. It skips the first
+// skip cells of the cache's view, which every token of the batch masks.
+func (f *forward) attention(query, key, value, bias ml.Tensor, extent int32, skip int) ml.Tensor {
 	ctx := f.ctx
 	f.cache.Put(ctx, key, value)
-	key, value, mask := f.cache.Get(ctx)
+	key, value, mask := f.cache.GetSkip(ctx, skip)
 	positions := f.relativePositions(extent)
+	if skip > 0 {
+		positions = positions.View(ctx, skip*positions.Stride(0), mask.Dim(0), positions.Stride(1), positions.Dim(1))
+	}
 	table := bias.Permute(ctx, 1, 0, 2, 3).Contiguous(ctx)
 	numKV := mask.Dim(0)
 
@@ -440,7 +447,11 @@ func (f *forward) layer(slot, phys int, cur ml.Tensor, blocks *[]ml.Tensor, mess
 		bias = bias.Add(ctx, f.windowEdge)
 	}
 
-	attention := f.attention(query, key, value, bias, extent)
+	skip := 0
+	if isSWA {
+		skip = f.windowStart
+	}
+	attention := f.attention(query, key, value, bias, extent, skip)
 	attention = attention.Reshape(ctx, f.headDim*f.numHeads, f.numTokens)
 	attention = attention.Mul(ctx, l.Gate.Forward(ctx, inputs[0]).Sigmoid(ctx))
 	cur, attentionHistory := f.convolve(l.Output.Forward(ctx, attention), l.AttentionPostConv, nil, history, 2*kvDim)
@@ -491,6 +502,7 @@ func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
 		zeroSinks:  ctx.Input().FromFloats(make([]float32, m.numHeads), m.numHeads),
 		normed:     make(map[ml.Tensor]ml.Tensor),
 	}
+	f.windowStart = f.cache.WindowStart(m.slidingWindow)
 
 	hiddenStates := m.TokenEmbedding.Forward(ctx, batch.Inputs)
 	hiddenStates = m.TokenNorm.Forward(ctx, hiddenStates, m.eps)

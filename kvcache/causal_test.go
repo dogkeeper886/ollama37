@@ -779,6 +779,14 @@ func (t *testTensor) View(ctx ml.Context, offset int, shape ...int) ml.Tensor {
 	switch len(shape) {
 	case 1:
 		s = []int{shape[0]}
+	case 3:
+		// a strided 2D view, as a copy: the tests only read it
+		out := (&testContext{}).Empty(t.dtype, shape[0], shape[2]).(*testTensor)
+		stride := shape[1] / t.elementSize
+		for r := range shape[2] {
+			copy(out.data[r*shape[0]:(r+1)*shape[0]], t.data[offset+r*stride:])
+		}
+		return out
 	case 5:
 		s = []int{shape[0], shape[2], shape[4]}
 	default:

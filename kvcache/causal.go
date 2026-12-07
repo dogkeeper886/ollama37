@@ -65,6 +65,9 @@ type Causal struct {
 	// curPositions is the positions corresponding to this pass's entries in the cache
 	curPositions []int32
 
+	// curReserve is set while a forward pass reserves the worst case
+	curReserve bool
+
 	// ** cache metadata **
 
 	// for each possible location in the cache, stores the position and set of sequences
@@ -212,6 +215,7 @@ func (c *Causal) StartForward(ctx ml.Context, batch input.Batch, reserve bool) e
 	c.curBatchSize = len(batch.Positions)
 	c.curSequences = batch.Sequences
 	c.curPositions = batch.Positions
+	c.curReserve = reserve
 	c.opts.Except = nil
 
 	if !reserve {
@@ -271,6 +275,7 @@ func (c *Causal) StartRead(ctx ml.Context, seq int, positions []int32) error {
 	c.curBatchSize = len(positions)
 	c.curPositions = positions
 	c.curSequences = slices.Repeat([]int{seq}, len(positions))
+	c.curReserve = false
 	c.opts.Except = nil
 	c.curCellRange = seqRange
 	c.curMask = c.buildMask(ctx)
@@ -711,6 +716,30 @@ func (c *Causal) RelativePositions(ctx ml.Context, extent int32) ml.Tensor {
 	return ctx.Input().FromInts(data, length, c.curBatchSize)
 }
 
+// WindowStart returns how many cells at the start of the view Get returns no token of the batch sees
+// within window positions back, rounded down to the cache's padding: a model that attends no further
+// back than window can skip them. A reserving pass skips none, so it sizes the worst case.
+func (c *Causal) WindowStart(window int32) int {
+	if c.curReserve {
+		return 0
+	}
+	oldest := make(map[int]int32) // each sequence's earliest batch position
+	for i, seq := range c.curSequences {
+		if p, ok := oldest[seq]; !ok || c.curPositions[i] < p {
+			oldest[seq] = c.curPositions[i]
+		}
+	}
+	for j := range c.curMask.Dim(0) {
+		cell := c.cells[c.curCellRange.min+j]
+		for _, seq := range cell.sequences {
+			if p, ok := oldest[seq]; ok && cell.pos > p-window {
+				return roundDown(j, c.config.CachePadding)
+			}
+		}
+	}
+	return 0
+}
+
 // CellPositions returns, for each cell of the view Get returns, its position when seq holds it and -1 when not.
 func (c *Causal) CellPositions(seq int) []int32 {
 	out := make([]int32, c.curMask.Dim(0))
@@ -740,15 +769,22 @@ func (c *Causal) SetCausal(ctx ml.Context, opts CausalOptions) {
 }
 
 func (c *Causal) Get(ctx ml.Context) (ml.Tensor, ml.Tensor, ml.Tensor) {
+	return c.GetSkip(ctx, 0)
+}
+
+// GetSkip returns Get's keys, values and mask without the first skip cells of the view, which
+// WindowStart counts.
+func (c *Causal) GetSkip(ctx ml.Context, skip int) (ml.Tensor, ml.Tensor, ml.Tensor) {
 	key := c.keys[c.curLayer]
 	value := c.values[c.curLayer]
 
 	kHeadDim := key.Dim(0)
 	numKVHeads := key.Dim(1)
 	rowSize := key.Stride(2)
-	cachedSize := c.curMask.Dim(0)
+	cachedSize := c.curMask.Dim(0) - skip
+	first := c.curCellRange.min + skip
 
-	key = key.View(ctx, rowSize*c.curCellRange.min,
+	key = key.View(ctx, rowSize*first,
 		kHeadDim, key.Stride(1),
 		numKVHeads, key.Stride(2),
 		cachedSize,
@@ -758,7 +794,7 @@ func (c *Causal) Get(ctx ml.Context) (ml.Tensor, ml.Tensor, ml.Tensor) {
 		vHeadDim := value.Dim(1)
 		elemSize := value.Stride(0)
 
-		value = value.View(ctx, elemSize*c.curCellRange.min,
+		value = value.View(ctx, elemSize*first,
 			cachedSize, value.Stride(1),
 			vHeadDim, value.Stride(2),
 			numKVHeads,
@@ -767,14 +803,18 @@ func (c *Causal) Get(ctx ml.Context) (ml.Tensor, ml.Tensor, ml.Tensor) {
 		vHeadDim := value.Dim(0)
 		rowSize := value.Stride(2)
 
-		value = value.View(ctx, rowSize*c.curCellRange.min,
+		value = value.View(ctx, rowSize*first,
 			vHeadDim, value.Stride(1),
 			numKVHeads, value.Stride(2),
 			cachedSize,
 		)
 	}
 
-	return key, value, c.curMask
+	if skip == 0 {
+		return key, value, c.curMask
+	}
+	mask := c.curMask.View(ctx, skip*c.curMask.Stride(0), cachedSize, c.curMask.Stride(1), c.curMask.Dim(1))
+	return key, value, mask
 }
 
 func (c *Causal) Put(ctx ml.Context, key, value ml.Tensor) {
