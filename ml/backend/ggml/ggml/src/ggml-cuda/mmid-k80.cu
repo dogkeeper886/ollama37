@@ -1,4 +1,5 @@
 #include "mmid-k80.cuh"
+#include "mmvq-k80.cuh"
 
 // A block computes MMID_K80_ROWS output rows for up to S (token, expert slot) pairs routed to one expert, S
 // being 16 or 32 (#609). Each step decodes one 32-value slice of its rows into shared memory and reuses
@@ -210,6 +211,35 @@ template <> struct mmid_k80_raw<GGML_TYPE_Q8_0> {
     }
 };
 
+// IQ4_NL: one 32-value slice is one block; byte i of qs indexes value i in its low nibble and value 16 + i in
+// its high nibble. block_iq4_nl is 18 bytes, so its qs is only 2-byte aligned.
+template <> struct mmid_k80_raw<GGML_TYPE_IQ4_NL> {
+    uint16_t qs[8];
+    half     d;
+
+    __device__ __forceinline__ void load(const char * __restrict__ row, const int j) {
+        const block_iq4_nl * b = (const block_iq4_nl *) row + j;
+        const uint16_t * q = (const uint16_t *) b->qs;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            qs[i] = q[i];
+        }
+        d = b->d;
+    }
+
+    __device__ __forceinline__ void decode(float * w) const {
+        const float df = __half2float(d);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const uint32_t v = k80_iq4nl_lookup4(qs[i]); // values 2i, 16+2i, 2i+1, 16+2i+1, each + 128
+            w[2*i]          = df*(mmid_k80_magic( v        & 0xFF) - 128.0f);
+            w[2*i + 16]     = df*(mmid_k80_magic((v >>  8) & 0xFF) - 128.0f);
+            w[2*i + 1]      = df*(mmid_k80_magic((v >> 16) & 0xFF) - 128.0f);
+            w[2*i + 16 + 1] = df*(mmid_k80_magic( v >> 24)         - 128.0f);
+        }
+    }
+};
+
 // One tile of up to S slots, computing 4*SJ of them: a tile with few slots skips the FMAs of the empty ones (#628).
 template <ggml_type type, int S, int SJ>
 static __device__ __forceinline__ void mmid_k80_tile_gemm(
@@ -332,13 +362,14 @@ static int mmid_k80_min_tokens(const ggml_type type) {
         case GGML_TYPE_Q6_K: return 128;
         case GGML_TYPE_Q5_1: return 64;
         case GGML_TYPE_Q8_0: return 64;
+        case GGML_TYPE_IQ4_NL: return 64;
         default:             return 0;
     }
 }
 
-// The alignment the rows need: q4_K and q5_1 read quants as uint32, q8_0 as uint16.
+// The alignment the rows need: q4_K and q5_1 read quants as uint32, q8_0 and IQ4_NL as uint16.
 static int mmid_k80_align(const ggml_type type) {
-    return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_1 ? 4 : type == GGML_TYPE_Q8_0 ? 2 : 1;
+    return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_1 ? 4 : type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL ? 2 : 1;
 }
 
 bool ggml_cuda_should_use_mmid_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, int cc) {
@@ -401,6 +432,7 @@ void ggml_cuda_mul_mat_id_k80(ggml_backend_cuda_context & ctx, const ggml_tensor
         case GGML_TYPE_Q6_K: MMID_K80_GEMM_S(GGML_TYPE_Q6_K); break;
         case GGML_TYPE_Q5_1: MMID_K80_GEMM_S(GGML_TYPE_Q5_1); break;
         case GGML_TYPE_Q8_0: MMID_K80_GEMM_S(GGML_TYPE_Q8_0); break;
+        case GGML_TYPE_IQ4_NL: MMID_K80_GEMM_S(GGML_TYPE_IQ4_NL); break;
         default: GGML_ABORT("mmid_k80: unsupported type %s", ggml_type_name(src0->type));
     }
 #undef MMID_K80_GEMM_S
