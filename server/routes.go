@@ -358,8 +358,8 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		m.Config.Parser = "harmony"
 	}
 
-	// Validate Think value: string values are levels, which harmony/gptoss and inkling2 models take
-	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" {
+	// Validate Think value: string values are levels, which harmony/gptoss, inkling2 and qwen4 models take
+	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" && m.Config.Parser != "qwen4" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("think value %q is not supported for this model", req.Think.String())})
 		return
 	}
@@ -2142,8 +2142,8 @@ func (s *Server) ChatHandler(c *gin.Context) {
 		return
 	}
 
-	// Validate Think value: string values are levels, which harmony/gptoss and inkling2 models take
-	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" {
+	// Validate Think value: string values are levels, which harmony/gptoss, inkling2 and qwen4 models take
+	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" && m.Config.Parser != "qwen4" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("think value %q is not supported for this model", req.Think.String())})
 		return
 	}
