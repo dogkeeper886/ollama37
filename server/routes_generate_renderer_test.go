@@ -200,6 +200,41 @@ func TestGenerateWithBuiltinRenderer(t *testing.T) {
 			t.Errorf("mismatch (-got +want):\n%s", diff)
 		}
 	})
+
+	w = createRequest(t, s.CreateHandler, api.CreateRequest{
+		Model:    "test-thinking-parser",
+		From:     "test-renderer",
+		Renderer: "flint",
+		Parser:   "flint",
+		Stream:   &stream,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", w.Code)
+	}
+
+	t.Run("unset think reaches the parser as the default the renderer used", func(t *testing.T) {
+		// With think unset, the server defaults it to true and the renderer opens
+		// <think>; the model's reply then starts inside its reasoning.
+		mock.CompletionResponse.Content = "Reason.</think>Answer."
+		w := createRequest(t, s.GenerateHandler, api.GenerateRequest{
+			Model:  "test-thinking-parser",
+			Prompt: "Hi",
+			Stream: &stream,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected status 200, got %d", w.Code)
+		}
+		if !strings.HasSuffix(mock.CompletionRequest.Prompt, "<|assistant|><think>") {
+			t.Fatalf("expected the renderer's thinking prefill, got: %q", mock.CompletionRequest.Prompt)
+		}
+		var resp api.GenerateResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Thinking != "Reason." || resp.Response != "Answer." {
+			t.Errorf("thinking=%q response=%q, want %q and %q", resp.Thinking, resp.Response, "Reason.", "Answer.")
+		}
+	})
 }
 
 // TestGenerateWithDebugRenderOnly tests that debug_render_only works with built-in renderers

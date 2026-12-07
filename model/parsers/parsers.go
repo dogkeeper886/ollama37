@@ -67,6 +67,8 @@ func ParserForName(name string) Parser {
 		return &Qwen35Parser{honorThink: true}
 	case "glimmer":
 		return &GlimmerParser{}
+	case "flint":
+		return &FlintParser{}
 	case "passthrough":
 		return &PassthroughParser{}
 	case "harmony":

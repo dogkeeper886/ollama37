@@ -75,6 +75,8 @@ func rendererForName(name string) Renderer {
 		return newOrnithRenderer()
 	case "glimmer":
 		return &GlimmerRenderer{useImgTags: RenderImgTags}
+	case "flint":
+		return &FlintRenderer{}
 	default:
 		return nil
 	}

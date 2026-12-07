@@ -120,7 +120,7 @@ CI checks that these answer on the K80: `deepseek-r1:1.5b`, `deepseek-r1:8b`,
 `gpt-oss:20b`, `lfm2.5:8b`, `lfm2.5-thinking:1.2b`, `llama3.1:8b`, `ministral-3:3b`,
 `muse-glimmer:30b`, `ornith:35b`, `ornith-1.5:9b`, `ornith-1.5:35b`, `qwen3.5:9b`,
 `qwen3.6:35b`, `qwen3.8:27b`, `qwen3-vl:2b` and `qwen3-vl:30b`. Verified on the K80 earlier:
-`gemma3:4b`, `gemma4:e4b`, `gemma4:26b`, `qwen3.5:27b`, `deepseek-r1:7b` and `functiongemma`.
+`gemma3:4b`, `gemma4:e4b`, `gemma4:26b`, `qwen3.5:27b`, `deepseek-r1:7b`, `functiongemma` and `flint-1.1`.
 
 ## How It's Built
 
