@@ -84,7 +84,11 @@ type hcMixer struct {
 // weights [hc, tokens], before their sigmoid, that hcCombine scatters the sublayer output with.
 func (h *hcMixer) mix(ctx ml.Context, x ml.Tensor, eps float32) (ml.Tensor, ml.Tensor) {
 	n, hc, numTokens := x.Dim(0), x.Dim(1), x.Dim(2)
-	xn := x.RMSNorm(ctx, nil, eps).Mul(ctx, h.Norm.Weight.Reshape(ctx, n, hc)).Reshape(ctx, n*hc, numTokens)
+	// The graph takes the weight's reshape before the norm, so the norm and its multiply sit next to
+	// each other, and the CUDA backend fuses them.
+	weight := h.Norm.Weight.Reshape(ctx, n, hc)
+	ctx.Forward(weight)
+	xn := x.RMSNorm(ctx, nil, eps).Mul(ctx, weight).Reshape(ctx, n*hc, numTokens)
 
 	var lo, inject ml.Tensor
 	if h.DownInject != nil {
@@ -99,10 +103,16 @@ func (h *hcMixer) mix(ctx ml.Context, x ml.Tensor, eps float32) (ml.Tensor, ml.T
 	gate := h.Up.Forward(ctx, lo.SILU(ctx))
 	gated := xn.Mul(ctx, gate.SigmoidOut(ctx)).Reshape(ctx, n, hc, numTokens)
 
-	// the streams' mean
-	mixed := gated.View(ctx, 0, n, gated.Stride(2), numTokens).Contiguous(ctx)
-	for s := 1; s < hc; s++ {
-		mixed = mixed.Add(ctx, gated.View(ctx, s*gated.Stride(1), n, gated.Stride(2), numTokens))
+	// The streams' mean. The graph takes the streams' views first, so the adds sit next to each other,
+	// and the CUDA backend fuses them.
+	streams := make([]ml.Tensor, hc)
+	for s := range streams {
+		streams[s] = gated.View(ctx, s*gated.Stride(1), n, gated.Stride(2), numTokens)
+	}
+	ctx.Forward(streams...)
+	mixed := streams[0]
+	for _, s := range streams[1:] {
+		mixed = mixed.Add(ctx, s)
 	}
 	return mixed.Scale(ctx, 1/float64(hc)), inject
 }
