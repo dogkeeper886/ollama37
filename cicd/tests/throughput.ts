@@ -7,11 +7,12 @@
  *
  * Default: the speech-rewrite prompt (~870 tokens in, 100 out). --prompt
  * farewell-summary runs a long context instead (~8k tokens in, 100 out), with the
- * window it needs set in prompts.yaml. Per model: pull if missing → load with the
+ * window it needs set in prompts.yaml. Per model: pull if missing → on a long
+ * context, load at the default window for the GPU share to keep → load with the
  * options that decide the VRAM reservation → generate → speed, GPU share and
  * per-die VRAM → unload. Every reply is checked and judged by the run.
  */
-import { ensureModel, generate, load, offload, unload } from './lib/ollama.js';
+import { ensureModel, generate, load, loadDefault, offload, unload } from './lib/ollama.js';
 import { arg, forEachModel, modelsArg, runTest } from './lib/run.js';
 import { prompt, promptNames } from './lib/prompts.js';
 import { serverVram } from './lib/gpu.js';
@@ -34,6 +35,13 @@ const options = { ...(numCtx ? { num_ctx: numCtx } : {}), ...(numBatch ? { num_b
 await runTest(name === 'speech-rewrite' ? 'throughput' : `throughput (${name})`, () =>
   forEachModel(modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
     await ensureModel(model);
+    // A model may keep weights in host RAM by design, as qwen4 keeps its n-gram table (#646), so the GPU share
+    // it holds at the server's default window is the bar a long window must keep (#663).
+    let bar = 100;
+    if (ownCtx) {
+      await loadDefault(model, numBatch ? { num_batch: numBatch } : {});
+      bar = await offload(model);
+    }
     // The request that loads a model reserves its compute graph, so the options
     // that size it go on the load, not only on the timed request.
     await load(model, name, { options });
@@ -48,7 +56,7 @@ await runTest(name === 'speech-rewrite' ? 'throughput' : `throughput (${name})`,
     }
     if (ownCtx) {
       // A long window spilled to CPU measures the CPU, not the card.
-      r.checks.gpu = { pass: gpu === 100, reason: `${gpu}% on GPU` };
+      r.checks.gpu = { pass: gpu > 0 && gpu >= bar, reason: `${gpu}% on GPU, ${bar}% at the default window` };
     }
     await unload(model);
   }),
