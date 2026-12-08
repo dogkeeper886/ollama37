@@ -27,6 +27,20 @@ static __global__ void concat_f32_dim0(const float * x, const float * y, float *
     }
 }
 
+// dim 0 for narrow rows: one thread per element of dst. concat_f32_dim0 gives each row its own block, so a
+// DeltaNet's conv state, 3 cached columns plus a decoded token over thousands of channels, ran a block of
+// 256 threads per channel for 4 elements each.
+static __global__ void concat_f32_dim0_narrow(const float * x, const float * y, float * dst, const int ne0, const int ne00,
+        const int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= n) {
+        return;
+    }
+    const int64_t row = i / ne0;
+    const int     i0  = i - row*ne0;
+    dst[i] = i0 < ne00 ? x[row*ne00 + i0] : y[row*(ne0 - ne00) + i0 - ne00];
+}
+
 static __global__ void concat_f32_dim1(const float * x, const float * y, float * dst, const int ne0, const int ne01) {
     int nidx = threadIdx.x + blockIdx.x * blockDim.x;
     if (nidx >= ne0) {
@@ -82,6 +96,12 @@ static __global__ void concat_f32_dim2(const float * x, const float * y, float *
 static void concat_f32_cuda(const float * x, const float * y, float * dst, int ne00, int ne01, int ne02, int ne0, int ne1, int ne2, int dim, cudaStream_t stream) {
     int num_blocks = (ne0 + CUDA_CONCAT_BLOCK_SIZE - 1) / CUDA_CONCAT_BLOCK_SIZE;
     dim3 gridDim(num_blocks, ne1, ne2);
+    if (dim == 0 && ne0 < CUDA_CONCAT_BLOCK_SIZE/2) {
+        const int64_t n = (int64_t) ne0*ne1*ne2;
+        concat_f32_dim0_narrow<<<(n + CUDA_CONCAT_BLOCK_SIZE - 1)/CUDA_CONCAT_BLOCK_SIZE, CUDA_CONCAT_BLOCK_SIZE, 0, stream>>>(
+            x, y, dst, ne0, ne00, n);
+        return;
+    }
     if (dim == 0) {
         concat_f32_dim0<<<gridDim, CUDA_CONCAT_BLOCK_SIZE, 0, stream>>>(x, y, dst, ne0, ne00);
         return;
