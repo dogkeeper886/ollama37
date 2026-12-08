@@ -3,6 +3,7 @@ package qwen35
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -13,23 +14,28 @@ import (
 )
 
 // qwen4Cache is the hybrid cache plus what qwen4 keeps besides keys, values and DeltaNet states:
-// each QSA layer's indexer keys and the PLE conv history, in cache layers past the model's,
-// and each sequence's tokens, which the PLE n-gram hash reads back.
+// each QSA layer's indexer keys, its block keys and the PLE conv history, in cache layers past
+// the model's, and each sequence's tokens, which the PLE n-gram hash reads back.
 type qwen4Cache struct {
 	*HybridCache
 
 	// numLayers is the trunk's layer count: layer i's indexer keys sit in cache layer
-	// numLayers+i, and the PLE conv history in the layers from 2*numLayers on.
-	numLayers int
-	reserve   bool
+	// numLayers+i, the PLE conv history in the layers from 2*numLayers on, and layer i's
+	// block keys in cache layer pooledBase+i, past the history.
+	numLayers  int
+	pooledBase int
+	reserve    bool
 
 	mu     sync.Mutex
 	tokens map[int][]int32 // each sequence's token at each position, -1 where unknown
+	pooled map[int]int     // each sequence's leading blocks whose keys the cache holds
 }
 
 func (c *qwen4Cache) indexerLayer(layer int) int { return c.numLayers + layer }
 
 func (c *qwen4Cache) pleLayer(chunk int) int { return 2*c.numLayers + chunk }
+
+func (c *qwen4Cache) pooledLayer(layer int) int { return c.pooledBase + layer }
 
 func (c *qwen4Cache) StartForward(ctx ml.Context, batch input.Batch, reserve bool) error {
 	c.reserve = reserve
@@ -43,6 +49,7 @@ func (c *qwen4Cache) Remove(seq int, beginIndex, endIndex int32) error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.pooled, seq)
 	// the positions past the removed ones move down, as the attention cache shifts them
 	if t := c.tokens[seq]; int(beginIndex) < len(t) {
 		c.tokens[seq] = append(t[:beginIndex], t[min(int(endIndex), len(t)):]...)
@@ -55,6 +62,7 @@ func (c *qwen4Cache) CopyPrefix(srcSeq, dstSeq int, prefixLen int32) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.pooled, dstSeq)
 	src := c.tokens[srcSeq]
 	c.tokens[dstSeq] = slices.Clone(src[:min(int(prefixLen), len(src))])
 }
@@ -88,6 +96,7 @@ func (c *qwen4Cache) RestoreSnapshot(seq int, snap kvcache.Snapshot) error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.pooled, seq)
 	c.tokens[seq] = slices.Clone(s.tokens)
 	return nil
 }
@@ -118,11 +127,17 @@ type qsaInputs struct {
 	numPools int
 	numTop   int
 
-	members   ml.Tensor // I32 [kpool*numPools]: each block's cells
-	cells     ml.Tensor // F32 [kpool, numPools]: the same cells, for the selection arithmetic
-	positions ml.Tensor // I32 [4*numPools]: each block's first position, for M-RoPE
-	mask      ml.Tensor // F32 [numPools, tokens]: 0 where the token sees the block, -inf elsewhere
-	tail      ml.Tensor // F32 [kpool-1, tokens]: the cells of the token's tail, length where it has fewer
+	cells ml.Tensor // F32 [kpool, numPools]: each block's cells, for the selection arithmetic
+	slots ml.Tensor // I32 [numPools]: each block's last cell, where the cache holds its key
+	mask  ml.Tensor // F32 [numPools, tokens]: 0 where the token sees the block, -inf elsewhere
+	tail  ml.Tensor // F32 [kpool-1, tokens]: the cells of the token's tail, length where it has fewer
+
+	// the blocks whose keys the pass computes: new ones, ones the batch writes to, and all of a
+	// sequence's after the cache lost track of them
+	numFresh       int
+	freshMembers   ml.Tensor // I32 [kpool*numFresh]: their cells
+	freshPositions ml.Tensor // I32 [4*numFresh]: their first positions, for M-RoPE
+	freshSlots     ml.Tensor // I32 [numFresh]: their last cells
 
 	one, dump ml.Tensor // F32 scalars: 1, and length
 	unseen    ml.Tensor // F32 [1, length+1, 1] of -inf: the mask before the kept cells are cleared
@@ -133,7 +148,9 @@ type qsaInputs struct {
 // block it sees and its tail, all the cells before it, so the cache's causal mask is the selection.
 func (c *qwen4Cache) qsaInputs(ctx ml.Context, batch input.Batch, kpool, topK int) *qsaInputs {
 	var length int
-	var members, first []int32
+	var members, first, slots []int32
+	var fresh []int                      // the blocks whose keys the pass computes
+	held := make(map[int]int)            // each sequence's blocks once the pass ran
 	start := make(map[int]int)           // each sequence's first block
 	orders := make(map[int][]int32)      // each sequence's cells by position
 	ranks := make(map[int]map[int32]int) // each sequence's positions' ranks in that order
@@ -157,23 +174,53 @@ func (c *qwen4Cache) qsaInputs(ctx ml.Context, batch input.Batch, kpool, topK in
 			rank[pos[j]] = r
 		}
 
+		// the batch writes the ranks from low on, so the blocks that reach low change
+		low := len(order)
+		for i, s := range batch.Sequences {
+			if r, ok := rank[batch.Positions[i]]; ok && s == seq {
+				low = min(low, r)
+			}
+		}
+
+		c.mu.Lock()
+		valid := c.pooled[seq]
+		c.mu.Unlock()
 		start[seq] = len(first)
 		for b := 0; b+kpool <= len(order); b += kpool {
+			if b/kpool >= valid || b+kpool > low {
+				fresh = append(fresh, len(first))
+			}
 			members = append(members, order[b:b+kpool]...)
 			first = append(first, pos[order[b]])
+			slots = append(slots, order[b+kpool-1])
 		}
+		held[seq] = len(first) - start[seq]
 		orders[seq], ranks[seq] = order, rank
 	}
 
 	if c.reserve {
-		// size the graph for a full cache
+		// size the graph for a full cache, computing every block's key
 		members = make([]int32, length/kpool*kpool)
 		first = make([]int32, length/kpool)
+		slots = make([]int32, length/kpool)
+		fresh = make([]int, length/kpool)
+		for b := range fresh {
+			fresh[b] = b
+		}
 	}
 
 	numPools, numTokens := len(first), len(batch.Positions)
 	if numPools <= topK/kpool {
 		return nil
+	}
+	if len(fresh) == 0 {
+		// recompute the last block, so the graph keeps its shape between the passes that add one
+		fresh = []int{numPools - 1}
+	}
+	if !c.reserve {
+		c.mu.Lock()
+		maps.Copy(c.pooled, held)
+		c.mu.Unlock()
 	}
 
 	cells := make([]float32, len(members))
@@ -181,9 +228,15 @@ func (c *qwen4Cache) qsaInputs(ctx ml.Context, batch input.Batch, kpool, topK in
 		cells[i] = float32(j)
 	}
 
-	positions := make([]int32, 4*numPools)
-	for b, p := range first {
-		positions[b], positions[numPools+b], positions[2*numPools+b] = p, p, p
+	numFresh := len(fresh)
+	freshMembers := make([]int32, 0, kpool*numFresh)
+	freshPositions := make([]int32, 4*numFresh)
+	freshSlots := make([]int32, numFresh)
+	for i, b := range fresh {
+		freshMembers = append(freshMembers, members[b*kpool:(b+1)*kpool]...)
+		p := first[b]
+		freshPositions[i], freshPositions[numFresh+i], freshPositions[2*numFresh+i] = p, p, p
+		freshSlots[i] = slots[b]
 	}
 
 	negInf := float32(math.Inf(-1))
@@ -216,17 +269,22 @@ func (c *qwen4Cache) qsaInputs(ctx ml.Context, batch input.Batch, kpool, topK in
 	numTop := topK / kpool
 	in := ctx.Input()
 	return &qsaInputs{
-		length:    length,
-		numPools:  numPools,
-		numTop:    numTop,
-		members:   in.FromInts(members, len(members)),
-		cells:     in.FromFloats(cells, kpool, numPools),
-		positions: in.FromInts(positions, len(positions)),
-		mask:      in.FromFloats(mask, numPools, numTokens),
-		tail:      in.FromFloats(tail, kpool-1, numTokens),
-		one:       in.FromFloats([]float32{1}, 1),
-		dump:      in.FromFloats([]float32{float32(length)}, 1),
-		unseen:    in.FromFloats(unseen, 1, length+1, 1),
-		zeros:     in.Zeros(ml.DTypeF32, 1, kpool*numTop+kpool-1, numTokens),
+		length:   length,
+		numPools: numPools,
+		numTop:   numTop,
+		cells:    in.FromFloats(cells, kpool, numPools),
+		slots:    in.FromInts(slots, numPools),
+		mask:     in.FromFloats(mask, numPools, numTokens),
+
+		numFresh:       numFresh,
+		freshMembers:   in.FromInts(freshMembers, len(freshMembers)),
+		freshPositions: in.FromInts(freshPositions, len(freshPositions)),
+		freshSlots:     in.FromInts(freshSlots, numFresh),
+
+		tail:   in.FromFloats(tail, kpool-1, numTokens),
+		one:    in.FromFloats([]float32{1}, 1),
+		dump:   in.FromFloats([]float32{float32(length)}, 1),
+		unseen: in.FromFloats(unseen, 1, length+1, 1),
+		zeros:  in.Zeros(ml.DTypeF32, 1, kpool*numTop+kpool-1, numTokens),
 	}
 }

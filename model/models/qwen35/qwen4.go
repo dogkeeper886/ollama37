@@ -482,6 +482,7 @@ func New4(c fs.Config) (model.Model, error) {
 	}
 
 	pleLayer := max(cfg.pleLayer, 0)
+	pooledBase := 2*numLayers + cfg.pleChunks
 	m.Cache = &qwen4Cache{
 		HybridCache: &HybridCache{Recurrent: kvcache.NewRecurrentCache(kvcache.RecurrentConfig{
 			Shift:               m.Shift,
@@ -489,20 +490,24 @@ func New4(c fs.Config) (model.Model, error) {
 			ConvChannels:        convChannels,
 			RecurrentStateSize:  headVDim * headVDim * opts.ssmDtRank,
 			CheckpointLogPrefix: "qwen4",
-			// the indexer keys and PLE history sit on their layer's device
+			// the indexer and block keys and the PLE history sit on their layer's device
 			DeviceLayer: func(layer int) int {
 				switch {
 				case layer < numLayers:
 					return layer
 				case layer < 2*numLayers:
 					return layer - numLayers
+				case layer >= pooledBase:
+					return layer - pooledBase
 				default:
 					return pleLayer
 				}
 			},
 		})},
-		numLayers: numLayers,
-		tokens:    make(map[int][]int32),
+		numLayers:  numLayers,
+		pooledBase: pooledBase,
+		tokens:     make(map[int][]int32),
+		pooled:     make(map[int]int),
 	}
 	return m, nil
 }
