@@ -385,16 +385,7 @@ func (moe *TextMoEBlock) Forward(ctx ml.Context, hiddenState, routingWeights, se
 	// Apply routing weights
 	experts = experts.Mul(ctx, routingWeights)
 
-	// Sum across experts. The views enter the graph ahead of the adds, so ggml fuses the adds into one launch (#628).
-	views := make([]ml.Tensor, opts.numExpertsUsed)
-	for i := range views {
-		views[i] = experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2))
-	}
-	ctx.Forward(views...)
-	nextStates := views[0]
-	for _, view := range views[1:] {
-		nextStates = nextStates.Add(ctx, view)
-	}
+	nextStates := nn.SumExperts(ctx, experts)
 
 	return nextStates
 }

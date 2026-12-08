@@ -124,16 +124,7 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 	experts = mlp.Down.Forward(ctx, experts, selectedExperts)
 	experts = experts.Mul(ctx, routingWeights)
 
-	// Sum over experts. The views enter the graph ahead of the adds, so ggml fuses the adds into one launch (#628).
-	views := make([]ml.Tensor, opts.numExpertsUsed)
-	for i := range views {
-		views[i] = experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2))
-	}
-	ctx.Forward(views...)
-	moeOut := views[0]
-	for _, view := range views[1:] {
-		moeOut = moeOut.Add(ctx, view)
-	}
+	moeOut := nn.SumExperts(ctx, experts)
 
 	return moeOut.Add(ctx, mlp.SharedExpert.Forward(ctx, hiddenStates, opts))
 }

@@ -294,10 +294,7 @@ func (mlp *MLPBlock) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Optio
 	experts = experts.Mul(ctx, routingWeights)
 
 	// Combine all expert outputs (weighted sum)
-	nextStates := experts.View(ctx, 0, experts.Dim(0), experts.Stride(2), experts.Dim(2))
-	for i := 1; i < opts.numExpertsUsed; i++ {
-		nextStates = nextStates.Add(ctx, experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2)))
-	}
+	nextStates := nn.SumExperts(ctx, experts)
 
 	// Add residual connection for gradient flow
 	return nextStates.Add(ctx, residual)
