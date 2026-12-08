@@ -3246,6 +3246,17 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph * cgraph, int node_idx, 
         }
     }
 
+    std::initializer_list<enum ggml_op> topk_moe_sigmoid_ops = ggml_cuda_topk_moe_sigmoid_ops();
+    if (ops.size() == topk_moe_sigmoid_ops.size() && std::equal(ops.begin(), ops.end(), topk_moe_sigmoid_ops.begin())) {
+        if (node_idx + topk_moe_sigmoid_ops.size() > (size_t)cgraph->n_nodes) {
+            return false;
+        }
+        for (size_t i = 0; i < topk_moe_sigmoid_ops.size(); i++) {
+            if (cgraph->nodes[node_idx + i]->op != topk_moe_sigmoid_ops.begin()[i]) return false;
+        }
+        return ggml_cuda_should_use_topk_moe_sigmoid(cgraph, node_idx);
+    }
+
     if (ops.size() == topk_moe_ops.size() && std::equal(ops.begin(), ops.end(), topk_moe_ops.begin())) {
 
         if (node_idx + topk_moe_ops.size() > (size_t)cgraph->n_nodes) {
@@ -3364,6 +3375,14 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     const bool topk_moe = GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 && node->ne[1] == 1;
 
                     if (topk_moe && ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ true), {})) {
+                        ggml_tensor * weights = cgraph->nodes[i+8];
+                        ggml_tensor * selected_experts = cgraph->nodes[i+3];
+                        ggml_cuda_op_topk_moe(*cuda_ctx, node, weights, selected_experts, /*with norm*/ true);
+                        i += 8;
+                        continue;
+                    }
+
+                    if (topk_moe && ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_sigmoid_ops(), { GGML_UNARY_OP_SIGMOID })) {
                         ggml_tensor * weights = cgraph->nodes[i+8];
                         ggml_tensor * selected_experts = cgraph->nodes[i+3];
                         ggml_cuda_op_topk_moe(*cuda_ctx, node, weights, selected_experts, /*with norm*/ true);

@@ -12,8 +12,10 @@
     4. optionally normalize the weights
 
     It is intended as fusion of softmax->top-k->get_rows pipeline for MoE models
+
+    With sigmoid, step 1 takes each logit's sigmoid instead (#637): flint routes by sigmoid, without a bias.
 */
-template <int n_experts, bool with_norm>
+template <int n_experts, bool with_norm, bool sigmoid = false>
 __launch_bounds__(4 * WARP_SIZE, 1) __global__ void topk_moe_cuda(const float * logits,
                                                                   float *       weights,
                                                                   int32_t *     ids,
@@ -38,6 +40,16 @@ __launch_bounds__(4 * WARP_SIZE, 1) __global__ void topk_moe_cuda(const float * 
         logits_r[i / WARP_SIZE] = n_experts % WARP_SIZE == 0 || expert < n_experts ? logits[expert] : -INFINITY;
     }
 
+    float wt[experts_per_thread];
+
+    if constexpr (sigmoid) {
+#pragma unroll
+        for (int i = 0; i < experts_per_thread; i++) {
+            // as ggml's unary sigmoid computes it; a padded expert stays at -inf
+            const int expert = threadIdx.x + i * WARP_SIZE;
+            wt[i] = n_experts % WARP_SIZE == 0 || expert < n_experts ? 1.0f / (1.0f + expf(-logits_r[i])) : -INFINITY;
+        }
+    } else {
     float max_val = logits_r[0];
 
 #pragma unroll
@@ -48,7 +60,6 @@ __launch_bounds__(4 * WARP_SIZE, 1) __global__ void topk_moe_cuda(const float * 
 
     max_val = warp_reduce_max(max_val);
 
-    float wt[experts_per_thread];
     float tmp = 0.f;
 
 #pragma unroll
@@ -65,6 +76,7 @@ __launch_bounds__(4 * WARP_SIZE, 1) __global__ void topk_moe_cuda(const float * 
 #pragma unroll
     for (int i = 0; i < experts_per_thread; i++) {
         wt[i] = wt[i] * inv_sum;
+    }
     }
 
     //at this point, each thread holds a portion of softmax,
@@ -124,7 +136,7 @@ __launch_bounds__(4 * WARP_SIZE, 1) __global__ void topk_moe_cuda(const float * 
     }
 }
 
-template <bool with_norm>
+template <bool with_norm, bool sigmoid>
 static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
                                  const float *               logits,
                                  float *                     weights,
@@ -141,43 +153,43 @@ static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
 
     switch (n_expert) {
         case 1:
-            topk_moe_cuda<1, with_norm>
+            topk_moe_cuda<1, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 2:
-            topk_moe_cuda<2, with_norm>
+            topk_moe_cuda<2, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 4:
-            topk_moe_cuda<4, with_norm>
+            topk_moe_cuda<4, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 8:
-            topk_moe_cuda<8, with_norm>
+            topk_moe_cuda<8, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 16:
-            topk_moe_cuda<16, with_norm>
+            topk_moe_cuda<16, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 32:
-            topk_moe_cuda<32, with_norm>
+            topk_moe_cuda<32, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 64:
-            topk_moe_cuda<64, with_norm>
+            topk_moe_cuda<64, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 128:
-            topk_moe_cuda<128, with_norm>
+            topk_moe_cuda<128, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 256:
-            topk_moe_cuda<256, with_norm>
+            topk_moe_cuda<256, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         case 512:
-            topk_moe_cuda<512, with_norm>
+            topk_moe_cuda<512, with_norm, sigmoid>
                 <<<grid_dims, block_dims, nbytes_shared, stream>>>(logits, weights, ids, n_rows, n_expert_used);
             break;
         default:
@@ -206,10 +218,15 @@ void ggml_cuda_op_topk_moe(ggml_backend_cuda_context & ctx,
 
     const int n_expert_used = weights->ne[1];
 
-    if (with_norm) {
-        launch_topk_moe_cuda<true>(ctx, logits_d, weights_d, ids_d, n_rows, n_experts, n_expert_used);
+    // logits is the fusion's first node: a softmax, or a sigmoid (ggml_cuda_topk_moe_sigmoid_ops)
+    const bool sigmoid = logits->op == GGML_OP_UNARY;
+
+    if (with_norm && sigmoid) {
+        launch_topk_moe_cuda<true, true>(ctx, logits_d, weights_d, ids_d, n_rows, n_experts, n_expert_used);
+    } else if (with_norm) {
+        launch_topk_moe_cuda<true, false>(ctx, logits_d, weights_d, ids_d, n_rows, n_experts, n_expert_used);
     } else {
-        launch_topk_moe_cuda<false>(ctx, logits_d, weights_d, ids_d, n_rows, n_experts, n_expert_used);
+        launch_topk_moe_cuda<false, false>(ctx, logits_d, weights_d, ids_d, n_rows, n_experts, n_expert_used);
     }
 }
 
@@ -254,4 +271,34 @@ std::initializer_list<enum ggml_op> ggml_cuda_topk_moe_ops(bool norm) {
         return norm_ops;
     }
     return no_norm_ops;
+}
+
+// sigmoid gating without a bias, with the weights normalized: the softmax ops with the softmax's place taken
+// by a sigmoid
+std::initializer_list<enum ggml_op> ggml_cuda_topk_moe_sigmoid_ops() {
+    static std::initializer_list<enum ggml_op> ops = { GGML_OP_UNARY,    GGML_OP_RESHAPE,  GGML_OP_ARGSORT,
+                                                       GGML_OP_VIEW,     GGML_OP_GET_ROWS, GGML_OP_RESHAPE,
+                                                       GGML_OP_SUM_ROWS, GGML_OP_DIV,      GGML_OP_RESHAPE };
+    return ops;
+}
+
+bool ggml_cuda_should_use_topk_moe_sigmoid(const ggml_cgraph * cgraph, int node_idx) {
+    const ggml_tensor * const * n = cgraph->nodes + node_idx;
+    if (ggml_get_unary_op(n[0]) != GGML_UNARY_OP_SIGMOID || n[0]->type != GGML_TYPE_F32) {
+        return false;
+    }
+    // the ops must chain as the routing builds them, since the kernel skips the nodes between
+    if (n[1]->src[0] != n[0] || n[2]->src[0] != n[0] || n[3]->src[0] != n[2] || n[4]->src[0] != n[1] ||
+        n[4]->src[1] != n[3] || n[5]->src[0] != n[4] || n[6]->src[0] != n[5] || n[7]->src[0] != n[5] ||
+        n[7]->src[1] != n[6] || n[8]->src[0] != n[7]) {
+        return false;
+    }
+    if (ggml_get_op_params_i32(n[2], 0) != GGML_SORT_ORDER_DESC) {
+        return false;
+    }
+    if (!ggml_is_contiguous(n[0]->src[0]) || !ggml_is_contiguous(n[8])) {
+        return false;
+    }
+    const int n_expert = n[0]->ne[0];
+    return (n_expert & (n_expert - 1)) == 0 && n_expert <= 512;
 }
