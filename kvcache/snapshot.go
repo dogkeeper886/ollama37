@@ -254,6 +254,7 @@ func (c *Causal) RestoreSnapshot(seq int, snap Snapshot) error {
 // attention layers' snapshot.
 type recurrentSnapshot struct {
 	kv              *causalSnapshot
+	swa             *causalSnapshot // the windowed layers', when the cache has them
 	conv, recurrent map[int][]byte
 	size            int64
 }
@@ -285,6 +286,17 @@ func (c *Recurrent) Snapshot(seq int) (Snapshot, error) {
 		return nil, fmt.Errorf("%w: state at %d, attention cache at [%d, %d)", ErrNotSupported, c.statePos[seq], kvs.pos[0], kvs.Len())
 	}
 	s := &recurrentSnapshot{kv: kv.(*causalSnapshot), conv: make(map[int][]byte), recurrent: make(map[int][]byte), size: kv.Size()}
+	if c.swa != nil {
+		swa, err := c.swa.Snapshot(seq)
+		if err != nil {
+			return nil, err
+		}
+		if swa.Len() != s.kv.Len() {
+			return nil, fmt.Errorf("%w: windowed cache ends at %d, attention cache at %d", ErrNotSupported, swa.Len(), s.kv.Len())
+		}
+		s.swa = swa.(*causalSnapshot)
+		s.size += swa.Size()
+	}
 
 	ctx := c.backend.NewContext()
 	defer ctx.Close()
@@ -318,15 +330,24 @@ func (c *Recurrent) RestoreSnapshot(seq int, snap Snapshot) error {
 	if !ok {
 		return fmt.Errorf("%w: snapshot %T", ErrNotSupported, snap)
 	}
+	if (s.swa == nil) != (c.swa == nil) {
+		return fmt.Errorf("%w: snapshot and cache differ in their windowed cache", ErrNotSupported)
+	}
 	if err := c.Remove(seq, 0, math.MaxInt32); err != nil {
 		return err
 	}
 	if err := c.kv.RestoreSnapshot(seq, s.kv); err != nil {
 		return err
 	}
+	if s.swa != nil {
+		if err := c.swa.RestoreSnapshot(seq, s.swa); err != nil {
+			_ = c.kv.Remove(seq, 0, math.MaxInt32)
+			return err
+		}
+	}
 	slot, err := c.allocSlot()
 	if err != nil {
-		_ = c.kv.Remove(seq, 0, math.MaxInt32)
+		_ = c.removeKV(seq, 0, math.MaxInt32)
 		return err
 	}
 	c.slotForSeq[seq] = slot
