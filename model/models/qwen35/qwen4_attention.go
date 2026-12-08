@@ -89,19 +89,24 @@ func (ix *indexer) selection(ctx ml.Context, layer int, hidden, positions ml.Ten
 	keys, _, _ := cache.Get(ctx)
 	keys = keys.Reshape(ctx, dim, keys.Dim(2))
 
-	// a block's key is the mean of its cells' keys, normed and rotated to its first position
-	rows := keys.Rows(ctx, qsa.members).Reshape(ctx, dim, kpool, qsa.numPools)
-	pooled := rows.View(ctx, 0, dim, rows.Stride(2), qsa.numPools).Contiguous(ctx)
+	// a block's key is the mean of its cells' keys, normed and rotated to its first position. The pass
+	// computes the keys of the blocks qsa names fresh; the cache holds every block's key, at its type as
+	// llama.cpp's does, in the block's last cell of another layer.
+	numFresh := qsa.numFresh
+	rows := keys.Rows(ctx, qsa.freshMembers).Reshape(ctx, dim, kpool, numFresh)
+	fresh := rows.View(ctx, 0, dim, rows.Stride(2), numFresh).Contiguous(ctx)
 	for i := 1; i < kpool; i++ {
-		pooled = pooled.Add(ctx, rows.View(ctx, i*rows.Stride(1), dim, rows.Stride(2), qsa.numPools))
+		fresh = fresh.Add(ctx, rows.View(ctx, i*rows.Stride(1), dim, rows.Stride(2), numFresh))
 	}
-	pooled = ix.KNorm.Forward(ctx, pooled.Scale(ctx, 1/float64(kpool)), opts.eps)
-	pooled = opts.applyRotaryPositionEmbeddings(ctx, pooled.Reshape(ctx, dim, 1, qsa.numPools), qsa.positions)
-	pooled = pooled.Reshape(ctx, dim, qsa.numPools)
-	if keys.DType() == ml.DTypeF16 {
-		// llama.cpp caches the block keys at the cache's type
-		pooled = pooled.Cast(ctx, ml.DTypeF16).Cast(ctx, ml.DTypeF32)
-	}
+	fresh = ix.KNorm.Forward(ctx, fresh.Scale(ctx, 1/float64(kpool)), opts.eps)
+	fresh = opts.applyRotaryPositionEmbeddings(ctx, fresh.Reshape(ctx, dim, 1, numFresh), qsa.freshPositions)
+
+	// Put places the layer and fills the batch's cells, which SetRows then overwrites where a block ends
+	cache.SetLayer(cache.pooledLayer(layer))
+	cache.Put(ctx, key, key.View(ctx, 0, 1, key.Stride(1), 1, key.Stride(2), numTokens))
+	held, _, _ := cache.Get(ctx)
+	held = held.Reshape(ctx, dim, held.Dim(2)).SetRows(ctx, fresh.Reshape(ctx, dim, numFresh), qsa.freshSlots)
+	pooled := held.Rows(ctx, qsa.slots) // [dim, numPools]
 
 	q := ix.QProj.Forward(ctx, hidden).Reshape(ctx, dim, heads, numTokens)
 	q = opts.applyRotaryPositionEmbeddings(ctx, ix.QNorm.Forward(ctx, q, opts.eps), positions)
