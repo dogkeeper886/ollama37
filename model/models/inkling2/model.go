@@ -202,8 +202,9 @@ type forward struct {
 	numTokens int
 	// tau scales the full-attention layers' queries and relative queries by the log of the position.
 	tau ml.Tensor
-	// relative holds the cache's relative positions, per extent.
-	relative map[int32]ml.Tensor
+	// relative holds the cache's relative positions, per extent and kind of layer: the
+	// sliding-window layers read their own cache.
+	relative map[relativeKey]ml.Tensor
 	// windowEdge is 0 at every distance and -inf at the window, which masks a sliding-window
 	// layer's keys at the window or further back.
 	windowEdge ml.Tensor
@@ -300,24 +301,35 @@ func (f *forward) convolve(cur, weight, dynamic, history ml.Tensor, offset int) 
 	return cur.Add(ctx, out).Scale(ctx, invSqrt(taps*nConv+1)), next
 }
 
-// relativePositions returns the cache's relative positions for an extent, built once per pass.
-func (f *forward) relativePositions(extent int32) ml.Tensor {
-	if t, ok := f.relative[extent]; ok {
+type relativeKey struct {
+	extent   int32
+	windowed bool
+}
+
+// relativePositions returns the current layer's cache's relative positions for an extent, built
+// once per pass and kind of layer.
+func (f *forward) relativePositions(extent int32, windowed bool) ml.Tensor {
+	key := relativeKey{extent, windowed}
+	if t, ok := f.relative[key]; ok {
 		return t
 	}
 	t := f.cache.RelativePositions(f.ctx, extent)
-	f.relative[extent] = t
+	f.relative[key] = t
 	return t
 }
 
 // attention runs attention over the cache with a relative-position bias per head and query,
-// bias [extent+1, numHeads, numTokens], whose last row applies past the extent. It skips the first
-// skip cells of the cache's view, which every token of the batch masks.
-func (f *forward) attention(query, key, value, bias ml.Tensor, extent int32, skip int) ml.Tensor {
+// bias [extent+1, numHeads, numTokens], whose last row applies past the extent. A sliding-window
+// layer skips the first cells of its cache's view, which every token of the batch masks.
+func (f *forward) attention(query, key, value, bias ml.Tensor, extent int32, windowed bool) ml.Tensor {
 	ctx := f.ctx
+	skip := 0
+	if windowed {
+		skip = f.windowStart
+	}
 	f.cache.Put(ctx, key, value)
 	key, value, mask := f.cache.GetSkip(ctx, skip)
-	positions := f.relativePositions(extent)
+	positions := f.relativePositions(extent, windowed)
 	if skip > 0 {
 		positions = positions.View(ctx, skip*positions.Stride(0), mask.Dim(0), positions.Stride(1), positions.Dim(1))
 	}
@@ -447,11 +459,7 @@ func (f *forward) layer(slot, phys int, cur ml.Tensor, blocks *[]ml.Tensor, mess
 		bias = bias.Add(ctx, f.windowEdge)
 	}
 
-	skip := 0
-	if isSWA {
-		skip = f.windowStart
-	}
-	attention := f.attention(query, key, value, bias, extent, skip)
+	attention := f.attention(query, key, value, bias, extent, isSWA)
 	attention = attention.Reshape(ctx, f.headDim*f.numHeads, f.numTokens)
 	attention = attention.Mul(ctx, l.Gate.Forward(ctx, inputs[0]).Sigmoid(ctx))
 	cur, attentionHistory := f.convolve(l.Output.Forward(ctx, attention), l.AttentionPostConv, nil, history, 2*kvDim)
@@ -497,7 +505,7 @@ func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
 		cache:      m.Cache.(*cache),
 		numTokens:  numTokens,
 		tau:        ctx.Input().FromFloats(tau, 1, 1, numTokens),
-		relative:   make(map[int32]ml.Tensor),
+		relative:   make(map[relativeKey]ml.Tensor),
 		windowEdge: ctx.Input().FromFloats(windowEdge, len(windowEdge)),
 		zeroSinks:  ctx.Input().FromFloats(make([]float32, m.numHeads), m.numHeads),
 		normed:     make(map[ml.Tensor]ml.Tensor),
@@ -573,6 +581,17 @@ func (m *Model) Shift(ctx ml.Context, layer int, key, shift ml.Tensor) (ml.Tenso
 // its convolutions.
 type cache struct {
 	*kvcache.Recurrent
+}
+
+var _ kvcache.WindowCache = (*cache)(nil)
+
+// ResumeWindow and Continues make the cache a kvcache.WindowCache, for its sliding-window layers.
+func (c *cache) ResumeWindow(seq int, pos, end int32) int32 {
+	return c.Recurrent.WindowResume(seq, pos, end)
+}
+
+func (c *cache) Continues(seq int, pos int32) bool {
+	return c.Recurrent.WindowContinues(seq, pos)
 }
 
 // Remove refuses to cut tokens out of the middle of a sequence: the keys and the convolution
@@ -666,6 +685,12 @@ func New(c fs.Config) (model.Model, error) {
 		ConvChannels:        2*opts.headDim*opts.numKVHeads + 2*opts.hiddenSize,
 		CheckpointLogPrefix: "inkling2",
 		DeviceLayer:         opts.physical,
+		// The sliding-window layers keep their own cache. A token sees the window-1 positions
+		// before it, as the window edge's bias leaves, and the cache holds as many positions per
+		// sequence as flint's, so a chat can resume a turn back.
+		SlidingWindow:       opts.slidingWindow - 1,
+		SlidingWindowMemory: 4096,
+		Windowed:            func(slot int) bool { return opts.slidingWindowPattern[opts.physical(slot)] },
 	})}
 	return &m, nil
 }

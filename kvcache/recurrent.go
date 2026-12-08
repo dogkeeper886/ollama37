@@ -32,6 +32,12 @@ type RecurrentConfig struct {
 	CheckpointLogPrefix string
 	// DeviceLayer, when set, maps a cache layer to the model layer whose device stores it.
 	DeviceLayer func(layer int) int
+	// SlidingWindow, when above 0, keeps the keys and values of the cache layers Windowed names in
+	// a second cache: it holds SlidingWindowMemory positions per sequence, and a token sees the
+	// SlidingWindow positions before it.
+	SlidingWindow       int32
+	SlidingWindowMemory int32
+	Windowed            func(layer int) bool
 }
 
 var (
@@ -48,6 +54,11 @@ var (
 // Recurrent state shape (per layer, per sequence): [recurrentStateSize]
 type Recurrent struct {
 	kv *Causal
+	// swa holds the windowed layers' keys and values when the config names a window, and cur is
+	// the cache of the layer SetLayer last named.
+	swa      *Causal
+	windowed func(layer int) bool
+	cur      *Causal
 
 	backend      ml.Backend
 	dtype        ml.DType
@@ -112,8 +123,16 @@ type Recurrent struct {
 func NewRecurrentCache(config RecurrentConfig) *Recurrent {
 	kv := NewCausalCache(config.Shift)
 	kv.DeviceLayer = config.DeviceLayer
+	var swa *Causal
+	if config.SlidingWindow > 0 {
+		swa = NewSWAMemCache(config.SlidingWindow, config.SlidingWindowMemory, config.Shift)
+		swa.DeviceLayer = config.DeviceLayer
+	}
 	return &Recurrent{
 		kv:                  kv,
+		swa:                 swa,
+		windowed:            config.Windowed,
+		cur:                 kv,
 		convDim:             config.ConvDim,
 		convChannels:        config.ConvChannels,
 		recurrentStateSize:  config.RecurrentStateSize,
@@ -161,7 +180,17 @@ func (c *Recurrent) Init(backend ml.Backend, dtype ml.DType, maxSequences, capac
 		c.freeSlots = append(c.freeSlots, i)
 	}
 
-	c.kv.Init(backend, dtype, maxSequences, capacity, maxBatch)
+	for _, kv := range c.caches() {
+		kv.Init(backend, dtype, maxSequences, capacity, maxBatch)
+	}
+}
+
+// caches returns the attention caches: the full one, and the windowed one when there is one.
+func (c *Recurrent) caches() []*Causal {
+	if c.swa == nil {
+		return []*Causal{c.kv}
+	}
+	return []*Causal{c.kv, c.swa}
 }
 
 func (c *Recurrent) Close() {
@@ -177,48 +206,62 @@ func (c *Recurrent) Close() {
 	for _, ctx := range c.checkpointRecurCtxs {
 		ctx.Close()
 	}
-	c.kv.Close()
+	for _, kv := range c.caches() {
+		kv.Close()
+	}
 }
 
 func (c *Recurrent) SetConfig(config ml.CacheConfig) {
-	c.kv.SetConfig(config)
+	for _, kv := range c.caches() {
+		kv.SetConfig(config)
+	}
 }
 
 func (c *Recurrent) SetLayer(layer int) {
-	c.kv.SetLayer(layer)
+	c.cur = c.kv
+	if c.swa != nil && c.windowed(layer) {
+		c.cur = c.swa
+	}
+	c.cur.SetLayer(layer)
 }
 
 func (c *Recurrent) Get(ctx ml.Context) (ml.Tensor, ml.Tensor, ml.Tensor) {
-	return c.kv.Get(ctx)
+	return c.cur.Get(ctx)
 }
 
 func (c *Recurrent) Put(ctx ml.Context, key, value ml.Tensor) {
-	c.kv.Put(ctx, key, value)
+	c.cur.Put(ctx, key, value)
 }
 
-// RelativePositions returns the KV cache's relative positions; see Causal.RelativePositions.
+// RelativePositions returns the current layer's relative positions; see Causal.RelativePositions.
 func (c *Recurrent) RelativePositions(ctx ml.Context, extent int32) ml.Tensor {
-	return c.kv.RelativePositions(ctx, extent)
+	return c.cur.RelativePositions(ctx, extent)
 }
 
 // GetSkip returns Get's views without their first skip cells; see Causal.GetSkip.
 func (c *Recurrent) GetSkip(ctx ml.Context, skip int) (ml.Tensor, ml.Tensor, ml.Tensor) {
-	return c.kv.GetSkip(ctx, skip)
+	return c.cur.GetSkip(ctx, skip)
 }
 
 // WindowStart returns how many cells of the attention view a window skips; see Causal.WindowStart.
+// With a windowed cache it counts that cache's view, the one the windowed layers read.
 func (c *Recurrent) WindowStart(window int32) int {
+	if c.swa != nil {
+		return c.swa.WindowStart(window)
+	}
 	return c.kv.WindowStart(window)
 }
 
 // CellPositions returns, for each cell of the attention view Get returns, its position when seq holds it and -1 when not.
 func (c *Recurrent) CellPositions(seq int) []int32 {
-	return c.kv.CellPositions(seq)
+	return c.cur.CellPositions(seq)
 }
 
 func (c *Recurrent) StartForward(ctx ml.Context, batch input.Batch, reserve bool) error {
-	if err := c.kv.StartForward(ctx, batch, reserve); err != nil {
-		return err
+	for _, kv := range c.caches() {
+		if err := kv.StartForward(ctx, batch, reserve); err != nil {
+			return err
+		}
 	}
 
 	nTokens := len(batch.Sequences)
@@ -467,7 +510,9 @@ func (c *Recurrent) copyRecurrentState(ctx ml.Context, srcSlot, dstSlot int) {
 }
 
 func (c *Recurrent) CopyPrefix(srcSeq, dstSeq int, prefixLen int32) {
-	c.kv.CopyPrefix(srcSeq, dstSeq, prefixLen)
+	for _, kv := range c.caches() {
+		kv.CopyPrefix(srcSeq, dstSeq, prefixLen)
+	}
 
 	delete(c.statePos, dstSeq)
 	if dstSlot, ok := c.slotForSeq[dstSeq]; ok {
@@ -496,8 +541,10 @@ func (c *Recurrent) CopyPrefix(srcSeq, dstSeq int, prefixLen int32) {
 }
 
 func (c *Recurrent) CanResume(seq int, pos int32) bool {
-	if !c.kv.CanResume(seq, pos) {
-		return false
+	for _, kv := range c.caches() {
+		if !kv.CanResume(seq, pos) {
+			return false
+		}
 	}
 	if pos == 0 {
 		return true
@@ -505,9 +552,42 @@ func (c *Recurrent) CanResume(seq int, pos int32) bool {
 	return c.hasCheckpoint(seq, pos)
 }
 
+// removeKV removes the positions from every attention cache.
+func (c *Recurrent) removeKV(seq int, beginIndex, endIndex int32) error {
+	for _, kv := range c.caches() {
+		if err := kv.Remove(seq, beginIndex, endIndex); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WindowResume returns where seq can resume for a prompt that shares pos positions with it and
+// ends at end: a position whose window the windowed cache holds and whose recurrent state a
+// checkpoint holds. A model with a windowed cache serves it as kvcache.WindowCache's ResumeWindow,
+// which also keeps the window a new turn's prompt ends with.
+func (c *Recurrent) WindowResume(seq int, pos, end int32) int32 {
+	if c.swa != nil {
+		pos = c.swa.ResumeWindow(seq, pos, end)
+	}
+	if pos <= 0 {
+		return 0
+	}
+	restored, ok := c.PrepareRestore(seq, pos)
+	if !ok || (c.swa != nil && !c.swa.CanResume(seq, restored)) {
+		return 0
+	}
+	return restored
+}
+
+// WindowContinues serves as kvcache.WindowCache's Continues for a model with a windowed cache.
+func (c *Recurrent) WindowContinues(seq int, pos int32) bool {
+	return c.swa != nil && c.swa.Continues(seq, pos)
+}
+
 func (c *Recurrent) Remove(seq int, beginIndex, endIndex int32) error {
 	if beginIndex > 0 && endIndex != math.MaxInt32 {
-		if err := c.kv.Remove(seq, beginIndex, endIndex); err != nil {
+		if err := c.removeKV(seq, beginIndex, endIndex); err != nil {
 			return err
 		}
 		delete(c.pendingRestore, seq)
@@ -572,7 +652,7 @@ func (c *Recurrent) Remove(seq int, beginIndex, endIndex int32) error {
 		}
 	}
 
-	if err := c.kv.Remove(seq, beginIndex, endIndex); err != nil {
+	if err := c.removeKV(seq, beginIndex, endIndex); err != nil {
 		return err
 	}
 
