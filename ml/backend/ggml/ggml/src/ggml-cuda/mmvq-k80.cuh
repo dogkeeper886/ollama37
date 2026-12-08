@@ -13,7 +13,8 @@ static __device__ __forceinline__ uint32_t k80_iq4nl_lookup4(const uint32_t sel)
 
 // Batch-1 q4_K (#563), q6_K (#567), q5_1, q8_0 and MXFP4 (#580), and IQ4_NL mat-vec for Kepler. Kepler has no dp4a and
 // converts int to float at 1/6 of its FP32 FMA rate, so this path decodes each quant to FP32 with bit operations
-// instead.
+// instead. q5_1, q8_0, MXFP4 and IQ4_NL also take 2-8 tokens here, up to 4 per launch (MXFP4: 2), which reads each
+// weight once for all of them (#664).
 bool ggml_cuda_should_use_mmvq_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
 
 void ggml_cuda_mul_mat_vec_q_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
