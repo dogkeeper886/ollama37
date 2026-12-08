@@ -791,7 +791,7 @@ bool ggml_cuda_should_use_mmvq_k80_ny(const ggml_tensor * src0, const ggml_tenso
     return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
         && (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K)
         && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
-        && src1->ne[1] >= 2 && src1->ne[1] <= MMVQ_K80_MAX_NY && src1->ne[2] == 1 && src1->ne[3] == 1
+        && src1->ne[1] >= 2 && src1->ne[1] <= MMVQ_K80_MAX_NY_SPLIT && src1->ne[2] == 1 && src1->ne[3] == 1
         && src0->ne[2] == 1 && src0->ne[3] == 1 && src0->ne[0] % QK_K == 0
         && ggml_is_contiguous(src0) && src1->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float)
         && (src0->type != GGML_TYPE_Q4_K || (uintptr_t) src0->data % 16 == 0); // the q4_K step reads src0 as uint4
@@ -853,13 +853,20 @@ void ggml_cuda_mul_mat_vec_q_k80_ny(ggml_backend_cuda_context & ctx, const ggml_
         y = ys.get();
         y_stride = ncols;
     }
-    float * dst_d = (float *) dst->data;
     const int64_t dst_stride = dst->nb[1] / sizeof(float);
-    switch (ny) {
-        case 2: mmvq_k80_ny_dispatch<2>(src0, y, y_stride, dst_d, dst_stride, nsm, stream); break;
-        case 3: mmvq_k80_ny_dispatch<3>(src0, y, y_stride, dst_d, dst_stride, nsm, stream); break;
-        case 4: mmvq_k80_ny_dispatch<4>(src0, y, y_stride, dst_d, dst_stride, nsm, stream); break;
-        default: GGML_ABORT("mmvq_k80_ny: unsupported batch %d", ny);
+    // 5-8 inputs go as 4 + the rest, or 3 + 2 for 5, so no launch gets a single input
+    for (int c0 = 0; c0 < ny; ) {
+        const int left = ny - c0;
+        const int n    = left <= MMVQ_K80_MAX_NY ? left : left == 5 ? 3 : MMVQ_K80_MAX_NY;
+        const float * yc = y + c0*y_stride;
+        float * dst_d    = (float *) dst->data + c0*dst_stride;
+        switch (n) {
+            case 2: mmvq_k80_ny_dispatch<2>(src0, yc, y_stride, dst_d, dst_stride, nsm, stream); break;
+            case 3: mmvq_k80_ny_dispatch<3>(src0, yc, y_stride, dst_d, dst_stride, nsm, stream); break;
+            case 4: mmvq_k80_ny_dispatch<4>(src0, yc, y_stride, dst_d, dst_stride, nsm, stream); break;
+            default: GGML_ABORT("mmvq_k80_ny: unsupported batch %d", n);
+        }
+        CUDA_CHECK(cudaGetLastError());
+        c0 += n;
     }
-    CUDA_CHECK(cudaGetLastError());
 }
