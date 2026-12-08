@@ -304,6 +304,9 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 	// some tensors are mapped to different names so keep a list
 	targets := make(map[string][]string)
 
+	// createTensor's layer for weights that stay in system memory without counting as input weights
+	const hostLayer = -2
+
 	// contexts are shared by tensors of the same buffer type
 	ctxs := make(map[C.ggml_backend_buffer_type_t]*C.struct_ggml_context)
 	createTensor := func(t tensor, bts []C.ggml_backend_buffer_type_t, layer int) *C.struct_ggml_tensor {
@@ -345,6 +348,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			size := pad(C.ggml_backend_buft_get_alloc_size(bt, tt), C.ggml_backend_buft_get_alignment(bt))
 			if layer == -1 {
 				requiredMemory.InputWeights += uint64(size)
+			} else if layer == hostLayer {
+				requiredMemory.HostWeights += uint64(size)
 			} else {
 				btDeviceMemory[bt].Weights[layer] += uint64(size)
 			}
@@ -380,7 +385,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			}
 		case t.Name == "per_layer_token_embd.weight" && meta.KV().Architecture() == "qwen4exp":
 			// qwen4's n-gram table (14 GB) outgrows a GPU, and a token reads only 16 of its rows.
-			createTensor(tensor{source: t}, input.bts, -1)
+			createTensor(tensor{source: t}, input.bts, hostLayer)
 		case contains(t.Name, "cls", "output", "output_norm", "output_hc_down", "output_hc_norm", "output_hc_up",
 			"altup_proj", "altup_unembd_proj",
 			"per_layer_token_embd", "per_layer_model_proj", "per_layer_proj_norm"):
