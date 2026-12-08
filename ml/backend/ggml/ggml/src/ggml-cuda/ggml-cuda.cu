@@ -35,6 +35,7 @@
 #include "ggml-cuda/mmvf-k80.cuh"
 #include "ggml-cuda/mmid-k80.cuh"
 #include "ggml-cuda/gated-delta.cuh"
+#include "ggml-cuda/hc-combine-k80.cuh"
 #include "ggml-cuda/norm.cuh"
 #include "ggml-cuda/opt-step-adamw.cuh"
 #include "ggml-cuda/opt-step-sgd.cuh"
@@ -3373,6 +3374,12 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     // changed ornith's replies from run to run. Other GPUs keep the unfused routing.
                     const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
                     const bool topk_moe = GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 && node->ne[1] == 1;
+
+                    if (node->op == GGML_OP_REPEAT && ggml_cuda_should_fuse_hc_combine_k80(cgraph, i, cc)) {
+                        ggml_cuda_op_hc_combine_k80(*cuda_ctx, cgraph, i);
+                        i += 5;
+                        continue;
+                    }
 
                     if (topk_moe && ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ true), {})) {
                         ggml_tensor * weights = cgraph->nodes[i+8];

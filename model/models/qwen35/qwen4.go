@@ -121,9 +121,14 @@ func (h *hcMixer) mix(ctx ml.Context, x ml.Tensor, eps float32) (ml.Tensor, ml.T
 // [n_embd, hc, tokens], weighted 2*sigmoid(inject), so a zero inject is a plain residual add.
 func hcCombine(ctx ml.Context, residual, out, inject ml.Tensor) ml.Tensor {
 	n, hc, numTokens := residual.Dim(0), residual.Dim(1), residual.Dim(2)
+	// The inputs enter the graph first, so the repeat, sigmoid, scale, multiply and add sit next to each other,
+	// and the CUDA backend runs them as one launch on the K80 (#662).
+	b := out.Reshape(ctx, n, 1, numTokens)
+	ctx.Forward(inject, b)
 	w := inject.SigmoidOut(ctx).Scale(ctx, 2).Reshape(ctx, 1, hc, numTokens)
-	b := out.Reshape(ctx, n, 1, numTokens).Repeat4D(ctx, n, hc, numTokens, 1)
-	return residual.Add(ctx, b.Mul(ctx, w))
+	sum := residual.Add(ctx, b.Repeat4D(ctx, n, hc, numTokens, 1).Mul(ctx, w))
+	ctx.Forward(sum)
+	return sum
 }
 
 // pleBlock gates the n-gram embedding into the streams.
