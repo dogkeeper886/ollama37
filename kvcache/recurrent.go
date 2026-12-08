@@ -201,6 +201,16 @@ func (c *Recurrent) RelativePositions(ctx ml.Context, extent int32) ml.Tensor {
 	return c.kv.RelativePositions(ctx, extent)
 }
 
+// GetSkip returns Get's views without their first skip cells; see Causal.GetSkip.
+func (c *Recurrent) GetSkip(ctx ml.Context, skip int) (ml.Tensor, ml.Tensor, ml.Tensor) {
+	return c.kv.GetSkip(ctx, skip)
+}
+
+// WindowStart returns how many cells of the attention view a window skips; see Causal.WindowStart.
+func (c *Recurrent) WindowStart(window int32) int {
+	return c.kv.WindowStart(window)
+}
+
 // CellPositions returns, for each cell of the attention view Get returns, its position when seq holds it and -1 when not.
 func (c *Recurrent) CellPositions(seq int) []int32 {
 	return c.kv.CellPositions(seq)
