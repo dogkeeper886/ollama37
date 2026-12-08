@@ -300,9 +300,11 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 
 	// With chunked attention the score buffer no longer grows with the batch, and a MoE model's
 	// experts each get more tokens per matmul at a bigger one: at 16K, 1024 prefills 4 % (gemma4:26b)
-	// and 10 % (ornith-1.5:35b) faster than 512, for about 0.3 GiB more per die (#609).
+	// and 10 % (ornith-1.5:35b) faster than 512, for about 0.3 GiB more per die (#609). At 7K, it
+	// prefills flint and qwen4 6 % faster, for about 0.1 GiB more per die. inkling-2-mini stays at
+	// 512: its bigger buffer spilled it from two dies to three, and its decode slowed.
 	if envconfig.AttnChunkMiB() > 0 && opts.NumBatch == 512 && f.KV().Uint("expert_count") > 0 &&
-		(architecture == "qwen35moe" || architecture == "gemma4") {
+		slices.Contains([]string{"qwen35moe", "gemma4", "flint", "qwen4exp"}, architecture) {
 		opts.NumBatch = min(1024, opts.NumCtx)
 	}
 
