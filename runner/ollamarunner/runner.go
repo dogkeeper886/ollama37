@@ -582,13 +582,6 @@ func (s *Server) forwardBatch(pendingBatch batchState) (nextBatch batchState, er
 			continue
 		}
 
-		// if past the num predict limit
-		if seq.numPredict > 0 && seq.numPredicted >= seq.numPredict {
-			s.removeSequence(seqIdx, llm.DoneReasonLength)
-			nextBatch.seqs[seqIdx] = nil
-			continue
-		}
-
 		if !s.cache.enabled {
 			seq.inputs = append(seq.cache.Inputs, seq.inputs...)
 			seq.cache.Inputs = []*input.Input{}
@@ -919,7 +912,9 @@ func (s *Server) computeBatch(activeBatch batchState) {
 		}
 
 		nextBatchTokens[i].Token = token
-		s.emitToken(i, seq, token)
+		if s.emitToken(i, seq, token) {
+			s.endAtLimit(i, seq)
+		}
 	}
 
 	samplingDuration := time.Since(t)
@@ -931,6 +926,17 @@ func (s *Server) computeBatch(activeBatch batchState) {
 			seq.progress.Decode(i, seq.numPredicted, seq.lastUpdatedAt.Sub(seq.startedAt)-seq.samplingDuration)
 		}
 	}
+}
+
+// endAtLimit ends the sequence once it has returned num_predict tokens, and reports whether it did. A token
+// counts when its batch starts to compute, and the next batch forms meanwhile, so the end waits for the
+// token's return here: ending at the count dropped the last token.
+func (s *Server) endAtLimit(i int, seq *Sequence) bool {
+	if seq.numPredict > 0 && seq.numPredicted >= seq.numPredict {
+		s.removeSequence(i, llm.DoneReasonLength)
+		return true
+	}
+	return false
 }
 
 // emitToken returns a sampled token to the sequence, and reports whether the sequence goes on. The cache
@@ -1045,6 +1051,9 @@ func (s *Server) specDecode(i int, seq *Sequence, logits []float32, vocab int, h
 		}
 	}
 	seq.cache.Inputs = full
+	if s.endAtLimit(i, seq) {
+		return
+	}
 
 	token := emitted[len(emitted)-1]
 	next.Token = token
