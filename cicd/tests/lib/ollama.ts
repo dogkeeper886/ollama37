@@ -78,7 +78,9 @@ export async function ensureModel(model: string): Promise<'present' | 'pulled'> 
 /** Percent of the loaded model resident in VRAM, per /api/ps; 0 when it is not loaded. */
 export async function offload(model: string): Promise<number> {
   const { models } = await client.ps();
-  const m = models.find((x) => x.name === model || x.model === model);
+  // /api/ps names every model with its tag (server/modelpath.go), so a name without one means :latest (#658).
+  const name = model.includes(':', model.lastIndexOf('/') + 1) ? model : `${model}:latest`;
+  const m = models.find((x) => x.name === name || x.model === name);
   return m && m.size ? Math.round((m.size_vram / m.size) * 100) : 0;
 }
 
