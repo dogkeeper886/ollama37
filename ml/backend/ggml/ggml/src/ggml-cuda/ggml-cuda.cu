@@ -36,6 +36,7 @@
 #include "ggml-cuda/mmid-k80.cuh"
 #include "ggml-cuda/gated-delta.cuh"
 #include "ggml-cuda/hc-combine-k80.cuh"
+#include "ggml-cuda/hc-mix-k80.cuh"
 #include "ggml-cuda/norm.cuh"
 #include "ggml-cuda/opt-step-adamw.cuh"
 #include "ggml-cuda/opt-step-sgd.cuh"
@@ -3390,6 +3391,21 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                         ggml_cuda_op_hc_combine_k80(*cuda_ctx, cgraph, i);
                         i += 5;
                         continue;
+                    }
+
+                    if (node->op == GGML_OP_SCALE && ggml_cuda_should_fuse_hc_split_k80(cgraph, i, cc)) {
+                        ggml_cuda_op_hc_split_k80(*cuda_ctx, cgraph, i);
+                        i += 5;
+                        continue;
+                    }
+
+                    if (node->op == GGML_OP_UNARY) {
+                        const int n_hc = ggml_cuda_should_fuse_hc_gate_mean_k80(cgraph, i, cc);
+                        if (n_hc > 0) {
+                            ggml_cuda_op_hc_gate_mean_k80(*cuda_ctx, cgraph, i, n_hc);
+                            i += n_hc - 1;
+                            continue;
+                        }
                     }
 
                     if (topk_moe && ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ true), {})) {
