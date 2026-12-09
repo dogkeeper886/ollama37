@@ -94,6 +94,11 @@ export async function load(model: string, name: string, opts: GenerateOptions = 
   await withLoadRetry(() => client.generate({ model, prompt: '', stream: false, options }));
 }
 
+/** Load the weights at the server's default window, with only `options` set. */
+export async function loadDefault(model: string, options: GenerateOptions['options'] = {}): Promise<void> {
+  await withLoadRetry(() => client.generate({ model, prompt: '', stream: false, options }));
+}
+
 /** Release the weights. */
 export async function unload(model: string): Promise<void> {
   await client.generate({ model, prompt: '', keep_alive: 0 }).catch(() => {});
