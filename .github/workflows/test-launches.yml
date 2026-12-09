@@ -1,0 +1,49 @@
+name: Launches
+
+# GPU launches per decoded token per model, against cicd/tests/launches.json: fails a model whose count grew,
+# as when an edit turns a fusion off (#660). K80 only: the baseline holds the K80's counts, and other cards fuse
+# differently. Wiring only: the test is cicd/tests/launches.ts, which reads no model text, so nothing is judged.
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Space-separated models (empty = the runner's throughput list)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      models: { required: false, type: string }
+
+jobs:
+  launches:
+    runs-on: [self-hosted, sm37]
+    environment: cicd-1
+    timeout-minutes: 240
+    env:
+      OLLAMA37_ROOT: ${{ github.workspace }}
+      MODELS: ${{ inputs.models }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/identify-host
+      - uses: ./.github/actions/setup-tests
+      - name: Yield GPU
+        run: cicd/scripts/gpu-yield.sh
+      - name: Count launches
+        run: cicd/scripts/launch-count.sh on
+      - name: Run
+        working-directory: cicd/tests
+        run: npx tsx launches.ts ${MODELS:+--models "$MODELS"} --output results/launches.json
+      - name: Stop counting
+        if: always()
+        run: cicd/scripts/launch-count.sh off
+      - name: Restore GPU
+        if: always()
+        run: cicd/scripts/gpu-restore.sh
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launches-report
+          path: cicd/tests/results/launches.json
+          if-no-files-found: warn

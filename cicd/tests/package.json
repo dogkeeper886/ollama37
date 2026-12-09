@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "models": "tsx models.ts",
     "throughput": "tsx throughput.ts",
+    "launches": "tsx launches.ts",
     "mcp": "tsx mcp.ts"
   },
   "engines": {
