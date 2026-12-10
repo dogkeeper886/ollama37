@@ -96,6 +96,9 @@ func (h *hcMixer) mix(ctx ml.Context, x ml.Tensor, eps float32) (ml.Tensor, ml.T
 		numLo := li.Dim(0) - hc
 		lo = li.View(ctx, 0, numLo, li.Stride(1), numTokens).Contiguous(ctx)
 		inject = li.View(ctx, numLo*li.Stride(0), hc, li.Stride(1), numTokens).Contiguous(ctx)
+		// The graph takes both copies right after the scale, so the CUDA backend on the K80 fuses the scale, the
+		// copies and the SiLU that follows into one launch.
+		ctx.Forward(lo, inject)
 	} else {
 		lo = h.Down.Forward(ctx, xn).Scale(ctx, 1/float64(hc))
 	}
@@ -114,7 +117,10 @@ func (h *hcMixer) mix(ctx ml.Context, x ml.Tensor, eps float32) (ml.Tensor, ml.T
 	for _, s := range streams[1:] {
 		mixed = mixed.Add(ctx, s)
 	}
-	return mixed.Scale(ctx, 1/float64(hc)), inject
+	// The graph takes the mean right after the views, so the K80 fuses the gate, the sum and the scale into one launch.
+	mean := mixed.Scale(ctx, 1/float64(hc))
+	ctx.Forward(mean)
+	return mean, inject
 }
 
 // hcCombine adds the sublayer output out [n_embd, tokens] to each stream of residual
