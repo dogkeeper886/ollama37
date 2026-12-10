@@ -52,6 +52,7 @@ From `cicd/tests/` after `npm ci`:
 npx tsx models.ts --models "gemma3:4b"                  # one model = an inference test
 npx tsx throughput.ts --models "gemma3:4b" [--prompt farewell-summary]
 npx tsx mcp.ts --models "qwen3.8:27b"
+npx tsx launches.ts --models "gemma3:4b" [--update]       # needs ../scripts/launch-count.sh on; no judge
 ../scripts/canary.sh                                    # the judge still catches garbage
 ../scripts/check-structure.sh                           # the structure still holds
 ```
@@ -62,11 +63,12 @@ In CI:
 
 | Workflow | What it runs |
 |---|---|
-| `pipeline.yml` (Build + Test Pipeline) | build → deploy → canary → models, each only after the one before passed |
+| `pipeline.yml` (Build + Test Pipeline) | build → deploy → canary → models → launches (sm37), each only after the one before passed |
 | `build.yml` (Build) | toolchain check; with `build_image`, compile, retag, and remove the build cache it wrote and the image it replaced |
 | `deploy.yml` (Deploy) | GPU hand-over, container up, health checks, GPU back |
 | `test-canary.yml` (Canary) | the judge still catches garbage |
 | `test-models.yml` (Models) | every model; one model is an inference test |
+| `test-launches.yml` (Launches) | GPU launches per decoded token against `launches.json`, on the K80 only |
 | `test-throughput.yml`, `test-mcp.yml` | run on their own, outside the pipeline |
 
 ## The host decides the server under test

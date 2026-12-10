@@ -49,3 +49,7 @@ jobs:
     secrets: inherit
     with:
       runner_label: ${{ inputs.runner_label }}
+  launches:
+    needs: models
+    if: inputs.runner_label == 'sm37'
+    uses: ./.github/workflows/test-launches.yml

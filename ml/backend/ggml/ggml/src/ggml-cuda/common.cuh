@@ -1004,6 +1004,8 @@ struct ggml_cuda_graph {
     // relative to other cpy nodes.
     int graph_cpynode_index = -1;
 #endif
+    // launches dispatched while the graph was captured, which each replay launches again (#660)
+    int64_t n_launch = 0;
 };
 
 struct ggml_backend_cuda_context {

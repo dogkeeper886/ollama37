@@ -3357,6 +3357,27 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph * cgraph, int node_idx, 
     return false;
 }
 
+// #660: with GGML_CUDA_LAUNCH_COUNT set to a file path, the backend writes to that file the number of launches this
+// process has dispatched, a fused group counted once and a CUDA graph's replay counted as the launches it captured.
+// A test reads it before and after a request to tell when an edit turns a fusion off; unset, nothing is counted.
+static void ggml_cuda_launch_count_add(int64_t n) {
+    static const char * path = getenv("GGML_CUDA_LAUNCH_COUNT");
+    if (path == nullptr || *path == '\0' || n == 0) {
+        return;
+    }
+    static std::mutex mutex;
+    static FILE * file = fopen(path, "w");
+    static int64_t total = 0;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (file == nullptr) {
+        return;
+    }
+    total += n;
+    fseek(file, 0, SEEK_SET);
+    fprintf(file, "%20lld\n", (long long) total);
+    fflush(file);
+}
+
 static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph,
     bool & graph_evaluated_or_captured, bool & use_cuda_graph, bool & cuda_graph_update_required) {
 
@@ -3367,6 +3388,7 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
         // Only perform the graph execution if CUDA graphs are not enabled, or we are capturing the graph.
         // With the use of CUDA graphs, the execution will be performed by the graph launch.
         if (!use_cuda_graph || cuda_graph_update_required) {
+            int64_t n_launch = 0;
 
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
@@ -3379,6 +3401,9 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                 if (reserving_graph && node->op == GGML_OP_MUL_MAT_ID && node->ne[2] != 1) {
                     continue;
                 }
+
+                // each pass from here on dispatches one node or one fused group
+                n_launch++;
 
                 static bool disable_fusion = (getenv("GGML_CUDA_DISABLE_FUSION") != nullptr);
                 if (!disable_fusion) {
@@ -3509,6 +3534,11 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                 }
                 GGML_ASSERT(ok);
             }
+            if (use_cuda_graph) {
+                cuda_ctx->cuda_graph->n_launch = n_launch;
+            } else if (!reserving_graph) {
+                ggml_cuda_launch_count_add(n_launch);
+            }
         }
 
 #ifdef USE_CUDA_GRAPH
@@ -3539,6 +3569,7 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
         }
         // Launch graph
         CUDA_CHECK(cudaGraphLaunch(cuda_ctx->cuda_graph->instance, cuda_ctx->stream()));
+        ggml_cuda_launch_count_add(cuda_ctx->cuda_graph->n_launch);
 #else
         graph_evaluated_or_captured = true;
 #endif  // USE_CUDA_GRAPH

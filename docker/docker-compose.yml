@@ -30,6 +30,9 @@ services:
       # Raising it over-reserves and re-triggers that offload; lowering it too far
       # risks "failed to allocate compute buffers". Unset = use the built-in 2.5 default.
       - OLLAMA_GRAPH_SAFETY_MULTIPLIER=${OLLAMA_GRAPH_SAFETY_MULTIPLIER:-}
+      # A file path makes the server write the GPU launches it dispatches there, for
+      # cicd/tests/launches.ts (#660). Unset = no count.
+      - GGML_CUDA_LAUNCH_COUNT=${GGML_CUDA_LAUNCH_COUNT:-}
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     restart: unless-stopped
