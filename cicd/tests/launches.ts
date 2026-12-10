@@ -28,10 +28,12 @@ import { arg, modelsArg } from './lib/run.js';
 const CONTAINER = process.env.OLLAMA37_CONTAINER ?? 'ollama37';
 const FILE = process.env.OLLAMA37_LAUNCH_FILE ?? '/tmp/ollama37-launches';
 const BASELINE = resolve(dirname(fileURLToPath(import.meta.url)), 'launches.json');
-// a numbered list keeps a raw continuation going: a model that stops before SHORT tokens leaves nothing to subtract
+// a numbered list keeps a raw continuation going: a model that stops before SHORT tokens leaves nothing to subtract.
+// LONG stays at 30 because the server cuts a reply that repeats one token more than 30 times in a row
+// (llm/server.go), and a model that repeats one token, as gemma4:31b does on this prompt, would return no token count.
 const PROMPT = 'One hundred facts about lighthouses, numbered:\n\n1.';
 const SHORT = 8;
-const LONG = 64;
+const LONG = 30;
 
 function readOnce(): number {
   let text: string;
@@ -63,6 +65,7 @@ async function launchesPerToken(model: string): Promise<number> {
   const n1 = await countedRequest(model, PROMPT, LONG);
   const c2 = await count();
   if (c1 <= c0 || c2 <= c1) throw new Error(`launch count did not grow (${c0}, ${c1}, ${c2}): did the runner restart?`);
+  if (!Number.isInteger(n0) || !Number.isInteger(n1)) throw new Error(`a reply carried no token count (${n0}, ${n1}): did the server cut it?`);
   if (n1 <= n0) throw new Error(`decoded ${n1} tokens on the long request, ${n0} on the short one`);
   return ((c2 - c1) - (c1 - c0)) / (n1 - n0);
 }
