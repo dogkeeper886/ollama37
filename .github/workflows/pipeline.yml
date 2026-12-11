@@ -2,8 +2,8 @@ name: Build + Test Pipeline
 
 # Build the image, deploy it, prove the judge still catches garbage, then test
 # every model (#542). Each job runs only when the one before it passed, so a broken
-# image is never tested and a broken judge never grades a run. Throughput and MCP
-# run on their own (test-throughput.yml, test-mcp.yml).
+# image is never tested and a broken judge never grades a run. Throughput, MCP and
+# launches run on their own (test-throughput.yml, test-mcp.yml, test-launches.yml).
 
 on:
   workflow_dispatch:
@@ -49,7 +49,3 @@ jobs:
     secrets: inherit
     with:
       runner_label: ${{ inputs.runner_label }}
-  launches:
-    needs: models
-    if: inputs.runner_label == 'sm37'
-    uses: ./.github/workflows/test-launches.yml
