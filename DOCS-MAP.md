@@ -84,3 +84,11 @@
     - ml/backend/ggml/ggml/src/ggml-backend.cpp
     - ml/backend/ggml/ggml/src/ggml-cpu/ops.cpp
     - docs/porting-k80.md
+- path: .claude/skills/product-verify/SKILL.md
+  - purpose: Tell an agent that needs the real product how to build, run and test ollama37 on the K80
+  - stale when: K80 support ends
+  - drifts when these change:
+    - .claude/skills/build-ollama37/SKILL.md
+    - .github/workflows
+    - cicd/README.md
+    - cicd/tests

@@ -91,6 +91,7 @@ Set these under `environment:` in the compose file, or with `-e` on `docker run`
 | `OLLAMA_KV_CACHE_TYPE` | `f16` | `q8_0` needs flash attention |
 | `OLLAMA_GRAPH_SAFETY_MULTIPLIER` | unset (2.5) | Margin for the compute buffer. It keeps large models on the K80's small dies instead of the CPU |
 | `GGML_CUDA_DEBUG` | unset | `1` for CUDA and cuBLAS debug logs |
+| `GGML_CUDA_LAUNCH_COUNT` | unset | A file path makes the server write there how many GPU launches it has dispatched, for CI's launch check (#660) |
 | `NVIDIA_VISIBLE_DEVICES` | `all` | Which GPUs the container sees |
 
 Models live in `/root/.ollama`, which the `ollama-data` volume keeps.
