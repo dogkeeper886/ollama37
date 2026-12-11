@@ -117,11 +117,10 @@ A K80 has **12 GB VRAM per GPU** (24 GB for a dual-GPU board). Size quantization
 
 CI checks that these answer on the K80: `deepseek-r1:1.5b`, `deepseek-r1:8b`, `flint-1.1`,
 `gemma3:270m`, `gemma3:27b`, `gemma3n:e2b`, `gemma4:12b`, `gemma4:31b`, `gemma4:e2b`,
-`gpt-oss:20b`, `lfm2.5:8b`, `lfm2.5-thinking:1.2b`, `llama3.1:8b`, `ministral-3:3b`,
+`gpt-oss:20b`, `inkling-2-mini`, `lfm2.5:8b`, `lfm2.5-thinking:1.2b`, `llama3.1:8b`, `ministral-3:3b`,
 `muse-glimmer:30b`, `ornith:35b`, `ornith-1.5:9b`, `ornith-1.5:35b`, `qwen3.5:9b`,
-`qwen3.6:35b`, `qwen3.8:27b`, `qwen3-vl:2b` and `qwen3-vl:30b`. Verified on the K80 earlier:
-`gemma3:4b`, `gemma4:e4b`, `gemma4:26b`, `qwen3.5:27b`, `deepseek-r1:7b`, `functiongemma`, `inkling-2-mini`
-and `qwen4:35b-a3b-q4_K_M`.
+`qwen3.6:35b`, `qwen3.8:27b`, `qwen3-vl:2b`, `qwen3-vl:30b` and `qwen4:35b-a3b-q4_K_M`. Verified on the K80 earlier:
+`gemma3:4b`, `gemma4:e4b`, `gemma4:26b`, `qwen3.5:27b`, `deepseek-r1:7b` and `functiongemma`.
 
 ## How It's Built
 

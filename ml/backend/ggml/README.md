@@ -19,7 +19,7 @@ attention in query chunks runs wherever flash attention is off.
 | `hc-combine-k80.cu` | qwen4's hyper-connection combine, the sublayer output added to each residual stream with its weight, in one launch where ggml runs five | #662 |
 | `hc-mix-k80.cu` | qwen4's hyper-connection mix in two launches where ggml runs eight: the down projection's scale, split and SiLU in one, the streams' gated mean in the other | #662 |
 | `clock-k80.cu` | Keeps an idle die's clock up between its turns at decode | #587 |
-| `ggml-cuda.cu` | cuBLAS fallbacks for GPUs before Volta, a faster K80 q4_K dequantize, attention for 2–4 query tokens through the 1-token kernels, the calls to the kernels above | #585, #461 |
+| `ggml-cuda.cu` | cuBLAS fallbacks for GPUs before Volta, a faster K80 q4_K dequantize, attention for 2–4 query tokens through the 1-token kernels, the calls to the kernels above, and a count of the launches it dispatches, for CI's launch check (`GGML_CUDA_LAUNCH_COUNT`) | #585, #461, #660 |
 
 ## K80 choices in Go and in ggml's scheduler
 
@@ -34,5 +34,6 @@ attention in query chunks runs wherever flash attention is off.
 ## Tests
 
 `attention_chunk_test.go` and `gated_delta_test.go` run on the CPU. CI's `models` and
-`throughput` tests run the K80 kernels on a K80 (see
+`throughput` tests run the K80 kernels on a K80, and its `launches` test fails a model whose
+GPU launches per decoded token grow, as they do when an edit turns a fused kernel off (see
 [cicd/README.md](../../../cicd/README.md)).
