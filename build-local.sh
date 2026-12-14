@@ -28,7 +28,6 @@ docker run --rm \
   -e GOCACHE="$ROOT/.cache/go-build" \
   -e GOMODCACHE="$ROOT/.cache/go-mod" \
   -e OLLAMA_VERSION="$OLLAMA_VERSION" \
-  -e CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES:-}" \
   "$BUILDER" bash -c '
     set -euo pipefail
     mkdir -p "$HOME"
@@ -42,13 +41,8 @@ docker run --rm \
     for lib in /usr/local/lib64/libgomp.so* /usr/lib64/libgomp.so*; do
       [ -e "$lib" ] && cp -a "$lib" dist/lib/ollama/ || true
     done
-    # llama_cuda_v11_linux compiles native sm_37 code for Tesla K80 (CUDA 11.4).
-    # Optional CUDA_ARCHITECTURES (e.g. "37-real") narrows dev builds; unset keeps the preset sweep.
-    cuda_arch_arg=()
-    if [ -n "${CUDA_ARCHITECTURES:-}" ]; then
-      cuda_arch_arg=(-DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}")
-    fi
-    cmake -S llama/server --preset llama_cuda_v11_linux "${cuda_arch_arg[@]}"
+    # llama_cuda_v11_linux compiles native sm_37..sm_86 CUBIN (CUDA 11.4).
+    cmake -S llama/server --preset llama_cuda_v11_linux
     cmake --build build/llama-server-cuda_v11 --target ggml-cuda -j"$(nproc)"
     cmake --install build/llama-server-cuda_v11 --component llama-server --strip
     mkdir -p dist/bin
