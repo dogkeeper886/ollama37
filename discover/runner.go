@@ -335,9 +335,9 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 		if !allDone() {
 			slog.Debug("unable to refresh all GPUs with existing runners, performing bootstrap discovery")
 
-			// Bootstrapping may take longer in some cases (AMD windows), but we
-			// would rather use stale free data to get the model running sooner
-			rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			// Bootstrapping may take longer on multi-GPU Kepler hosts (4x K80 CUDA init
+			// takes ~4-5s), so allow enough headroom to avoid spurious watchdog timeouts.
+			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
 
 			// Apply any device filters to avoid re-discovering unsupported devices
@@ -345,7 +345,7 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 			devFilter := ml.GetDevicesEnv(devices)
 
 			for dir := range libDirs {
-				updatedDevices := bootstrapDevicesWithMetalRetry(rctx, ctx, 3*time.Second, []string{ml.LibOllamaPath, dir}, devFilter)
+				updatedDevices := bootstrapDevicesWithMetalRetry(rctx, ctx, 15*time.Second, []string{ml.LibOllamaPath, dir}, devFilter)
 				for _, u := range updatedDevices {
 					for i := range devices {
 						if sameRefreshDevice(u, devices[i]) {

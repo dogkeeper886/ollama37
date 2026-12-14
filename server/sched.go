@@ -1067,11 +1067,57 @@ func selectLlamaServerPlacement(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, 
 			logSelectedGPUGroup(gpus, selected)
 			return selected, launchOpts
 		}
+
+		if subset, available, ok := bestMinimalGPUSubsetFit(systemInfo, groups, predictedVRAM); ok {
+			slog.Info("selecting minimal GPU subset for llama-server model",
+				"gpu_count", len(subset),
+				"predicted", format.HumanBytes2(predictedVRAM),
+				"available", format.HumanBytes2(available))
+			logSelectedGPUGroup(gpus, subset)
+			return subset, launchOpts
+		}
 	}
 
 	selected := bestGPUGroupByAvailableMemory(systemInfo, groups)
 	logSelectedGPUGroup(gpus, selected)
 	return selected, launchOpts
+}
+
+// bestMinimalGPUSubsetFit picks the smallest multi-GPU subset (2 <= k < len(group))
+// from a GPU library group whose combined available memory fits predictedVRAM
+// within the 80% headroom bar, avoiding spreading 2-die models across all 4 dies.
+func bestMinimalGPUSubsetFit(systemInfo ml.SystemInfo, groups [][]ml.DeviceInfo, predictedVRAM uint64) (subset []ml.DeviceInfo, available uint64, ok bool) {
+	for _, group := range groups {
+		if len(group) <= 2 {
+			continue
+		}
+		ranked := append([]ml.DeviceInfo(nil), group...)
+		slices.SortStableFunc(ranked, func(a, b ml.DeviceInfo) int {
+			availA := availableMemoryForGPU(systemInfo, a)
+			availB := availableMemoryForGPU(systemInfo, b)
+			if availA > availB {
+				return -1
+			}
+			if availA < availB {
+				return 1
+			}
+			return 0
+		})
+		for k := 2; k < len(ranked); k++ {
+			cand := ranked[:k]
+			candAvail, _, _ := availableMemoryForLoad(systemInfo, cand)
+			if predictedVRAM > candAvail*80/100 {
+				continue
+			}
+			if !ok || len(cand) < len(subset) || (len(cand) == len(subset) && candAvail > available) {
+				subset = cand
+				available = candAvail
+				ok = true
+			}
+			break
+		}
+	}
+	return subset, available, ok
 }
 
 func singleLlamaServerGPUPlacement(gpu ml.DeviceInfo, opts api.Options) ([]ml.DeviceInfo, api.Options) {

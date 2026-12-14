@@ -1706,6 +1706,19 @@ func TestSelectLlamaServerPlacement(t *testing.T) {
 			wantLibrary:      "CUDA",
 			wantSelectedGPUs: 2,
 		},
+		{
+			name:          "minimal multi-GPU subset avoids spreading 2-die model across 4 dies",
+			predictedVRAM: 14 * format.GigaByte,
+			gpus: []ml.DeviceInfo{
+				{DeviceID: ml.DeviceID{ID: "0", Library: "CUDA"}, FreeMemory: 11 * format.GigaByte},
+				{DeviceID: ml.DeviceID{ID: "1", Library: "CUDA"}, FreeMemory: 11 * format.GigaByte},
+				{DeviceID: ml.DeviceID{ID: "2", Library: "CUDA"}, FreeMemory: 11 * format.GigaByte},
+				{DeviceID: ml.DeviceID{ID: "3", Library: "CUDA"}, FreeMemory: 11 * format.GigaByte},
+			},
+			opts:             api.DefaultOptions(),
+			wantLibrary:      "CUDA",
+			wantSelectedGPUs: 2,
+		},
 	}
 
 	for _, tt := range tests {

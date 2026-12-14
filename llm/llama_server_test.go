@@ -4270,3 +4270,48 @@ func TestLlamaServerShiftDisabledOnShiftRunner(t *testing.T) {
 		})
 	}
 }
+
+func TestRemapRunnerDeviceName(t *testing.T) {
+	singleGPU1 := []ml.DeviceInfo{
+		{DeviceID: ml.DeviceID{ID: "1", Library: "CUDA"}, Name: "CUDA1"},
+	}
+	if got := remapRunnerDeviceName("CUDA0", singleGPU1); got != "CUDA1" {
+		t.Fatalf("remapRunnerDeviceName(CUDA0, [CUDA1]) = %q, want CUDA1", got)
+	}
+	subset := []ml.DeviceInfo{
+		{DeviceID: ml.DeviceID{ID: "2", Library: "CUDA"}, Name: "CUDA2"},
+		{DeviceID: ml.DeviceID{ID: "3", Library: "CUDA"}, Name: "CUDA3"},
+	}
+	if got := remapRunnerDeviceName("CUDA1", subset); got != "CUDA3" {
+		t.Fatalf("remapRunnerDeviceName(CUDA1, [CUDA2,CUDA3]) = %q, want CUDA3", got)
+	}
+	if got := remapRunnerDeviceName("CPU", subset); got != "CPU" {
+		t.Fatalf("remapRunnerDeviceName(CPU) = %q, want CPU", got)
+	}
+}
+
+func TestAppendMMProjArgsKeplerCap(t *testing.T) {
+	k80 := []ml.DeviceInfo{{DeviceID: ml.DeviceID{ID: "0", Library: "CUDA"}, ComputeMajor: 3, ComputeMinor: 7, FreeMemory: 11 * 1024 * 1024 * 1024}}
+	got := appendMMProjArgs([]string{"base"}, llamaServerLaunchConfig{
+		modelPath:  "ornith.gguf",
+		projectors: []string{"mmproj.gguf"},
+		modelArch:  "qwen35",
+		gpus:       k80,
+		opts:       api.DefaultOptions(),
+	})
+	want := []string{"base", "--mmproj", "mmproj.gguf", "--image-max-tokens", "512"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("appendMMProjArgs(k80 qwen35) = %v, want %v", got, want)
+	}
+	gotVL := appendMMProjArgs([]string{"base"}, llamaServerLaunchConfig{
+		modelPath:  "qwen3vl.gguf",
+		projectors: []string{"mmproj.gguf"},
+		modelArch:  "qwen3vl",
+		gpus:       k80,
+		opts:       api.DefaultOptions(),
+	})
+	wantVL := []string{"base", "--mmproj", "mmproj.gguf", "--image-max-tokens", "1024"}
+	if !slices.Equal(gotVL, wantVL) {
+		t.Fatalf("appendMMProjArgs(k80 qwen3vl) = %v, want %v", gotVL, wantVL)
+	}
+}
