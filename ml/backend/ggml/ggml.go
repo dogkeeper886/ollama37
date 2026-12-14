@@ -383,8 +383,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			if _, ok := meta.Tensors().GroupLayers()["output"]; !ok && t.Name == "token_embd.weight" {
 				createTensor(tensor{source: t, target: "output.weight"}, output.bts, blocks)
 			}
-		case t.Name == "per_layer_token_embd.weight" && meta.KV().Architecture() == "qwen4exp":
-			// qwen4's n-gram table (14 GB) outgrows a GPU, and a token reads only 16 of its rows.
+		case t.Name == "per_layer_token_embd.weight" && slices.Contains([]string{"qwen4exp", "gemma4", "gemma3n"}, meta.KV().Architecture()):
+			// Per-layer embedding tables are multi-GiB and each token reads one row; keep them in host RAM (#639, #683).
 			createTensor(tensor{source: t}, input.bts, hostLayer)
 		case contains(t.Name, "cls", "output", "output_norm", "output_hc_down", "output_hc_norm", "output_hc_up",
 			"altup_proj", "altup_unembd_proj",

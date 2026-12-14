@@ -58,6 +58,10 @@ type Batch struct {
 	// be returned.
 	Outputs ml.Tensor
 
+	// OutputIndices mirrors Outputs on the host when available, allowing models with
+	// read-only KV-shared tail layers to prune non-output rows without reading device memory (#683).
+	OutputIndices []int32
+
 	// Positions is the position for each Input, relative to its sequence. Equal
 	// in length to Inputs.
 	Positions []int32

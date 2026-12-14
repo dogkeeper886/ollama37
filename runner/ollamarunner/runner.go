@@ -710,6 +710,7 @@ func (s *Server) forwardBatch(pendingBatch batchState) (nextBatch batchState, er
 	// Actual batchInputs values will be injected into the batch.Inputs tensor before calling Compute
 	batch.Inputs = nextBatch.ctx.Input().Empty(ml.DTypeI32, len(batchInputs))
 	batch.Outputs = nextBatch.ctx.Input().FromInts(batchOutputs, len(batchOutputs))
+	batch.OutputIndices = batchOutputs
 	nextBatch.ctx.SetBatchSize(len(batchInputs))
 	// The next request on a slot most likely diverges after this prompt; a
 	// checkpoint at its end lets that request resume there.
