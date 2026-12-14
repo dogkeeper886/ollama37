@@ -1,4 +1,5 @@
 ---
+name: product-verify
 description: >-
   ollama37 serves models on the Tesla K80 from a CUDA 11.4 build. An agent
   that needs the real product, to prove a change or reproduce a bug, runs what

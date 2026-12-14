@@ -1,4 +1,5 @@
 ---
+name: study-hardware
 description: >-
   Code runs fastest when its hot path uses what the hardware does well. An
   agent picks what to rewrite by its own ideas: it reads the source and guesses

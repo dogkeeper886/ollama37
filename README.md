@@ -172,7 +172,7 @@ in [docker/README.md](docker/README.md#troubleshooting).
 
 - **[docker/README.md](docker/README.md)** — full build system: architecture, build
   commands, configuration, and troubleshooting.
-- **[CLAUDE.md](CLAUDE.md)** — behavioral guidelines for coding agents in this repo.
+- **[AGENTS.md](AGENTS.md)** — behavioral guidelines for coding agents in this repo.
 - **[API reference](docs/api/)** — OpenAI compatibility, errors, streaming, usage, and the
   endpoints in [`docs/openapi.yaml`](docs/openapi.yaml). Includes [Anthropic messages](docs/api/anthropic-messages.mdx)
   (`POST /v1/messages`, used by Claude Code) and [metrics](docs/api/metrics.mdx) (`GET /api/metrics`).
