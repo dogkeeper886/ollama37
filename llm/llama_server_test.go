@@ -2530,6 +2530,14 @@ func TestMMProjFitTargetExtraEnvs(t *testing.T) {
 			t.Fatalf("user env should not be overridden, got extra env %q", got[llamaArgFitTargetEnv])
 		}
 	})
+
+	t.Run("kepler skips double-counted mmproj pad and uses 512 MiB target", func(t *testing.T) {
+		launch := newLaunch(map[string]string{"KEEP": "1"})
+		launch.gpus = []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: 3, ComputeMinor: 7, TotalMemory: 12 << 30}}
+
+		got := launch.extraEnvsForStart()
+		assertFitTarget(t, got, keplerFitTargetMiB)
+	})
 }
 
 func TestMMProjMemoryRequirement(t *testing.T) {

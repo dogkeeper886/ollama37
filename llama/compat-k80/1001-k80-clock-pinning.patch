@@ -3,12 +3,15 @@ new file mode 100644
 index 0000000..d1f3a11
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/clock-k80.cu
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,70 @@
 +#include "clock-k80.cuh"
++
++#include <mutex>
 +
 +static constexpr int64_t K80_FILL_MAX_PERIOD_US = 1000000; // slower turns than this are not a decode
 +static constexpr int     K80_FILL_POLLS_PER_MS  = 60;      // at 875 MHz
 +
++static std::mutex                  k80_fill_mu;
 +static ggml_backend_cuda_context * k80_fill_prev = nullptr; // the context of the last graph compute
 +
 +// Spins on one thread until the host changes *flag (pinned host memory, read in place) or the polls run out.
@@ -38,6 +41,7 @@ index 0000000..d1f3a11
 +    ctx.k80_fill_period_us = t_us - ctx.k80_fill_t_us;
 +    ctx.k80_fill_t_us      = t_us;
 +
++    std::lock_guard<std::mutex> lock(k80_fill_mu);
 +    ggml_backend_cuda_context * prev = k80_fill_prev;
 +    k80_fill_prev = &ctx;
 +    if (prev == nullptr || prev == &ctx || prev->k80_fill_period_us > K80_FILL_MAX_PERIOD_US) {
@@ -55,8 +59,11 @@ index 0000000..d1f3a11
 +}
 +
 +void ggml_cuda_k80_clock_free(ggml_backend_cuda_context & ctx) {
-+    if (k80_fill_prev == &ctx) {
-+        k80_fill_prev = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(k80_fill_mu);
++        if (k80_fill_prev == &ctx) {
++            k80_fill_prev = nullptr;
++        }
 +    }
 +    if (ctx.k80_fill_flag == nullptr) {
 +        return;

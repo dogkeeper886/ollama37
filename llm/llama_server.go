@@ -87,6 +87,13 @@ const (
 
 	// mmprojOffloadHeadroom leaves 1 GiB for backend buffers beyond projector weights.
 	mmprojOffloadHeadroom = 1 << 30
+
+	// keplerFitTargetMiB is the per-die free-VRAM margin passed to llama-server --fit
+	// on Kepler (11.1 GiB Tesla K80 dies). llama-server b12973 already adds measured
+	// mtmd worst-case memory directly to the projector GPU's fit target, so adding
+	// mmprojFitTargetMiB on top double-reserves 2–3.5 GiB per die and spills 2-die
+	// models onto CUDA_Host (#680).
+	keplerFitTargetMiB = 512
 )
 
 // LlamaServerBatch resolves the batch size and extra memory allowance used
@@ -822,6 +829,18 @@ func shouldDisableMMProjOffload(opts api.Options, gpus []ml.DeviceInfo, modelLay
 }
 
 func (launch llamaServerLaunchConfig) extraEnvsForStart() map[string]string {
+	if hasKeplerGPU(launch.gpus) {
+		if _, ok := launch.extraEnvs[llamaArgFitTargetEnv]; ok {
+			return launch.extraEnvs
+		}
+		if _, ok := os.LookupEnv(llamaArgFitTargetEnv); ok {
+			return launch.extraEnvs
+		}
+		envs := cloneStringMap(launch.extraEnvs)
+		envs[llamaArgFitTargetEnv] = strconv.FormatUint(keplerFitTargetMiB, 10)
+		return envs
+	}
+
 	pad, ok := launch.mmprojFitTargetMiB()
 	if !ok {
 		return launch.extraEnvs
@@ -2953,6 +2972,13 @@ func (s *llamaServerRunner) MemorySize() (total, vram uint64) {
 // This is intentionally conservative — it overestimates to avoid VRAM contention.
 func PredictServerVRAM(modelPath string, f *gguf.Model, numCtx int) uint64 {
 	weights := modelFileSize(modelPath, f)
+	if f.KV().Architecture() == "qwen4exp" {
+		// qwen4's n-gram PLE table (~13.4 GiB) stays in CPU_Mapped host RAM and
+		// never allocates VRAM; excluding it avoids placing 3-die models on 4 dies (#639).
+		if hostTable := f.Tensors().Size("per_layer_token_embd."); hostTable < weights {
+			weights -= hostTable
+		}
+	}
 
 	// KV cache: 2 (K+V) * kvLayers * kv_heads * head_dim * context * 2 bytes (f16).
 	// Hybrid recurrent models (e.g. qwen35/ornith/qwen4) only allocate KV cache on

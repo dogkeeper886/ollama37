@@ -585,7 +585,7 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 			loadGpus, launchOpts = selectLlamaServerPlacement(systemInfo, gpus, predicted, req.opts)
 			availableForBatch, _, _ := availableMemoryForPlacement(systemInfo, loadGpus, launchOpts)
 			flashAttention := llm.LlamaServerFlashAttention(loadGpus)
-			req.applyAutomaticGenerationBatch(completion, predictedCtx, predicted, availableForBatch, flashAttention, loadGpus)
+			req.applyAutomaticGenerationBatch(f, completion, predictedCtx, predicted, availableForBatch, flashAttention, loadGpus)
 			launchOpts.NumBatch = req.opts.NumBatch
 			var batchMemory uint64
 			launchOpts.NumBatch, batchMemory = llm.LlamaServerBatch(f, launchOpts, completion)
@@ -839,7 +839,7 @@ func (req *LlmRequest) reduceAutoNumCtxForLoadOOM(f *gguf.Model, numParallel int
 	predictedCtx := effectiveLlamaServerContext(req.opts.NumCtx, f, numParallel)
 	predictedVRAM := llm.PredictServerVRAM(req.model.ModelPath, f, predictedCtx)
 	available, _, _ := availableMemoryForPlacement(systemInfo, gpus, launchOpts)
-	req.applyAutomaticGenerationBatch(completion, predictedCtx, predictedVRAM, available, llm.LlamaServerFlashAttention(gpus), gpus)
+	req.applyAutomaticGenerationBatch(f, completion, predictedCtx, predictedVRAM, available, llm.LlamaServerFlashAttention(gpus), gpus)
 	newNumBatch = req.opts.NumBatch
 	return oldNumCtx, effectiveNumCtx, newNumCtx, oldNumBatch, newNumBatch, true
 }
@@ -866,12 +866,34 @@ const (
 	llamaServerGenerationBatchLargeHeadroomPercent  = 60
 )
 
-func (req *LlmRequest) applyAutomaticGenerationBatch(completion bool, effectiveCtx int, predictedVRAM, availableMemory uint64, flashAttention ml.FlashAttentionType, gpus []ml.DeviceInfo) {
+func (req *LlmRequest) applyAutomaticGenerationBatch(f *gguf.Model, completion bool, effectiveCtx int, predictedVRAM, availableMemory uint64, flashAttention ml.FlashAttentionType, gpus []ml.DeviceInfo) {
 	if !completion || !req.numBatchAuto {
 		return
 	}
 
 	req.opts.NumBatch = automaticGenerationBatch(effectiveCtx, predictedVRAM, availableMemory, flashAttention, gpus)
+	if req.opts.NumBatch < llamaServerGenerationBatchMedium && keplerMoEBatch1024(f, effectiveCtx, predictedVRAM, availableMemory, gpus) {
+		req.opts.NumBatch = llamaServerGenerationBatchMedium
+	}
+}
+
+func hasKeplerDevice(gpus []ml.DeviceInfo) bool {
+	return slices.ContainsFunc(gpus, func(gpu ml.DeviceInfo) bool {
+		return gpu.Library == "CUDA" && gpu.ComputeMajor > 0 && gpu.ComputeMajor < 5
+	})
+}
+
+// keplerMoEBatch1024 raises the automatic prefill batch to 1024 for Kepler MoE
+// models so each routed expert gets more tokens per grouped GEMM (#609, #653).
+// inkling2_loop stays at 512 because its larger batch buffer spills it from 2 dies to 3.
+func keplerMoEBatch1024(f *gguf.Model, effectiveCtx int, predictedVRAM, availableMemory uint64, gpus []ml.DeviceInfo) bool {
+	if f == nil || effectiveCtx > 16384 || !hasKeplerDevice(gpus) {
+		return false
+	}
+	if f.KV().Uint("expert_count") == 0 || f.KV().Architecture() == "inkling2_loop" {
+		return false
+	}
+	return generationBatchFits(llamaServerGenerationBatchMedium, predictedVRAM, availableMemory)
 }
 
 func automaticGenerationBatch(effectiveCtx int, predictedVRAM, availableMemory uint64, flashAttention ml.FlashAttentionType, gpus []ml.DeviceInfo) int {

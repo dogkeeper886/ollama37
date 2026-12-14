@@ -288,6 +288,40 @@ func TestModelOptionsDraftNumPredictDefault(t *testing.T) {
 	}
 }
 
+func TestModelOptionsKeplerDisablesDefaultDraft(t *testing.T) {
+	srv := &Server{disableDefaultDraft: true}
+
+	t.Run("disables separate draft model by default", func(t *testing.T) {
+		opts, err := srv.modelOptions(&Model{DraftPath: "draft.gguf"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.DraftNumPredict != 0 {
+			t.Fatalf("DraftNumPredict = %d, want 0", opts.DraftNumPredict)
+		}
+	})
+
+	t.Run("disables model-manifest draft parameter by default", func(t *testing.T) {
+		opts, err := srv.modelOptions(&Model{Options: map[string]any{"draft_num_predict": float64(4)}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.DraftNumPredict != 0 {
+			t.Fatalf("DraftNumPredict = %d, want 0", opts.DraftNumPredict)
+		}
+	})
+
+	t.Run("honors explicit per-request opt-in", func(t *testing.T) {
+		opts, err := srv.modelOptions(&Model{Options: map[string]any{"draft_num_predict": float64(4)}}, map[string]any{"draft_num_predict": float64(1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.DraftNumPredict != 1 {
+			t.Fatalf("DraftNumPredict = %d, want 1", opts.DraftNumPredict)
+		}
+	})
+}
+
 func TestUsesAutomaticNumBatch(t *testing.T) {
 	tests := []struct {
 		name        string

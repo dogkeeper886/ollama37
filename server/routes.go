@@ -44,6 +44,7 @@ import (
 	"github.com/ollama/ollama/logutil"
 	"github.com/ollama/ollama/manifest"
 	"github.com/ollama/ollama/middleware"
+	"github.com/ollama/ollama/ml"
 	"github.com/ollama/ollama/model/parsers"
 	"github.com/ollama/ollama/model/renderers"
 	"github.com/ollama/ollama/template"
@@ -108,11 +109,12 @@ var useClient2 = experimentEnabled("client2")
 var mode string = gin.DebugMode
 
 type Server struct {
-	addr          net.Addr
-	sched         *Scheduler
-	defaultNumCtx int
-	requestLogger *inferenceRequestLogger
-	modelCaches   *modelCaches
+	addr                net.Addr
+	sched               *Scheduler
+	defaultNumCtx       int
+	disableDefaultDraft bool
+	requestLogger       *inferenceRequestLogger
+	modelCaches         *modelCaches
 }
 
 func init() {
@@ -145,7 +147,8 @@ func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts
 	// api.Options stores defaulted values, so lower layers cannot distinguish
 	// an unset draft_num_predict from the default. Track that while we still
 	// have the raw model/request option maps.
-	draftNumPredictSet := hasOption(requestOpts, "draft_num_predict")
+	requestDraftSet := hasOption(requestOpts, "draft_num_predict")
+	draftNumPredictSet := requestDraftSet
 	if model != nil {
 		draftNumPredictSet = draftNumPredictSet || hasOption(model.Options, "draft_num_predict")
 		if err := opts.FromMap(model.GenerationDefaults); err != nil {
@@ -166,6 +169,9 @@ func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts
 	}
 
 	if model != nil && model.DraftPath == "" && !draftNumPredictSet {
+		opts.DraftNumPredict = 0
+	}
+	if s.disableDefaultDraft && !requestDraftSet {
 		opts.DraftNumPredict = 0
 	}
 
@@ -2612,9 +2618,16 @@ func Serve(ln net.Listener) error {
 		totalVRAM += gpu.TotalMemory - envconfig.GpuOverhead()
 	}
 
-	// Set default context based on VRAM tier
-	// Use slightly lower thresholds (47/23 GiB vs. 48/24 GiB) to account for small differences in the exact value
+	s.disableDefaultDraft = hasKeplerDevice(gpus)
+
+	// Set default context based on VRAM tier.
+	// Use slightly lower thresholds (47/23 GiB vs. 48/24 GiB) to account for small differences in the exact value.
+	// Without Flash Attention (e.g. Tesla K80 / Kepler), 32k+ default contexts allocate multi-GiB
+	// O(n_ctx * n_batch) attention score buffers per die; keep the 4096 default and let explicit
+	// OLLAMA_CONTEXT_LENGTH or per-model/request num_ctx scale up on demand (#680).
 	switch {
+	case !ml.FlashAttentionSupported(gpus):
+		s.defaultNumCtx = 4096
 	case totalVRAM >= 47*format.GibiByte:
 		s.defaultNumCtx = 262144
 	case totalVRAM >= 23*format.GibiByte:
