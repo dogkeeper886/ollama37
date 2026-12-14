@@ -1,4 +1,5 @@
 ---
+name: build-ollama37
 description: >-
   ollama37 compiles with CUDA 11.4 and GCC 10, in the ollama37-builder image or
   on a host that has that toolchain, for the Tesla K80. An agent sees a Go

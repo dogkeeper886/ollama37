@@ -1,4 +1,4 @@
-- path: .claude/skills/build-ollama37/SKILL.md
+- path: .agents/skills/build-ollama37/SKILL.md
   - purpose: Give an agent the steps that build ollama37 with CUDA 11.4 and GCC 10 for the K80
   - stale when: the build leaves CUDA 11.4 or GCC 10, or a script or preset it names is renamed
   - drifts when these change:
@@ -6,11 +6,11 @@
     - CMakePresets.json
     - docker/builder/Dockerfile
     - .github/workflows/build.yml
-- path: .claude/skills/study-hardware/SKILL.md
+- path: .agents/skills/study-hardware/SKILL.md
   - purpose: Make an agent study the hardware, the build chain and the code path before a rewrite
   - stale when: never
   - drifts when these change: none
-- path: CLAUDE.md
+- path: AGENTS.md
   - purpose: Set the behavioral rules for coding agents in this repo
   - stale when: the rules move to another file
   - drifts when these change: none
@@ -22,7 +22,7 @@
     - docker/README.md
     - docker/docker-compose.yml
     - cicd/runner.env.example
-    - CLAUDE.md
+    - AGENTS.md
 - path: cicd/README.md
   - purpose: Explain how CI builds, tests and judges each image, and how a runner is configured
   - stale when: the harness is replaced
@@ -42,7 +42,7 @@
     - docker/Makefile
     - docker/.env.example
     - ml/path.go
-    - CLAUDE.md
+    - AGENTS.md
 - path: docker/dockerhub-readme.md
   - purpose: Hold the text of the Docker Hub page
   - stale when: the page is written elsewhere
@@ -84,11 +84,11 @@
     - ml/backend/ggml/ggml/src/ggml-backend.cpp
     - ml/backend/ggml/ggml/src/ggml-cpu/ops.cpp
     - docs/porting-k80.md
-- path: .claude/skills/product-verify/SKILL.md
+- path: .agents/skills/product-verify/SKILL.md
   - purpose: Tell an agent that needs the real product how to build, run and test ollama37 on the K80
   - stale when: K80 support ends
   - drifts when these change:
-    - .claude/skills/build-ollama37/SKILL.md
+    - .agents/skills/build-ollama37/SKILL.md
     - .github/workflows
     - cicd/README.md
     - cicd/tests

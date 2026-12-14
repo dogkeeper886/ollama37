@@ -48,7 +48,7 @@ the K80 host.
 `.env` file in this folder (copy [`.env.example`](.env.example)), and is 0.0.0 otherwise.
 
 The build skill covers a build on the host, without Docker:
-[`.claude/skills/build-ollama37`](../.claude/skills/build-ollama37/SKILL.md).
+[`.agents/skills/build-ollama37`](../.agents/skills/build-ollama37/SKILL.md).
 
 ## Run
 
