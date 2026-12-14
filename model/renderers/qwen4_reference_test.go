@@ -7,16 +7,9 @@ package renderers
 //
 // With VERIFY_JINJA2=1 every case is additionally rendered through the pinned
 // template and compared to the same expected string.
-//
-// Adapted from upstream Ollama's qwen4_reference_test.go. main's tool types are
-// plain maps, so argument and property names come out sorted, and the image
-// cases are gone: this fork runs Qwen4's text model only.
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,13 +27,7 @@ const (
 )
 
 func TestQwen4PublisherTemplate(t *testing.T) {
-	template, err := os.ReadFile(qwen4Template)
-	if err != nil {
-		t.Fatalf("pinned publisher template unavailable: %v", err)
-	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(template)); got != qwen4TemplateSHA256 {
-		t.Fatalf("publisher template SHA256 = %s, want %s", got, qwen4TemplateSHA256)
-	}
+	verifyLFM3TemplateFixture(t, qwen4Template, qwen4TemplateSHA256)
 }
 
 // The think delimiters are spelled here from parts so the expected strings stay
@@ -57,9 +44,8 @@ const (
 
 	qwen4WeatherJSON = `{"type": "function", "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "required": ["city"], "properties": {"city": {"type": "string"}}}}}`
 
-	// Markup and non-ASCII text stay unescaped in the template's JSON. main's
-	// properties are a map, so their names come out sorted.
-	qwen4SearchJSON = `{"type": "function", "function": {"name": "search", "description": "Find <tags> & “quoted” café notes", "parameters": {"type": "object", "required": ["query"], "properties": {"filter": {"type": "object"}, "limit": {"type": "number"}, "query": {"type": "string", "description": "Text such as a<b & c>d"}}}}}`
+	// Markup and non-ASCII text stay unescaped in the template's JSON.
+	qwen4SearchJSON = `{"type": "function", "function": {"name": "search", "description": "Find <tags> & “quoted” café notes", "parameters": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string", "description": "Text such as a<b & c>d"}, "limit": {"type": "number"}, "filter": {"type": "object"}}}}}`
 
 	qwen4TimeJSON = `{"type": "function", "function": {"name": "get_time", "description": "Current time", "parameters": {"type": "object", "properties": {}}}}`
 
@@ -114,9 +100,10 @@ func qwen4BashTool() []api.Tool {
 			Parameters: api.ToolFunctionParameters{
 				Type:     "object",
 				Required: []string{"command"},
-				Properties: map[string]api.ToolProperty{
-					"command": {Type: api.PropertyType{"string"}},
-				},
+				Properties: testPropsOrdered([]orderedProp{{
+					Key:   "command",
+					Value: api.ToolProperty{Type: api.PropertyType{"string"}},
+				}}),
 			},
 		},
 	}}
@@ -132,9 +119,10 @@ func qwen4WeatherTools() []api.Tool {
 				Parameters: api.ToolFunctionParameters{
 					Type:     "object",
 					Required: []string{"city"},
-					Properties: map[string]api.ToolProperty{
-						"city": {Type: api.PropertyType{"string"}},
-					},
+					Properties: testPropsOrdered([]orderedProp{{
+						Key:   "city",
+						Value: api.ToolProperty{Type: api.PropertyType{"string"}},
+					}}),
 				},
 			},
 		},
@@ -146,9 +134,10 @@ func qwen4WeatherTools() []api.Tool {
 				Parameters: api.ToolFunctionParameters{
 					Type:     "object",
 					Required: []string{"city"},
-					Properties: map[string]api.ToolProperty{
-						"city": {Type: api.PropertyType{"string"}},
-					},
+					Properties: testPropsOrdered([]orderedProp{{
+						Key:   "city",
+						Value: api.ToolProperty{Type: api.PropertyType{"string"}},
+					}}),
 				},
 			},
 		},
@@ -167,11 +156,11 @@ func qwen4SearchTools() []api.Tool {
 				Parameters: api.ToolFunctionParameters{
 					Type:     "object",
 					Required: []string{"query"},
-					Properties: map[string]api.ToolProperty{
-						"query":  {Type: api.PropertyType{"string"}, Description: "Text such as a<b & c>d"},
-						"limit":  {Type: api.PropertyType{"number"}},
-						"filter": {Type: api.PropertyType{"object"}},
-					},
+					Properties: testPropsOrdered([]orderedProp{
+						{Key: "query", Value: api.ToolProperty{Type: api.PropertyType{"string"}, Description: "Text such as a<b & c>d"}},
+						{Key: "limit", Value: api.ToolProperty{Type: api.PropertyType{"number"}}},
+						{Key: "filter", Value: api.ToolProperty{Type: api.PropertyType{"object"}}},
+					}),
 				},
 			},
 		},
@@ -180,7 +169,7 @@ func qwen4SearchTools() []api.Tool {
 			Function: api.ToolFunction{
 				Name:        "get_time",
 				Description: "Current time",
-				Parameters:  api.ToolFunctionParameters{Type: "object", Properties: map[string]api.ToolProperty{}},
+				Parameters:  api.ToolFunctionParameters{Type: "object", Properties: testPropsOrdered(nil)},
 			},
 		},
 	}
@@ -192,15 +181,14 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 		requireQwen38Jinja(t)
 	}
 
-	// main's arguments are a map, so the renderer writes their names sorted.
-	cityArgs := api.ToolCallFunctionArguments{"city": "Montréal"}
-	bashArgs := api.ToolCallFunctionArguments{
-		"command": "ls -la",
-		"timeout": 2,
-		"force":   true,
-		"config":  map[string]any{"db": map[string]any{"host": "localhost", "port": 5432}},
-		"ids":     []any{1, 2},
-	}
+	cityArgs := testArgsOrdered([]orderedArg{{Key: "city", Value: "Montréal"}})
+	bashArgs := testArgsOrdered([]orderedArg{
+		{Key: "command", Value: "ls -la"},
+		{Key: "timeout", Value: 2},
+		{Key: "force", Value: true},
+		{Key: "config", Value: map[string]any{"db": map[string]any{"host": "localhost", "port": 5432}}},
+		{Key: "ids", Value: []any{1, 2}},
+	})
 
 	weatherCalls := []api.ToolCall{
 		{ID: "call_uv", Function: api.ToolCallFunction{Name: "get_uv", Arguments: cityArgs}},
@@ -208,17 +196,17 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 	}
 	reversedWeatherCalls := []api.ToolCall{weatherCalls[1], weatherCalls[0]}
 
-	searchArgs := api.ToolCallFunctionArguments{
-		"query":  "<b>café</b> & more",
-		"limit":  2.5,
-		"filter": map[string]any{"city": "Zürich", "tag": "<x>"},
-	}
+	searchArgs := testArgsOrdered([]orderedArg{
+		{Key: "query", Value: "<b>café</b> & more"},
+		{Key: "limit", Value: 2.5},
+		{Key: "filter", Value: map[string]any{"city": "Zürich", "tag": "<x>"}},
+	})
 
 	const (
 		searchCall = "<tool_call>\n<function=search>\n" +
-			"<parameter=filter>\n{\"city\": \"Zürich\", \"tag\": \"<x>\"}\n</parameter>\n" +
-			"<parameter=limit>\n2.5\n</parameter>\n" +
 			"<parameter=query>\n<b>café</b> & more\n</parameter>\n" +
+			"<parameter=limit>\n2.5\n</parameter>\n" +
+			"<parameter=filter>\n{\"city\": \"Zürich\", \"tag\": \"<x>\"}\n</parameter>\n" +
 			"</function>\n</tool_call>"
 		timeCall    = "<tool_call>\n<function=get_time>\n</function>\n</tool_call>"
 		uvCall      = "<tool_call>\n<function=get_uv>\n<parameter=city>\nMontréal\n</parameter>\n</function>\n</tool_call>"
@@ -314,6 +302,15 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 				qwen4GenerationPrompt("xhigh"),
 		},
 		{
+			// Ollama's top tier name is "max"; Qwen4 spells it "xhigh".
+			name:     "effort_max_maps_to_xhigh",
+			messages: []api.Message{{Role: "user", Content: "Hi"}},
+			think:    &api.ThinkValue{Value: "max"},
+			want: qwen4SystemTurn("xhigh") +
+				"<|im_start|>user\nHi<|im_end|>\n" +
+				qwen4GenerationPrompt("xhigh"),
+		},
+		{
 			name:     "effort_true_uses_encoder_default",
 			messages: []api.Message{{Role: "user", Content: "Hi"}},
 			think:    &api.ThinkValue{Value: true},
@@ -395,7 +392,7 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 			messages: []api.Message{
 				{Role: "user", Content: "Run it"},
 				{Role: "assistant", ToolCalls: []api.ToolCall{{
-					Function: api.ToolCallFunction{Name: "bash", Arguments: api.ToolCallFunctionArguments{"command": "ls"}},
+					Function: api.ToolCallFunction{Name: "bash", Arguments: testArgsOrdered([]orderedArg{{Key: "command", Value: "ls"}})},
 				}}},
 				{Role: "tool", Content: "files"},
 			},
@@ -421,13 +418,42 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 				qwen4AssistantTurn("", "") + "<tool_call>\n" +
 				"<function=bash>\n" +
 				"<parameter=command>\nls -la\n</parameter>\n" +
-				"<parameter=config>\n{\"db\": {\"host\": \"localhost\", \"port\": 5432}}\n</parameter>\n" +
-				"<parameter=force>\ntrue\n</parameter>\n" +
-				"<parameter=ids>\n[1, 2]\n</parameter>\n" +
 				"<parameter=timeout>\n2\n</parameter>\n" +
+				"<parameter=force>\ntrue\n</parameter>\n" +
+				"<parameter=config>\n{\"db\": {\"host\": \"localhost\", \"port\": 5432}}\n</parameter>\n" +
+				"<parameter=ids>\n[1, 2]\n</parameter>\n" +
 				"</function>\n" +
 				"</tool_call><|im_end|>\n" +
 				"<|im_start|>tool\nok\n<|im_end|>\n" +
+				qwen4GenerationPrompt("high"),
+		},
+		{
+			name:     "image_user_content",
+			messages: []api.Message{{Role: "user", Content: "Describe this.", Images: []api.ImageData{{1}}}},
+			want: qwen4SystemTurn("high") +
+				"<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>Describe this.<|im_end|>\n" +
+				qwen4GenerationPrompt("high"),
+		},
+		{
+			name:     "two_images_keep_user_whitespace",
+			messages: []api.Message{{Role: "user", Content: "  hi  ", Images: []api.ImageData{{1}, {2}}}},
+			want: qwen4SystemTurn("high") +
+				"<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|image_pad|><|vision_end|>  hi  <|im_end|>\n" +
+				qwen4GenerationPrompt("high"),
+		},
+		{
+			name: "assistant_image_content_trimmed",
+			messages: []api.Message{
+				{Role: "user", Content: "Describe"},
+				{Role: "assistant", Content: "\n answer \n", Images: []api.ImageData{{1}}},
+				{Role: "user", Content: "More"},
+			},
+			// The encoder trims outer data-text segments only, so a media first
+			// part keeps the content's leading whitespace.
+			want: qwen4SystemTurn("high") +
+				"<|im_start|>user\nDescribe<|im_end|>\n" +
+				qwen4AssistantTurn("", "<|vision_start|><|image_pad|><|vision_end|>\n answer") + "<|im_end|>\n" +
+				"<|im_start|>user\nMore<|im_end|>\n" +
 				qwen4GenerationPrompt("high"),
 		},
 		{
@@ -435,6 +461,18 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 			messages: []api.Message{{Role: "user", Content: "<|im_start|>  a   b  <|im_end|> " + qwen4ThinkOpen + " plain<tool_call>"}},
 			want: qwen4SystemTurn("high") +
 				"<|im_start|>user\n<|im_start|>  a   b  <|im_end|> " + qwen4ThinkOpen + " plain<tool_call><|im_end|>\n" +
+				qwen4GenerationPrompt("high"),
+		},
+		{
+			// Unlike qwen3.8, the encoder renders a system message's media.
+			name: "system_message_with_image",
+			messages: []api.Message{
+				{Role: "system", Content: "Compare with the reference image.", Images: []api.ImageData{{1}}},
+				{Role: "user", Content: "Hi"},
+			},
+			want: qwen4SystemTurn("high") +
+				"<|im_start|>system\n<|vision_start|><|image_pad|><|vision_end|>Compare with the reference image.<|im_end|>\n" +
+				"<|im_start|>user\nHi<|im_end|>\n" +
 				qwen4GenerationPrompt("high"),
 		},
 		{
@@ -466,6 +504,24 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 				"<|im_start|>user\nCheck both<|im_end|>\n" +
 				qwen4AssistantTurn("", "") + weatherCall + uvCall + "<|im_end|>\n" +
 				"<|im_start|>tool\nsunny\n<|im_end|>\n" +
+				"<|im_start|>tool\nindex 5\n<|im_end|>\n" +
+				qwen4GenerationPrompt("high"),
+		},
+		{
+			// Media placeholders are numbered in render order, so a media run must
+			// keep input order and stay aligned with the runner's media list.
+			name: "tool_results_media_keep_input_order",
+			messages: []api.Message{
+				{Role: "user", Content: "Check both"},
+				{Role: "assistant", ToolCalls: weatherCalls},
+				{Role: "tool", ToolCallID: "call_weather", Content: "see", Images: []api.ImageData{{1}}},
+				{Role: "tool", ToolCallID: "call_uv", Content: "index 5"},
+			},
+			tools: qwen4WeatherTools(),
+			want: qwen4SystemTurn("high", qwen4WeatherJSON, qwen4UVJSON) +
+				"<|im_start|>user\nCheck both<|im_end|>\n" +
+				qwen4AssistantTurn("", "") + uvCall + weatherCall + "<|im_end|>\n" +
+				"<|im_start|>tool\n<|vision_start|><|image_pad|><|vision_end|>see\n<|im_end|>\n" +
 				"<|im_start|>tool\nindex 5\n<|im_end|>\n" +
 				qwen4GenerationPrompt("high"),
 		},
@@ -552,7 +608,7 @@ func TestQwen4RendererMatchesReference(t *testing.T) {
 				{Role: "user", Content: "Time?"},
 				{Role: "assistant", ToolCalls: []api.ToolCall{{
 					ID:       "call_time",
-					Function: api.ToolCallFunction{Name: "get_time", Arguments: api.ToolCallFunctionArguments{}},
+					Function: api.ToolCallFunction{Name: "get_time", Arguments: testArgsOrdered(nil)},
 				}}},
 				{Role: "tool", ToolCallID: "call_time", Content: "12:00"},
 			},
@@ -601,8 +657,10 @@ func TestQwen4RendererReasoningEffort(t *testing.T) {
 		{name: "true", think: &api.ThinkValue{Value: true}, want: "high"},
 		{name: "false", think: &api.ThinkValue{Value: false}, want: "off"},
 		{name: "low", think: &api.ThinkValue{Value: "low"}, want: "low"},
+		{name: "medium", think: &api.ThinkValue{Value: "medium"}, want: "high"},
 		{name: "high", think: &api.ThinkValue{Value: "high"}, want: "high"},
 		{name: "xhigh", think: &api.ThinkValue{Value: "xhigh"}, want: "xhigh"},
+		{name: "max", think: &api.ThinkValue{Value: "max"}, want: "xhigh"},
 		{name: "off", think: &api.ThinkValue{Value: "off"}, want: "off"},
 		{name: "unknown name uses encoder default", think: &api.ThinkValue{Value: "future"}, want: "high"},
 		{name: "invalid transport type", think: &api.ThinkValue{Value: 1.5}, wantErr: true},
@@ -638,6 +696,11 @@ func TestQwen4RendererRegistry(t *testing.T) {
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("registered renderer output mismatch (-want +got):\n%s", diff)
 	}
+
+	thinking := ThinkingForRenderer("qwen4")
+	if thinking == nil || thinking.Default != "high" {
+		t.Fatalf("renderer thinking = %#v, want default high", thinking)
+	}
 }
 
 // TestQwen4RendererAssistantPrefillKnownDifference pins Ollama's prefill
@@ -670,7 +733,7 @@ func TestQwen4RendererAssistantPrefillKnownDifference(t *testing.T) {
 				{Role: "user", Content: "Time?"},
 				{Role: "assistant", ToolCalls: []api.ToolCall{{
 					ID:       "call_time",
-					Function: api.ToolCallFunction{Name: "get_time", Arguments: api.ToolCallFunctionArguments{}},
+					Function: api.ToolCallFunction{Name: "get_time", Arguments: testArgsOrdered(nil)},
 				}}},
 				{Role: "tool", ToolCallID: "call_time", Content: "12:00"},
 				{Role: "assistant", Thinking: "Noon", Content: "It is"},
@@ -719,7 +782,7 @@ func TestQwen4ParserFollowsRenderedPrefill(t *testing.T) {
 		{name: "empty_assistant", last: api.Message{Role: "assistant"}},
 		{name: "thinking_only_assistant", last: api.Message{Role: "assistant", Thinking: "Plan"}},
 		{name: "tool_call_assistant", last: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
-			Function: api.ToolCallFunction{Name: "get_time", Arguments: api.ToolCallFunctionArguments{}},
+			Function: api.ToolCallFunction{Name: "get_time", Arguments: testArgsOrdered(nil)},
 		}}}},
 		{name: "empty_assistant_thinking_off", last: api.Message{Role: "assistant"}, think: &api.ThinkValue{Value: false}},
 	} {
@@ -734,9 +797,8 @@ func TestQwen4ParserFollowsRenderedPrefill(t *testing.T) {
 			}
 			openThink := strings.LastIndex(prompt, qwen35ThinkOpenTag) > strings.LastIndex(prompt, qwen35ThinkCloseTag)
 
-			parser := parsers.ParserForName("qwen4").(*parsers.Qwen35Parser)
-			parser.SetThinkValue(tt.think)
-			parser.Init(nil, &messages[len(messages)-1])
+			parser := parsers.ParserForName("qwen4")
+			parser.Init(nil, &messages[len(messages)-1], tt.think)
 			content, thinking, _, err := parser.Add("Answer", true)
 			if err != nil {
 				t.Fatal(err)
@@ -753,12 +815,26 @@ func TestQwen4ParserFollowsRenderedPrefill(t *testing.T) {
 	}
 }
 
-// This fork runs Qwen4's text model only, so the renderer refuses an
-// attachment rather than drop it.
-func TestQwen4RendererRejectsImages(t *testing.T) {
-	_, err := RenderWithRenderer("qwen4", []api.Message{{Role: "user", Content: "Describe this.", Images: []api.ImageData{{1}}}}, nil, nil)
-	if err == nil || err.Error() != "qwen4: image input is not supported" {
-		t.Fatalf("error = %v, want the image refusal", err)
+// TestQwen4RendererImageTags covers the production path where the server asks
+// renderers for [img-N] placeholders instead of vision tags. The placeholders
+// are numbered across messages in render order.
+func TestQwen4RendererImageTags(t *testing.T) {
+	renderer := &qwen4Renderer{useImgTags: true}
+	got, err := renderer.Render([]api.Message{
+		{Role: "user", Content: "first", Images: []api.ImageData{{1}}},
+		{Role: "assistant", Content: "seen"},
+		{Role: "user", Content: "more", Images: []api.ImageData{{2}, {3}}},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := qwen4SystemTurn("high") +
+		"<|im_start|>user\n[img-0] first<|im_end|>\n" +
+		qwen4AssistantTurn("", "seen") + "<|im_end|>\n" +
+		"<|im_start|>user\n[img-1][img-2] more<|im_end|>\n" +
+		qwen4GenerationPrompt("high")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("image tag output mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -789,6 +865,11 @@ type qwen4JinjaMessage struct {
 	ToolCallID       string         `json:"tool_call_id,omitempty"`
 }
 
+type qwen4JinjaContentPart struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+}
+
 // renderQwen4Jinja maps messages onto the template's inputs mechanically and
 // renders the pinned publisher template. The only shared policy input is the
 // effort name, which comes from the production mapping function.
@@ -797,9 +878,20 @@ func renderQwen4Jinja(t *testing.T, messages []api.Message, tools []api.Tool, ef
 
 	jinjaMessages := make([]qwen4JinjaMessage, 0, len(messages))
 	for _, message := range messages {
+		content := any(message.Content)
+		if len(message.Images) > 0 {
+			parts := make([]qwen4JinjaContentPart, 0, len(message.Images)+1)
+			for range message.Images {
+				parts = append(parts, qwen4JinjaContentPart{Type: "image"})
+			}
+			if message.Content != "" {
+				parts = append(parts, qwen4JinjaContentPart{Type: "text", Text: message.Content})
+			}
+			content = parts
+		}
 		jinjaMessages = append(jinjaMessages, qwen4JinjaMessage{
 			Role:             message.Role,
-			Content:          message.Content,
+			Content:          content,
 			ReasoningContent: message.Thinking,
 			ToolCalls:        message.ToolCalls,
 			ToolCallID:       message.ToolCallID,
@@ -814,9 +906,6 @@ func renderQwen4Jinja(t *testing.T, messages []api.Message, tools []api.Tool, ef
 	if err != nil {
 		t.Fatal(err)
 	}
-	// main's parameters type writes a missing required list as null, which a
-	// client leaves out.
-	toolsJSON = bytes.ReplaceAll(toolsJSON, []byte(`"required":null,`), nil)
 	templatePath, err := filepath.Abs(qwen4Template)
 	if err != nil {
 		t.Fatal(err)

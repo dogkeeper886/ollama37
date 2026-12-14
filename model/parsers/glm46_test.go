@@ -1,7 +1,6 @@
 package parsers
 
 import (
-	"encoding/json"
 	"encoding/xml"
 	"reflect"
 	"strings"
@@ -488,7 +487,7 @@ func TestGLM46ParserFinalizesCompleteToolCallOnDone(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			parser := GLM46Parser{}
-			parser.Init(tools, nil)
+			parser.Init(tools, nil, nil)
 
 			var calls []api.ToolCall
 			for _, chunk := range tt.chunks {
@@ -508,10 +507,10 @@ func TestGLM46ParserFinalizesCompleteToolCallOnDone(t *testing.T) {
 			if calls[0].Function.Name != "grep" {
 				t.Fatalf("tool name=%q, want grep", calls[0].Function.Name)
 			}
-			if pattern, ok := calls[0].Function.Arguments["pattern"]; !ok || pattern != "needle" {
+			if pattern, ok := calls[0].Function.Arguments.Get("pattern"); !ok || pattern != "needle" {
 				t.Fatalf("pattern=%#v, %v; want needle", pattern, ok)
 			}
-			if path, ok := calls[0].Function.Arguments["path"]; !ok || path != "." {
+			if path, ok := calls[0].Function.Arguments.Get("path"); !ok || path != "." {
 				t.Fatalf("path=%#v, %v; want .", path, ok)
 			}
 		})
@@ -552,7 +551,7 @@ func TestGLM46ParserRejectsIncompleteToolCallOnDone(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			parser := GLM46Parser{}
-			parser.Init(tools, nil)
+			parser.Init(tools, nil, nil)
 
 			content, thinking, calls, err := parser.Add(tt.input, true)
 			if err == nil || !strings.Contains(err.Error(), "incomplete GLM tool call") {
@@ -1130,20 +1129,4 @@ func TestRepairGLM46XML(t *testing.T) {
 			}
 		})
 	}
-}
-
-// args and toolCallEqual stand in for upstream's testhelpers_test.go. JSON
-// compares the calls, since parseValue returns int where JSON decodes float64.
-func args(s string) api.ToolCallFunctionArguments {
-	var result api.ToolCallFunctionArguments
-	if err := json.Unmarshal([]byte(s), &result); err != nil {
-		panic("invalid JSON in args(): " + err.Error())
-	}
-	return result
-}
-
-func toolCallEqual(a, b api.ToolCall) bool {
-	aJSON, _ := json.Marshal(a)
-	bJSON, _ := json.Marshal(b)
-	return string(aJSON) == string(bJSON)
 }

@@ -1,0 +1,83 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index a83d3b5..a9ddebc 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -3420,6 +3420,27 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+ }
+ #endif // USE_CUDA_GRAPH
+ 
++// #660: with GGML_CUDA_LAUNCH_COUNT set to a file path, the backend writes to that file the number of launches this
++// process has dispatched, a fused group counted once and a CUDA graph replay counted as the launches it captured.
++// A test reads it before and after a request to tell when an edit turns a fusion off; unset, nothing is counted.
++static void ggml_cuda_launch_count_add(int64_t n) {
++    static const char * path = getenv("GGML_CUDA_LAUNCH_COUNT");
++    if (path == nullptr || *path == '\0' || n == 0) {
++        return;
++    }
++    static std::mutex mutex;
++    static FILE * file = fopen(path, "w");
++    static int64_t total = 0;
++    std::lock_guard<std::mutex> lock(mutex);
++    if (file == nullptr) {
++        return;
++    }
++    total += n;
++    fseek(file, 0, SEEK_SET);
++    fprintf(file, "%20lld\n", (long long) total);
++    fflush(file);
++}
++
+ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+     bool graph_evaluated_or_captured = false;
+ 
+@@ -3525,6 +3546,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 stream_ctx.concurrent_events.clear();
+             }
+ 
++            int64_t n_launch = 0;
+             for (int i = 0; i < cgraph->n_nodes; i++) {
+                 ggml_tensor * node = cgraph->nodes[i];
+ #ifdef USE_CUDA_GRAPH
+@@ -3576,6 +3598,9 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     continue;
+                 }
+ 
++                // each pass from here on dispatches one node or one fused group
++                n_launch++;
++
+                 int nodes_to_skip = ggml_cuda_fusion_disabled() ? 0 : ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+ 
+                 if (nodes_to_skip != 0) {
+@@ -3615,6 +3640,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     try_launch_concurrent_event(node);
+                }
+             }
++#ifdef USE_CUDA_GRAPH
++            if (use_cuda_graph && graph != nullptr) {
++                graph->n_launch = n_launch;
++            }
++#endif
++            ggml_cuda_launch_count_add(n_launch);
+         }
+ 
+ #ifdef USE_CUDA_GRAPH
+@@ -3642,6 +3673,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+         for (cudaGraphExec_t instance : graph->instances) {
+             CUDA_CHECK(cudaGraphLaunch(instance, cuda_ctx->stream()));
+         }
++        ggml_cuda_launch_count_add(graph->n_launch);
+ #else
+         GGML_UNUSED(graph_key);
+         graph_evaluated_or_captured = true;
+diff --git a/ggml/src/ggml-cuda/graph.cuh b/ggml/src/ggml-cuda/graph.cuh
+index bb51ef9..5f7c106 100644
+--- a/ggml/src/ggml-cuda/graph.cuh
++++ b/ggml/src/ggml-cuda/graph.cuh
+@@ -54,6 +54,7 @@ struct ggml_cuda_graph {
+     bool warmup_complete = false;
+     uint64_t uid = 0;
+     int64_t last_used_time = 0;
++    int64_t n_launch = 0;
+     struct node_properties {
+         ggml_tensor node;
+         void *   node_src_data_ptrs[GGML_MAX_SRC];

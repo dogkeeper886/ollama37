@@ -21,10 +21,10 @@ func TestFlintRendererMatchesPublisherJinja(t *testing.T) {
 	}
 	templatePath := flintPublisherTemplatePath(t)
 
-	args := api.ToolCallFunctionArguments{}
-	args["city"] = "Paris"
-	properties := map[string]api.ToolProperty{}
-	properties["city"] = api.ToolProperty{Type: api.PropertyType{"string"}}
+	args := api.NewToolCallFunctionArguments()
+	args.Set("city", "Paris")
+	properties := api.NewToolPropertiesMap()
+	properties.Set("city", api.ToolProperty{Type: api.PropertyType{"string"}})
 	tool := api.Tool{Type: "function", Function: api.ToolFunction{
 		Name: "weather", Description: "Get weather",
 		Parameters: api.ToolFunctionParameters{
@@ -37,23 +37,25 @@ func TestFlintRendererMatchesPublisherJinja(t *testing.T) {
 	result := api.Message{Role: "tool", Content: "Clear skies"}
 	noDescriptionTool := tool
 	noDescriptionTool.Function.Description = ""
-	emptyCall := api.ToolCall{Function: api.ToolCallFunction{Name: "weather", Arguments: api.ToolCallFunctionArguments{}}}
-	mixedArgs := api.ToolCallFunctionArguments{}
-	mixedArgs["text"] = "A\"<arg_key>é\n"
-	mixedArgs["integer"] = -17
-	mixedArgs["decimal"] = 1.25
-	mixedArgs["enabled"] = true
-	mixedArgs["nothing"] = nil
-	mixedArgs["list"] = []any{1, "café", false, nil}
-	mixedArgs["object"] = map[string]any{"nested": []any{"x", 2}}
+	emptyCall := api.ToolCall{Function: api.ToolCallFunction{Name: "weather", Arguments: api.NewToolCallFunctionArguments()}}
+	mixedArgs := api.NewToolCallFunctionArguments()
+	mixedArgs.Set("text", "A\"<arg_key>é\n")
+	mixedArgs.Set("integer", -17)
+	mixedArgs.Set("decimal", 1.25)
+	mixedArgs.Set("tiny", json.Number("1e-7"))
+	mixedArgs.Set("large", json.Number("1e16"))
+	mixedArgs.Set("enabled", true)
+	mixedArgs.Set("nothing", nil)
+	mixedArgs.Set("list", []any{1, "café", false, nil})
+	mixedArgs.Set("object", map[string]any{"nested": []any{"x", 2}})
 	mixedCall := api.ToolCall{ID: "call_mixed", Function: api.ToolCallFunction{Index: 2, Name: "details", Arguments: mixedArgs}}
 	allEscapes := "A\x00<think></think><|begin_of_text|><|end_of_text|><|system|><|developer|><|user|><|assistant|><|observation|>B"
-	richArgs := api.ToolCallFunctionArguments{}
-	richArgs["city"] = "São Paulo"
-	richArgs["options"] = map[string]any{"units": "°C", "html": "<b>"}
-	richProperties := map[string]api.ToolProperty{}
-	richProperties["city"] = api.ToolProperty{Type: api.PropertyType{"string"}}
-	richProperties["options"] = api.ToolProperty{Type: api.PropertyType{"object"}}
+	richArgs := api.NewToolCallFunctionArguments()
+	richArgs.Set("city", "São Paulo")
+	richArgs.Set("options", map[string]any{"units": "°C", "html": "<b>"})
+	richProperties := api.NewToolPropertiesMap()
+	richProperties.Set("city", api.ToolProperty{Type: api.PropertyType{"string"}})
+	richProperties.Set("options", api.ToolProperty{Type: api.PropertyType{"object"}})
 	richTool := api.Tool{Type: "function", Function: api.ToolFunction{
 		Name: "details", Description: "Forecast café 🌧️",
 		Parameters: api.ToolFunctionParameters{
@@ -61,8 +63,8 @@ func TestFlintRendererMatchesPublisherJinja(t *testing.T) {
 		},
 	}}
 	richAssistant := api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{Function: api.ToolCallFunction{Name: "details", Arguments: richArgs}}}}
-	complexProperties := map[string]api.ToolProperty{}
-	complexProperties["entries"] = api.ToolProperty{
+	complexProperties := api.NewToolPropertiesMap()
+	complexProperties.Set("entries", api.ToolProperty{
 		Type:        api.PropertyType{"array"},
 		Description: "Names and values \"as sent\".",
 		Items: map[string]any{
@@ -72,11 +74,11 @@ func TestFlintRendererMatchesPublisherJinja(t *testing.T) {
 				"value": map[string]any{"type": []string{"number", "null"}},
 			},
 		},
-	}
-	complexProperties["mode"] = api.ToolProperty{AnyOf: []api.ToolProperty{
+	})
+	complexProperties.Set("mode", api.ToolProperty{AnyOf: []api.ToolProperty{
 		{Type: api.PropertyType{"string"}, Enum: []any{"fast", "safe"}},
 		{Type: api.PropertyType{"null"}},
-	}}
+	}})
 	complexTool := api.Tool{Type: "function", Function: api.ToolFunction{
 		Name: "batch", Description: "Process \"entries\" 🌍",
 		Parameters: api.ToolFunctionParameters{
@@ -160,8 +162,23 @@ func TestFlintRendererMatchesPublisherJinja(t *testing.T) {
 			}
 		})
 	}
-	// The fork writes Go's number spelling (1, 1e-7) and keeps "required": null, where
-	// upstream's flint_json wrote Python's (1.0, 1e-07) and dropped it; those cases are not ported.
+	t.Run("programmatic schema float types", func(t *testing.T) {
+		tool := api.Tool{Type: "function", Function: api.ToolFunction{
+			Name: "score", Parameters: api.ToolFunctionParameters{
+				Type: "object", Defs: map[string]any{"score": map[string]any{"max": float64(1), "min": 1}},
+			},
+		}}
+		messages := []api.Message{{Role: "user", Content: "Score"}}
+		got, err := (&FlintRenderer{}).Render(messages, []api.Tool{tool}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const payload = `{"messages":[{"role":"user","content":"Score"}],"tools":[{"type":"function","function":{"name":"score","parameters":{"type":"object","$defs":{"score":{"max":1.0,"min":1}},"properties":null}}}]}`
+		want := renderFlintPublisherJinjaPayload(t, templatePath, []byte(payload))
+		if got != want {
+			t.Errorf("programmatic tool schema differs from publisher Jinja\n got: %q\nwant: %q", got, want)
+		}
+	})
 	t.Run("publisher-only null tool description", func(t *testing.T) {
 		const source = `{"type":"function","function":{"description":null,"parameters":{"type":"object","properties":{}},"name":"score"}}`
 		var tool api.Tool
@@ -300,7 +317,7 @@ func renderFlintPublisherJinja(t *testing.T, templatePath string, messages []api
 		for _, call := range message.ToolCalls {
 			var mappedCall referenceCall
 			mappedCall.Function.Name = call.Function.Name
-			args, err := json.Marshal(call.Function.Arguments)
+			args, err := call.Function.Arguments.MarshalJSON()
 			if err != nil {
 				t.Fatal(err)
 			}

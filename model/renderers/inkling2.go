@@ -5,15 +5,39 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/types/model"
 )
 
-// Inkling2Renderer renders Thinking Machines' Inkling 2 chat template. It is upstream Ollama's
-// inkling2 renderer without image input: this fork runs Inkling 2's text model only.
-type Inkling2Renderer struct{}
+type inkling2Renderer struct {
+	useImgTags   bool
+	imageOffsets map[int][]int
+}
+
+func (*inkling2Renderer) LeadingBOS() string { return "" }
+
+// Native messages carry attachment bytes without a MIME type. MP3 can start
+// directly with a frame sync when it has no ID3 tag for the MIME sniffer.
+func inkling2Audio(data []byte) bool {
+	switch http.DetectContentType(data) {
+	case "audio/wave", "audio/mpeg":
+		return true
+	}
+	return len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0
+}
+
+func (*inkling2Renderer) Thinking() *model.Thinking {
+	return &model.Thinking{
+		Values:  []any{false, true, "none", "minimal", "low", "medium", "high", "xhigh", "max"},
+		Default: "high",
+	}
+}
 
 func inkling2Effort(think *api.ThinkValue) (string, error) {
 	if think == nil || think.Value == nil {
@@ -65,10 +89,6 @@ func inkling2Tools(tools []api.Tool) (string, error) {
 		if parameters["properties"] == nil {
 			delete(parameters, "properties")
 		}
-		// main's parameters type writes a missing required list as null.
-		if parameters["required"] == nil {
-			delete(parameters, "required")
-		}
 		kind := tool.Type
 		if kind == "" {
 			kind = "function"
@@ -83,7 +103,74 @@ func inkling2Tools(tools []api.Tool) (string, error) {
 	return PythonJSONCompact(specs)
 }
 
-func (r *Inkling2Renderer) Render(messages []api.Message, tools []api.Tool, think *api.ThinkValue) (string, error) {
+var inkling2ImageMarker = regexp.MustCompile(`\[img-[0-9]+\]`)
+
+// RenderInkling2WithImages records each attachment tag's byte offset in the
+// prompt. Text may contain identical tags, including an entire image frame.
+func RenderInkling2WithImages(messages []api.Message, tools []api.Tool, think *api.ThinkValue) (string, map[int][]int, error) {
+	r := inkling2Renderer{useImgTags: true, imageOffsets: make(map[int][]int)}
+	prompt, err := r.Render(messages, tools, think)
+	return prompt, r.imageOffsets, err
+}
+
+func (r *inkling2Renderer) writeContent(out *strings.Builder, role string, message api.Message, imageOffset int) error {
+	writeText := func(text string) {
+		out.WriteString(role + "<|content_text|>" + text + "<|end_message|>")
+	}
+	if len(message.Images) == 0 {
+		writeText(message.Content)
+		return nil
+	}
+
+	content := message.Content
+	var prefix strings.Builder
+	tags := make(map[string]int, len(message.Images))
+	for i := range message.Images {
+		tag := "[img-" + strconv.Itoa(imageOffset+i) + "]"
+		if !strings.Contains(content, tag) {
+			if before, after, ok := strings.Cut(content, "[img]"); ok {
+				content = before + tag + after
+			} else {
+				prefix.WriteString(tag)
+			}
+		}
+		tags[tag] = i
+	}
+	content = prefix.String() + content
+	previous := 0
+	for _, span := range inkling2ImageMarker.FindAllStringIndex(content, -1) {
+		marker := content[span[0]:span[1]]
+		i, ok := tags[marker]
+		if !ok {
+			continue
+		}
+		if inkling2Audio(message.Images[i]) {
+			return errors.New("Inkling 2 does not accept audio input")
+		}
+		if message.Role != "user" && message.Role != "tool" {
+			return errors.New("Image content is only supported for user and tool messages")
+		}
+		if span[0] > previous {
+			writeText(content[previous:span[0]])
+		}
+		out.WriteString(role + "<|content_image|>")
+		if r.imageOffsets != nil {
+			id := imageOffset + i
+			r.imageOffsets[id] = append(r.imageOffsets[id], out.Len())
+		}
+		if !r.useImgTags {
+			marker = "<|unused_200054|>"
+		}
+		out.WriteString(marker + "<|end_message|>")
+		previous = span[1]
+	}
+	if previous < len(content) {
+		writeText(content[previous:])
+	}
+	return nil
+}
+
+func (r *inkling2Renderer) Render(messages []api.Message, tools []api.Tool, think *api.ThinkValue) (string, error) {
 	var out strings.Builder
 	if len(tools) > 0 {
 		declaration, err := inkling2Tools(tools)
@@ -103,6 +190,7 @@ func (r *Inkling2Renderer) Render(messages []api.Message, tools []api.Tool, thin
 	}
 
 	effortEmitted := false
+	imageOffset := 0
 	toolCallNames := make(map[string]string)
 	for _, message := range messages {
 		if message.Role != "assistant" {
@@ -132,9 +220,6 @@ func (r *Inkling2Renderer) Render(messages []api.Message, tools []api.Tool, thin
 		default:
 			return "", fmt.Errorf("Unknown message role: %s", message.Role)
 		}
-		if len(message.Images) > 0 {
-			return "", errors.New("inkling2: image input is not supported")
-		}
 		if !effortEmitted && message.Role != "system" {
 			if err := writeEffort(); err != nil {
 				return "", err
@@ -144,17 +229,20 @@ func (r *Inkling2Renderer) Render(messages []api.Message, tools []api.Tool, thin
 		if message.Role == "assistant" && message.Thinking != "" {
 			out.WriteString(role + "<|content_thinking|>" + message.Thinking + "<|end_message|>")
 		}
-		if message.Content != "" || !(message.Role == "assistant" && (len(message.ToolCalls) > 0 || message.Thinking != "")) {
-			out.WriteString(role + "<|content_text|>" + message.Content + "<|end_message|>")
+		if len(message.Images) > 0 || message.Content != "" || !(message.Role == "assistant" && (len(message.ToolCalls) > 0 || message.Thinking != "")) {
+			if err := r.writeContent(&out, role, message, imageOffset); err != nil {
+				return "", err
+			}
+			imageOffset += len(message.Images)
 		}
 		if message.Role == "assistant" {
 			for _, call := range message.ToolCalls {
 				if message.ToolName != "" && message.ToolName != call.Function.Name {
 					return "", fmt.Errorf("assistant name %s does not match its tool call %s", message.ToolName, call.Function.Name)
 				}
-				// The template sorts argument names; main's arguments are a map, so nested
-				// objects come out sorted too.
-				arguments := map[string]any(call.Function.Arguments)
+				// The template sorts argument names; values retain the object
+				// order present in their JSON representation.
+				arguments := call.Function.Arguments.ToMap()
 				if arguments == nil {
 					arguments = map[string]any{}
 				}

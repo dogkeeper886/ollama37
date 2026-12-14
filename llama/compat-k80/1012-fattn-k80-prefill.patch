@@ -1,0 +1,56 @@
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 31b8236f2..7e717f2a4 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -615,11 +615,18 @@ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_t
+     vec_case(ctx, dst);
+ }
+ 
++// ollama37: the Volta WMMA FlashAttention kernel (1013, fattn-wmma-f16.cu/cuh) is referenced here
++// through declarations so that this dispatch hunk stays self-contained; 1013 swaps the declaration
++// of ggml_cuda_should_use_wmma_fattn for an include of fattn-wmma-f16.cuh.
++bool ggml_cuda_should_use_wmma_fattn(const int cc);
++void ggml_cuda_flash_attn_ext_wmma_f16(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
+ // Best FlashAttention kernel for a specific GPU:
+ enum best_fattn_kernel {
+     BEST_FATTN_KERNEL_NONE    =   0,
+     BEST_FATTN_KERNEL_TILE    = 200,
+     BEST_FATTN_KERNEL_VEC     = 100,
++    BEST_FATTN_KERNEL_WMMA_F16 = 300,
+     BEST_FATTN_KERNEL_MMA_F16 = 400,
+ };
+ 
+@@ -825,6 +832,14 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+         return BEST_FATTN_KERNEL_MMA_F16;
+     }
+ 
++    // Use the WMMA kernel if possible:
++    if (ggml_cuda_should_use_wmma_fattn(cc) && K->ne[1] % FATTN_KQ_STRIDE == 0 && Q->ne[0] != 40 && Q->ne[0] != 576) {
++        if (can_use_vector_kernel && Q->ne[1] <= 2) {
++            return BEST_FATTN_KERNEL_VEC;
++        }
++        return BEST_FATTN_KERNEL_WMMA_F16;
++    }
++
+     const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
+ 
+     // the tile kernel for DKQ=576 only has the ncols2 = 4 and 16 variants
+@@ -907,6 +922,7 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ 
+     switch (kernel) {
+         case BEST_FATTN_KERNEL_TILE:
++        case BEST_FATTN_KERNEL_WMMA_F16:
+         case BEST_FATTN_KERNEL_MMA_F16:
+             need_f16_K = true;
+             need_f16_V = true;
+@@ -937,6 +953,9 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
+         case BEST_FATTN_KERNEL_VEC:
+             ggml_cuda_flash_attn_ext_vec(ctx, dst);
+             break;
++        case BEST_FATTN_KERNEL_WMMA_F16:
++            ggml_cuda_flash_attn_ext_wmma_f16(ctx, dst);
++            break;
+         case BEST_FATTN_KERNEL_MMA_F16:
+             ggml_cuda_flash_attn_ext_mma_f16(ctx, dst);
+             break;

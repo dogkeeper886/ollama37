@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/mlxrunner/tokenizer"
 	"github.com/ollama/ollama/model/parsers"
 )
-
-// Adapted from upstream Ollama's inkling2_reference_test.go. main's tool types are plain maps, so
-// argument and property order come from json.Marshal, and the image and audio cases are gone:
-// this fork runs Inkling 2's text model only.
 
 type inkling2JinjaMessage struct {
 	Role       string         `json:"role"`
@@ -33,8 +32,9 @@ type inkling2JinjaInput struct {
 }
 
 type inkling2JinjaResult struct {
-	Prompt string
-	Error  string
+	Prompt   string
+	Error    string
+	TokenIDs []int32
 }
 
 type inkling2ParityCase struct {
@@ -42,57 +42,33 @@ type inkling2ParityCase struct {
 	messages []api.Message
 	tools    []api.Tool
 	think    *api.ThinkValue
-	// rawTools is literal reference input where the API decodes omitted tool schema fields.
+	// Literal reference input where native attachments and Jinja content parts
+	// differ in shape, or where the API decodes omitted tool schema fields.
+	parts    map[int][]any
 	rawTools json.RawMessage
 }
 
-// inkling2ReferenceTools writes tools as a client sends them: main's parameters type writes a
-// missing type, properties or required list as "", null and null, which a client leaves out.
-func inkling2ReferenceTools(t *testing.T, tools []api.Tool) any {
-	t.Helper()
-	raw, err := json.Marshal(tools)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var specs []map[string]any
-	if err := decoder.Decode(&specs); err != nil {
-		t.Fatal(err)
-	}
-	for _, spec := range specs {
-		parameters := spec["function"].(map[string]any)["parameters"].(map[string]any)
-		if parameters["type"] == "" {
-			delete(parameters, "type")
-		}
-		for _, key := range []string{"properties", "required"} {
-			if parameters[key] == nil {
-				delete(parameters, key)
-			}
-		}
-	}
-	return specs
-}
-
-func (c inkling2ParityCase) referenceInput(t *testing.T) inkling2JinjaInput {
+func (c inkling2ParityCase) referenceInput() inkling2JinjaInput {
 	messages := make([]inkling2JinjaMessage, 0, len(c.messages))
-	for _, m := range c.messages {
-		messages = append(messages, inkling2JinjaMessage{
+	for i, m := range c.messages {
+		j := inkling2JinjaMessage{
 			Role: m.Role, Content: m.Content, Reasoning: m.Thinking, Name: m.ToolName,
 			ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls,
-		})
+		}
+		if parts, ok := c.parts[i]; ok {
+			j.Content = parts
+		}
+		messages = append(messages, j)
 	}
-	input := inkling2JinjaInput{Messages: messages, AddGenerationPrompt: true}
-	if c.tools != nil {
-		input.Tools = inkling2ReferenceTools(t, c.tools)
-	}
+	input := inkling2JinjaInput{Messages: messages, Tools: c.tools, AddGenerationPrompt: true}
 	if c.rawTools != nil {
 		input.Tools = c.rawTools
 	}
 	if c.think != nil {
 		input.Effort = c.think.Value
 		if b, ok := c.think.Value.(bool); ok {
-			// Ollama booleans select named levels.
+			// Ollama booleans select named levels. Jinja's numeric boolean
+			// conversion is exercised separately with raw publisher input.
 			input.Effort = map[bool]string{false: "none", true: "high"}[b]
 		}
 	}
@@ -116,12 +92,12 @@ func TestInkling2RendererMatchesJinja2Reference(t *testing.T) {
 	const lookupCall = assistant + `lookup<|content_invoke_tool_json|>{"name":"lookup","args":{"A":{"z":1.0,"a":null},"z":"café"}}` + end
 	const saveCall = assistant + `save<|content_invoke_tool_json|>{"name":"save","args":{}}` + end
 	const registry = `<|message_system|>tool_declare<|content_xml|>[{"description":"","name":"lookup","parameters":{"properties":{"A":{"type":"number"},"z":{"type":"string"}},"type":"object"},"type":"function"}]` + end
-	lookup := api.ToolCall{ID: "shared", Function: api.ToolCallFunction{Name: "lookup", Arguments: api.ToolCallFunctionArguments{
-		"z": "café", "A": json.RawMessage(`{"z":1.0,"a":null}`),
-	}}}
+	lookup := api.ToolCall{ID: "shared", Function: api.ToolCallFunction{Name: "lookup", Arguments: testArgsOrdered([]orderedArg{
+		{"z", "café"}, {"A", json.RawMessage(`{"z":1.0,"a":null}`)},
+	})}}
 	save := api.ToolCall{ID: "shared", Function: api.ToolCallFunction{Name: "save"}}
 	declarations := []api.Tool{{Function: api.ToolFunction{Name: "lookup", Parameters: api.ToolFunctionParameters{
-		Type: "object", Properties: map[string]api.ToolProperty{"z": {Type: api.PropertyType{"string"}}, "A": {Type: api.PropertyType{"number"}}},
+		Type: "object", Properties: propsMap(`{"z":{"type":"string"},"A":{"type":"number"}}`),
 	}}}}
 	tests := []struct {
 		inkling2ParityCase
@@ -159,12 +135,27 @@ func TestInkling2RendererMatchesJinja2Reference(t *testing.T) {
 			inkling2ParityCase{name: "invalid effort at end of system history", messages: []api.Message{{Role: "system", Content: "Guide"}}, think: &api.ThinkValue{Value: "HIGH"}},
 			inkling2JinjaResult{Error: "Unknown reasoning_effort: HIGH"},
 		},
+		{
+			inkling2ParityCase{
+				name: "tool image inside text", messages: []api.Message{{Role: "tool", ToolName: "lookup", Content: "Before[img]After", Images: []api.ImageData{{1}}}},
+				parts: map[int][]any{0: {"Before", map[string]any{"type": "image"}, "After"}},
+			},
+			inkling2JinjaResult{Prompt: effort + "0.9" + end + tool + "lookup<|content_text|>Before" + end + tool +
+				"lookup<|content_image|><|unused_200054|>" + end + tool + "lookup<|content_text|>After" + end},
+		},
+		{
+			inkling2ParityCase{
+				name: "audio is rejected", messages: []api.Message{{Role: "user", Images: []api.ImageData{lfm3AudioClip}}},
+				parts: map[int][]any{0: {map[string]any{"type": "input_audio"}}},
+			},
+			inkling2JinjaResult{Error: "Inkling 2 does not accept audio input"},
+		},
 	}
 	var reference []inkling2JinjaResult
 	if os.Getenv("VERIFY_JINJA2") != "" {
 		inputs := make([]inkling2JinjaInput, len(tests))
 		for i, tc := range tests {
-			inputs[i] = tc.referenceInput(t)
+			inputs[i] = tc.referenceInput()
 		}
 		reference = inkling2RenderJinjaBatch(t, inputs)
 	}
@@ -195,33 +186,34 @@ func TestInkling2RendererJinjaParity(t *testing.T) {
 		Name: "lookup", Description: "Search café 🌍 <&>'",
 		Parameters: api.ToolFunctionParameters{
 			Type: "object",
-			Properties: map[string]api.ToolProperty{
-				"z": {Type: api.PropertyType{"array"}, Items: map[string]any{"type": []string{"number", "null"}, "maximum": json.Number("1e16"), "default": nil}},
-				"A": {AnyOf: []api.ToolProperty{{Type: api.PropertyType{"null"}}, {Type: api.PropertyType{"string"}}}},
-			},
+			Properties: testPropsOrdered([]orderedProp{
+				{"z", api.ToolProperty{Type: api.PropertyType{"array"}, Items: map[string]any{"type": []string{"number", "null"}, "maximum": json.Number("1e16"), "default": nil}}},
+				{"A", api.ToolProperty{AnyOf: []api.ToolProperty{{Type: api.PropertyType{"null"}}, {Type: api.PropertyType{"string"}}}}},
+			}),
 			Required: []string{"A", "z"},
+			Extra:    map[string]any{"additionalProperties": false},
 			Defs:     json.RawMessage(`{"z":{"type":"string","default":0.00001},"A":{"type":"number","minimum":-1e-7}}`),
 		},
 	}}
 	save := api.Tool{Type: "custom", Function: api.ToolFunction{Name: "save", Parameters: api.ToolFunctionParameters{
-		Type: "object", Properties: map[string]api.ToolProperty{},
+		Type: "object", Properties: api.NewToolPropertiesMap(),
 	}}}
 	rawRegistry := json.RawMessage(`[{"function":{"name":"lookup"}},{"type":"","function":{"name":"save","description":"","parameters":{"type":"object"}}}]`)
 	zeroSchema := []api.Tool{
 		{Function: api.ToolFunction{Name: "lookup"}},
 		{Function: api.ToolFunction{Name: "save", Parameters: api.ToolFunctionParameters{Type: "object"}}},
 	}
-	mixed := api.ToolCallFunctionArguments{
-		"z": []any{true, false, nil, "", []any{}, map[string]any{}, "café 🌦️  ", "\x00\b\f\n\r\t\"\\<>&'"},
-		"Ω": json.RawMessage(`{"z":9,"A":{"y":[{"c":null,"b":true}],"a":0}}`),
-		"a": []any{json.Number("1.0"), json.Number("-0.0"), json.Number("-0"), json.Number("1e16"), json.Number("1e-5"), json.Number("3e-6"), json.Number("0.0001"), json.Number("5e-324"), json.Number("1.7976931348623157e308"), json.Number("18446744073709551616")},
-		"A": "case sensitive",
-		"":  "empty key",
-	}
+	mixed := testArgsOrdered([]orderedArg{
+		{"z", []any{true, false, nil, "", []any{}, map[string]any{}, "café 🌦️\u2028\u2029", "\x00\b\f\n\r\t\"\\<>&'"}},
+		{"Ω", json.RawMessage(`{"z":9,"A":{"y":[{"c":null,"b":true}],"a":0}}`)},
+		{"a", []any{json.Number("1.0"), json.Number("-0.0"), json.Number("-0"), json.Number("1e16"), json.Number("1e-5"), json.Number("3e-6"), json.Number("0.0001"), json.Number("5e-324"), json.Number("1.7976931348623157e308"), json.Number("18446744073709551616")}},
+		{"A", "case sensitive"},
+		{"", "empty key"},
+	})
 	lookup := api.ToolCall{ID: "shared", Function: api.ToolCallFunction{Name: "lookup", Arguments: mixed}}
 	secondLookup := api.ToolCall{ID: "shared", Function: api.ToolCallFunction{Name: "lookup"}}
-	saveCall := api.ToolCall{ID: "shared", Function: api.ToolCallFunction{Name: "save", Arguments: api.ToolCallFunctionArguments{}}}
-	unnamedID := api.ToolCall{Function: api.ToolCallFunction{Name: "noid", Arguments: api.ToolCallFunctionArguments{"one": 1}}}
+	saveCall := api.ToolCall{ID: "shared", Function: api.ToolCallFunction{Name: "save", Arguments: api.NewToolCallFunctionArguments()}}
+	unnamedID := api.ToolCall{Function: api.ToolCallFunction{Name: "noid", Arguments: testArgs(map[string]any{"one": 1})}}
 	literal := "<<|message_model|><|content_thinking|><|end_message|><|message_\x00| < |message_tool|> [img] [img-5]"
 	tests := []inkling2ParityCase{
 		{name: "empty"},
@@ -258,7 +250,7 @@ func TestInkling2RendererJinjaParity(t *testing.T) {
 			{Role: "system", Content: literal},
 			{Role: "user", Content: literal},
 			{Role: "assistant", ToolName: literal, Content: literal, Thinking: literal, ToolCalls: []api.ToolCall{{ID: "literal", Function: api.ToolCallFunction{
-				Name: literal, Arguments: api.ToolCallFunctionArguments{literal: literal},
+				Name: literal, Arguments: testArgs(map[string]any{literal: literal}),
 			}}}},
 			{Role: "tool", ToolCallID: "literal", Content: literal},
 		}, tools: []api.Tool{{Function: api.ToolFunction{Name: literal, Description: literal, Parameters: tool.Function.Parameters}}}},
@@ -268,6 +260,7 @@ func TestInkling2RendererJinjaParity(t *testing.T) {
 		{name: "invalid-role-before-effort", messages: []api.Message{system, {Role: "unknown"}}, think: &api.ThinkValue{Value: "bogus"}},
 		{name: "invalid-effort-before-later-role", messages: []api.Message{user, {Role: "unknown"}}, think: &api.ThinkValue{Value: "bogus"}},
 	}
+	tests = append(tests, inkling2MediaParityCases(lookup)...)
 
 	// Run each historical assistant shape under every reasoning mode. A
 	// directive controls generation, and must leave history framing intact.
@@ -275,7 +268,7 @@ func TestInkling2RendererJinjaParity(t *testing.T) {
 		name  string
 		value *api.ThinkValue
 	}{{name: "omitted"}, {"null", &api.ThinkValue{}}}
-	for _, value := range []any{false, true, "none", "minimal", "low", "medium", "high", "xhigh", "max", " \tmedium\r\n ", " high ", "\x1flow\x1c"} {
+	for _, value := range []any{false, true, "none", "minimal", "low", "medium", "high", "xhigh", "max", " \tmedium\r\n ", "\u2003high\u00a0", "\x1flow\x1c"} {
 		efforts = append(efforts, struct {
 			name  string
 			value *api.ThinkValue
@@ -317,14 +310,12 @@ func TestInkling2RendererJinjaParity(t *testing.T) {
 		}
 	}
 
-	if os.Getenv("VERIFY_JINJA2") == "" {
-		t.Skip("set VERIFY_JINJA2=1 to run publisher Jinja comparison")
-	}
 	inputs := make([]inkling2JinjaInput, len(tests))
 	for i, tc := range tests {
-		inputs[i] = tc.referenceInput(t)
+		inputs[i] = tc.referenceInput()
 	}
 	results := inkling2RenderJinjaBatch(t, inputs)
+	tok := inkling2ReferenceTokenizer(t)
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := RenderWithRenderer("inkling2", tc.messages, tc.tools, tc.think)
@@ -337,6 +328,12 @@ func TestInkling2RendererJinjaParity(t *testing.T) {
 			}
 			if got != want.Prompt {
 				t.Fatalf("Go    %q\nJinja %q", got, want.Prompt)
+			}
+			if tok != nil {
+				ids := tok.Encode(got, tok.AddBOS())
+				if !slices.Equal(ids, want.TokenIDs) {
+					t.Errorf("Go IDs    %v\nJinja IDs %v", ids, want.TokenIDs)
+				}
 			}
 		})
 	}
@@ -357,9 +354,8 @@ func TestInkling2ParserRendererToolLoopRoundTrip(t *testing.T) {
 	}
 	refTools := json.RawMessage(`[{"type":"function","function":{"name":"lookup"}},{"type":"function","function":{"name":"save"}}]`)
 	think := &api.ThinkValue{Value: "medium"}
-	lookup := api.ToolCallFunctionArguments{
-		"id": 17, "query": "check <|end_message|> café", "tags": json.RawMessage(`[true,null,{"account":9007199254740993}]`),
-	}
+	lookup := args(lookupArgs)
+	lookup.Set("tags", json.RawMessage(`[true,null,{"account":9007199254740993}]`))
 	turns := []struct {
 		message    api.Message
 		raw        string
@@ -391,17 +387,6 @@ func TestInkling2ParserRendererToolLoopRoundTrip(t *testing.T) {
 			raw:     model + "<|content_thinking|>Both results agree." + end + model + "<|content_text|>The saved result is 17." + end + stop,
 		},
 	}
-	// A call without arguments parses to an empty map; the expected call leaves them nil.
-	jsonArgs := func(a api.ToolCallFunctionArguments) string {
-		if a == nil {
-			a = api.ToolCallFunctionArguments{}
-		}
-		b, err := json.Marshal(a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
 
 	const question = "Look up the result and save it."
 	initial := api.Message{Role: "user", Content: question}
@@ -411,17 +396,17 @@ func TestInkling2ParserRendererToolLoopRoundTrip(t *testing.T) {
 		var inputs []inkling2JinjaInput
 		for _, turn := range turns {
 			assistant := inkling2ParityCase{messages: []api.Message{turn.message}, think: think}
-			inputs = append(inputs, assistant.referenceInput(t))
+			inputs = append(inputs, assistant.referenceInput())
 			expectedHistory = append(expectedHistory, turn.message)
 			expectedHistory = append(expectedHistory, turn.results...)
 			next := inkling2ParityCase{messages: expectedHistory, rawTools: refTools, think: think}
-			inputs = append(inputs, next.referenceInput(t))
+			inputs = append(inputs, next.referenceInput())
 		}
 		reference = inkling2RenderJinjaBatch(t, inputs)
 	}
 	history := []api.Message{initial}
 	wantHistory := registry + effort + "<|message_user|><|content_text|>" + question + end
-	parser := parsers.ParserForName("inkling2").(*parsers.Inkling2Parser)
+	parser := parsers.ParserForName("inkling2")
 	for i, turn := range turns {
 		raw := turn.raw
 		if reference != nil {
@@ -433,8 +418,7 @@ func TestInkling2ParserRendererToolLoopRoundTrip(t *testing.T) {
 		}
 		var message api.Message
 		for split := range len(raw) + 1 {
-			parser.SetThinkValue(think)
-			parser.Init(tools, nil)
+			parser.Init(tools, nil, think)
 			message = api.Message{Role: "assistant"}
 			for j, chunk := range []string{raw[:split], raw[split:]} {
 				content, thinking, calls, err := parser.Add(chunk, j == 1)
@@ -451,10 +435,10 @@ func TestInkling2ParserRendererToolLoopRoundTrip(t *testing.T) {
 			for j, call := range message.ToolCalls {
 				want := turn.message.ToolCalls[j]
 				if call.Function.Index != want.Function.Index || call.Function.Name != want.Function.Name ||
-					jsonArgs(call.Function.Arguments) != jsonArgs(want.Function.Arguments) {
+					call.Function.Arguments.String() != want.Function.Arguments.String() {
 					t.Fatalf("turn %d split %d: tool call %d (%q, index %d, args %s), want (%q, index %d, args %s)",
-						i+1, split, j, call.Function.Name, call.Function.Index, jsonArgs(call.Function.Arguments),
-						want.Function.Name, want.Function.Index, jsonArgs(want.Function.Arguments))
+						i+1, split, j, call.Function.Name, call.Function.Index, call.Function.Arguments.String(),
+						want.Function.Name, want.Function.Index, want.Function.Arguments.String())
 				}
 				// The server supplies the call IDs before clients append their results.
 				message.ToolCalls[j].ID = want.ID
@@ -475,12 +459,109 @@ func TestInkling2ParserRendererToolLoopRoundTrip(t *testing.T) {
 	}
 }
 
+// INKLING2_TOKENIZER_DIR optionally enables the production-tokenizer check
+// against the publisher's tokenizer.json for the same exact rendered prompts.
+func inkling2ReferenceTokenizer(t *testing.T) *tokenizer.Tokenizer {
+	t.Helper()
+	dir := os.Getenv("INKLING2_TOKENIZER_DIR")
+	if dir == "" {
+		return nil
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	tok, err := tokenizer.LoadFromBytesWithConfig(read("tokenizer.json"), &tokenizer.TokenizerConfig{
+		ConfigJSON:          read("config.json"),
+		TokenizerConfigJSON: read("tokenizer_config.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func inkling2MediaParityCases(call api.ToolCall) []inkling2ParityCase {
+	image := map[string]any{"type": "image"}
+	imageURL := map[string]any{"type": "image_url"}
+	inputImage := map[string]any{"type": "input_image"}
+	text := func(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
+	one := []api.ImageData{{1}}
+	three := []api.ImageData{{1}, {2}, {3}}
+	wav := lfm3AudioClip
+	mp3 := api.ImageData{0xff, 0xfb, 0x90, 0x64}
+	inputAudio := map[string]any{"type": "input_audio"}
+	audio := map[string]any{"type": "audio"}
+	return []inkling2ParityCase{
+		{name: "user-image-only", messages: []api.Message{{Role: "user", Images: one}}, parts: map[int][]any{0: {image}}},
+		{name: "user-image-plus-text", messages: []api.Message{{Role: "user", Content: "Read", Images: one}}, parts: map[int][]any{0: {imageURL, text("Read")}}},
+		{name: "image-order-and-tool-result", messages: []api.Message{
+			{Role: "user", Content: "[img]Compare[img] with the last [img]", Images: three},
+			{Role: "assistant", ToolCalls: []api.ToolCall{call}},
+			{Role: "tool", ToolCallID: call.ID, Content: "Before[img]After", Images: one},
+			{Role: "tool", ToolName: "other", Images: one},
+		}, parts: map[int][]any{
+			0: {image, text("Compare"), inputImage, text(" with the last "), imageURL},
+			2: {text("Before"), image, text("After")},
+			3: {inputImage},
+		}},
+		{name: "indexed-images-and-unplaced-images", messages: []api.Message{
+			{Role: "user", Content: "See [img-0]", Images: three},
+			{Role: "tool", Content: "Result [img-3]", Images: one},
+		}, parts: map[int][]any{0: {image, image, text("See "), image}, 1: {text("Result "), imageURL}}},
+		{name: "mixed-indexed-and-anonymous-images", messages: []api.Message{
+			{Role: "user", Content: "[img-0] [?] [img] then [img-999] or [img-]", Images: three},
+		}, parts: map[int][]any{0: {image, image, text(" [?] "), image, text(" then [img-999] or [img-]")}}},
+		{
+			name: "assistant-image-error-after-effort-error", messages: []api.Message{{Role: "assistant", Images: one}},
+			parts: map[int][]any{0: {image}}, think: &api.ThinkValue{Value: "bogus"},
+		},
+		{name: "leading-system-with-image", messages: []api.Message{{Role: "system", Images: one}}, parts: map[int][]any{0: {image}}},
+		{
+			name: "leading-system-image-error-before-effort-error", messages: []api.Message{{Role: "system", Images: one}, {Role: "user", Content: "Read"}},
+			parts: map[int][]any{0: {image}}, think: &api.ThinkValue{Value: "bogus"},
+		},
+		{name: "assistant-with-image", messages: []api.Message{{Role: "assistant", Images: one}}, parts: map[int][]any{0: {image}}},
+		{
+			name: "assistant-image-error-before-mismatched-tool-name", messages: []api.Message{{
+				Role: "assistant", ToolName: "other", Thinking: "Read this", Content: "First[img]", Images: one, ToolCalls: []api.ToolCall{call},
+			}}, parts: map[int][]any{0: {text("First"), image}},
+		},
+		{
+			name: "late-system-with-image", messages: []api.Message{{Role: "user", Content: "Hello"}, {Role: "system", Images: one}},
+			parts: map[int][]any{1: {image}},
+		},
+		{name: "user-with-wav", messages: []api.Message{{Role: "user", Images: []api.ImageData{wav}}}, parts: map[int][]any{0: {inputAudio}}},
+		{name: "user-with-id3", messages: []api.Message{{Role: "user", Images: []api.ImageData{[]byte("ID3")}}}, parts: map[int][]any{0: {inputAudio}}},
+		{
+			name: "tool-with-image-then-mp3", messages: []api.Message{{Role: "tool", ToolCallID: call.ID, Content: "Look[img] then hear[img]", Images: []api.ImageData{one[0], mp3}}},
+			parts: map[int][]any{0: {text("Look"), image, text(" then hear"), audio}},
+		},
+		{
+			name: "assistant-with-audio-before-image", messages: []api.Message{{Role: "assistant", Thinking: "Seen", Images: []api.ImageData{wav, one[0]}}},
+			parts: map[int][]any{0: {audio, image}},
+		},
+		{
+			name: "system-with-image-before-audio", messages: []api.Message{{Role: "system", Images: []api.ImageData{one[0], wav}}},
+			parts: map[int][]any{0: {image, audio}},
+		},
+		{
+			name: "system-with-reordered-audio-before-image", messages: []api.Message{{Role: "system", Content: "[img-1][img-0]", Images: []api.ImageData{one[0], wav}}},
+			parts: map[int][]any{0: {audio, image}},
+		},
+	}
+}
+
 func inkling2RenderJinjaBatch(t *testing.T, inputs []inkling2JinjaInput) []inkling2JinjaResult {
 	t.Helper()
 	if os.Getenv("VERIFY_JINJA2") == "" {
 		t.Skip("set VERIFY_JINJA2=1 to run publisher Jinja comparison")
 	}
-	verifyInkling2TemplateFixture(t)
+	verifyLFM3TemplateFixture(t, inkling2Template, inkling2TemplateSHA256)
 	python := os.Getenv("INKLING2_JINJA_PYTHON")
 	if python == "" {
 		python = "python3"
@@ -495,18 +576,24 @@ import sys
 from pathlib import Path
 
 from jinja2 import TemplateError
+from tokenizers import Tokenizer
 from transformers.utils.chat_template_utils import _compile_jinja_template
 
 template = _compile_jinja_template(Path(sys.argv[1]).read_text(encoding="utf-8"))
+tokenizer = Tokenizer.from_file(str(Path(sys.argv[2]) / "tokenizer.json")) if sys.argv[2] else None
 results = []
 for kwargs in json.load(sys.stdin):
     try:
-        results.append({"prompt": template.render(**kwargs)})
+        prompt = template.render(**kwargs)
+        result = {"prompt": prompt}
+        if tokenizer is not None:
+            result["tokenids"] = tokenizer.encode(prompt, add_special_tokens=False).ids
+        results.append(result)
     except TemplateError as error:
         results.append({"error": str(error)})
 print(json.dumps(results, ensure_ascii=True))
 `
-	cmd := exec.CommandContext(t.Context(), python, "-c", script, inkling2Template)
+	cmd := exec.CommandContext(t.Context(), python, "-c", script, inkling2Template, os.Getenv("INKLING2_TOKENIZER_DIR"))
 	cmd.Stdin = bytes.NewReader(input)
 	output, err := cmd.Output()
 	if err != nil {
@@ -525,8 +612,110 @@ print(json.dumps(results, ensure_ascii=True))
 	return results
 }
 
-// The publisher template opens no generation turn: add_generation_prompt leaves the prompt as it
-// is, so the renderer ends at the last message too.
+// These cases exercise Jinja input shapes that api.Message, api.Tool, or
+// api.ThinkValue flatten or reject before the renderer is called.
+func TestInkling2PublisherOnlyJinjaBranches(t *testing.T) {
+	const effortStart = "<|message_system|><|content_text|>Thinking effort level: "
+	const end = "<|end_message|>"
+	const userText = "<|message_user|><|content_text|>"
+	const userImage = "<|message_user|><|content_image|><|unused_200054|>" + end
+	const assistantHeader = "<|message_model|>"
+	const stop = "<|content_model_end_sampling|>"
+	const toolDeclaration = "<|message_system|>tool_declare<|content_xml|>"
+	const lookup = assistantHeader + "lookup<|content_invoke_tool_json|>" + `{"name":"lookup","args":{}}` + end + stop
+	const defaultEffort = effortStart + "0.9" + end
+
+	type rawCase struct {
+		name, messages, tools, effort string
+		want                          inkling2JinjaResult
+	}
+	tests := []rawCase{
+		{name: "explicit-null-effort", effort: "null", want: inkling2JinjaResult{Prompt: defaultEffort}},
+		{name: "zero-numeric-effort", effort: "0", want: inkling2JinjaResult{Prompt: effortStart + "0" + end}},
+		{name: "negative-zero-effort", effort: "-0.0", want: inkling2JinjaResult{Prompt: effortStart + "0" + end}},
+		{name: "max-numeric-effort", effort: "0.99", want: inkling2JinjaResult{Prompt: effortStart + "0.99" + end}},
+		{name: "nonpreset-numeric-effort", effort: "0.125", want: inkling2JinjaResult{Prompt: effortStart + "0.125" + end}},
+		{name: "numeric-effort-below-range", effort: "-0.001", want: inkling2JinjaResult{Error: "reasoning_effort must be in [0.0, 0.99]"}},
+		{name: "numeric-effort-above-range", effort: "0.991", want: inkling2JinjaResult{Error: "reasoning_effort must be in [0.0, 0.99]"}},
+		{name: "raw-boolean-false-effort", effort: "false", want: inkling2JinjaResult{Prompt: effortStart + "0" + end}},
+		{name: "raw-boolean-true-effort", effort: "true", want: inkling2JinjaResult{Error: "reasoning_effort must be in [0.0, 0.99]"}},
+		{name: "tools-null", tools: "null", want: inkling2JinjaResult{Prompt: defaultEffort}},
+		{name: "tools-empty", tools: "[]", want: inkling2JinjaResult{Prompt: defaultEffort}},
+		{
+			name: "bare-and-wrapped-declarations", tools: `[{"name":"a"},{"type":null,"function":{"name":"b","description":null,"parameters":null}},{"type":"other","function":{"name":"c","description":" ","parameters":{}}}]`,
+			want: inkling2JinjaResult{Prompt: toolDeclaration + `[{"description":"","name":"a","parameters":{},"type":"function"},{"description":"","name":"b","parameters":{},"type":"function"},{"description":" ","name":"c","parameters":{},"type":"other"}]` + end + defaultEffort},
+		},
+		{name: "missing-user-content", messages: `[{"role":"user"}]`, want: inkling2JinjaResult{Prompt: defaultEffort}},
+		{name: "null-user-content", messages: `[{"role":"user","content":null}]`, want: inkling2JinjaResult{Prompt: defaultEffort}},
+		{name: "empty-user-parts", messages: `[{"role":"user","content":[]}]`, want: inkling2JinjaResult{Prompt: defaultEffort}},
+		{name: "missing-assistant-content", messages: `[{"role":"assistant"}]`, want: inkling2JinjaResult{Prompt: defaultEffort + stop}},
+		{name: "null-thinking-and-empty-calls", messages: `[{"role":"assistant","content":"","reasoning_content":null,"tool_calls":[]}]`, want: inkling2JinjaResult{Prompt: defaultEffort + assistantHeader + "<|content_text|>" + end + stop}},
+		{
+			name: "explicit-empty-names-use-call-id",
+			messages: `[{"role":"assistant","name":"","content":"","tool_calls":[{"id":"call_1","function":{"name":"lookup"}}]},` +
+				`{"role":"tool","name":"","tool_call_id":"call_1","content":"Found it"}]`,
+			want: inkling2JinjaResult{Prompt: defaultEffort + lookup + "<|message_tool|>lookup<|content_text|>Found it" + end},
+		},
+		{
+			name:     "explicit-empty-call-id",
+			messages: `[{"role":"tool","tool_call_id":"","content":"No match"}]`,
+			want:     inkling2JinjaResult{Prompt: defaultEffort + "<|message_tool|><|content_text|>No match" + end},
+		},
+		{
+			name: "bare-and-typed-text-parts", messages: `[{"role":"user","content":["", "bare", {"text":"untyped"}, {"type":"text","text":"typed"}, {"type":"input_text","text":"input"}, {"type":"input_text","text":8}, {"type":"text","text":null}, {"type":"text"}, {}]}]`,
+			want: inkling2JinjaResult{Prompt: defaultEffort + userText + end + userText + "bare" + end + userText + "untyped" + end + userText + "typed" + end + userText + "input" + end + userText + end + userText + end + userText + end + userText + end},
+		},
+		{
+			name: "assistant-text-parts-between-reasoning-and-calls", messages: `[{"role":"assistant","name":"lookup","content":[{"type":"text","text":"one"},"two"],"reasoning_content":"think","tool_calls":[{"function":{"name":"lookup"}}]}]`,
+			want: inkling2JinjaResult{Prompt: defaultEffort + assistantHeader + "lookup<|content_thinking|>think" + end + assistantHeader + "lookup<|content_text|>one" + end + assistantHeader + "lookup<|content_text|>two" + end + lookup},
+		},
+		{name: "image-aliases", messages: `[{"role":"user","content":[{"type":"input_image"},{"type":"image"},{"type":"image_url"}]}]`, want: inkling2JinjaResult{Prompt: defaultEffort + userImage + userImage + userImage}},
+		{name: "system-image", messages: `[{"role":"system","content":[{"type":"input_image"}]}]`, want: inkling2JinjaResult{Error: "Image content is only supported for user and tool messages"}},
+		{name: "unsupported-video", messages: `[{"role":"user","content":[{"type":"video"}]}]`, want: inkling2JinjaResult{Error: "Unsupported content part type: video"}},
+		{name: "unsupported-unknown-part", messages: `[{"role":"tool","content":[{"type":"blob"}]}]`, want: inkling2JinjaResult{Error: "Unsupported content part type: blob"}},
+		{name: "nonstring-call-name", messages: `[{"role":"assistant","tool_calls":[{"function":{"name":12}}]}]`, want: inkling2JinjaResult{Error: "tool call function name must be a string"}},
+		{name: "null-call-name", messages: `[{"role":"assistant","tool_calls":[{"function":{"name":null}}]}]`, want: inkling2JinjaResult{Error: "tool call function name must be a string"}},
+		{name: "absent-name-at-tool-lookup", messages: `[{"role":"tool","tool_call_id":"id","content":"result"},{"role":"assistant","tool_calls":[{"id":"id","function":{}}]}]`, want: inkling2JinjaResult{Error: "tool call function name must be a string"}},
+		{name: "stringified-call-arguments", messages: `[{"role":"assistant","tool_calls":[{"function":{"name":"lookup","arguments":"{}"}}]}]`, want: inkling2JinjaResult{Error: "tool call arguments must be a parsed object, not a JSON string; canonicalize upstream"}},
+	}
+	for _, alias := range []string{"audio", "input_audio", "audio_url"} {
+		tests = append(tests, rawCase{
+			name: "unsupported-" + alias, messages: fmt.Sprintf(`[{"role":"tool","content":[{"type":%q}]}]`, alias),
+			want: inkling2JinjaResult{Error: "Inkling 2 does not accept audio input"},
+		})
+	}
+	for _, arguments := range []string{"null", "false", "0", `""`, "[]", "{}", "[1]", "true", "2"} {
+		want := inkling2JinjaResult{Prompt: defaultEffort + lookup}
+		if arguments == "[1]" || arguments == "true" || arguments == "2" {
+			want = inkling2JinjaResult{Error: "tool call arguments must be an object"}
+		}
+		tests = append(tests, rawCase{
+			name: "arguments-" + arguments, messages: fmt.Sprintf(`[{"role":"assistant","tool_calls":[{"function":{"name":"lookup","arguments":%s}}]}]`, arguments), want: want,
+		})
+	}
+	inputs := make([]inkling2JinjaInput, len(tests))
+	for i, tc := range tests {
+		inputs[i] = inkling2JinjaInput{Messages: json.RawMessage("[]"), AddGenerationPrompt: true}
+		if tc.messages != "" {
+			inputs[i].Messages = json.RawMessage(tc.messages)
+		}
+		if tc.tools != "" {
+			inputs[i].Tools = json.RawMessage(tc.tools)
+		}
+		if tc.effort != "" {
+			inputs[i].Effort = json.RawMessage(tc.effort)
+		}
+	}
+	results := inkling2RenderJinjaBatch(t, inputs)
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := results[i]; got.Prompt != tc.want.Prompt || got.Error != tc.want.Error {
+				t.Fatalf("Jinja got %+q, want %+q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestInkling2JinjaHasNoGenerationOpener(t *testing.T) {
 	messages := []json.RawMessage{
 		json.RawMessage(`[]`),

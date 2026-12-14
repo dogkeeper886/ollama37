@@ -7,19 +7,11 @@ import "github.com/ollama/ollama/api"
 // decides whether to reason; the parser withholds that reasoning from output.
 type FlintParser struct {
 	GLM46Parser
-	think      *api.ThinkValue
 	noThinking bool
 }
 
-// SetThinkValue carries the per-request think flag, which the fork's Parser
-// interface does not pass to Init.
-func (p *FlintParser) SetThinkValue(think *api.ThinkValue) {
-	p.think = think
-}
-
-func (p *FlintParser) Init(tools []api.Tool, lastMessage *api.Message) []api.Tool {
-	think := p.think
-	prepared := p.GLM46Parser.Init(tools, lastMessage)
+func (p *FlintParser) Init(tools []api.Tool, lastMessage *api.Message, think *api.ThinkValue) []api.Tool {
+	prepared := p.GLM46Parser.Init(tools, lastMessage, think)
 	p.buffer.Reset()
 	p.noThinking = think != nil && !think.Bool()
 	p.state = glm46ParserState_LookingForThinkingOpen

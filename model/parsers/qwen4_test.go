@@ -19,19 +19,6 @@ const (
 	qwen4TestThinkClose = "<" + "/" + "think" + ">"
 )
 
-// qwen4TestParser readies the qwen4 parser as the server does: main's
-// Parser.Init takes no think value, so SetThinkValue carries it first.
-func qwen4TestParser(t *testing.T, tools []api.Tool, think *api.ThinkValue) Parser {
-	t.Helper()
-	parser, ok := ParserForName("qwen4").(*Qwen35Parser)
-	if !ok {
-		t.Fatal("qwen4 parser is not registered")
-	}
-	parser.SetThinkValue(think)
-	parser.Init(tools, nil)
-	return parser
-}
-
 func qwen4TestTools() []api.Tool {
 	return []api.Tool{
 		tool("get_weather", map[string]api.ToolProperty{
@@ -56,7 +43,11 @@ func TestQwen4ParserReferenceContinuationAtEverySplit(t *testing.T) {
 		var content, thinking strings.Builder
 		var calls []api.ToolCall
 
-		parser := qwen4TestParser(t, tools, &api.ThinkValue{Value: "high"})
+		parser := ParserForName("qwen4")
+		if parser == nil {
+			t.Fatal("qwen4 parser is not registered")
+		}
+		parser.Init(tools, nil, &api.ThinkValue{Value: "high"})
 		for i, chunk := range chunks {
 			chunkContent, chunkThinking, chunkCalls, err := parser.Add(chunk, i == len(chunks)-1)
 			if err != nil {
@@ -79,13 +70,13 @@ func TestQwen4ParserReferenceContinuationAtEverySplit(t *testing.T) {
 		if got, want := calls[0].Function.Name, "get_weather"; got != want {
 			t.Fatalf("first tool name = %q, want %q", got, want)
 		}
-		if got, ok := calls[0].Function.Arguments["city"]; !ok || got != "Montréal" {
+		if got, ok := calls[0].Function.Arguments.Get("city"); !ok || got != "Montréal" {
 			t.Fatalf("city argument = %#v, %v; want %q, true", got, ok, "Montréal")
 		}
 		if got, want := calls[1].Function.Name, "set_uv_threshold"; got != want {
 			t.Fatalf("second tool name = %q, want %q", got, want)
 		}
-		if got, ok := calls[1].Function.Arguments["index"]; !ok || got != 5 {
+		if got, ok := calls[1].Function.Arguments.Get("index"); !ok || got != 5 {
 			t.Fatalf("index argument = %#v, %v; want 5, true", got, ok)
 		}
 	}
@@ -112,7 +103,8 @@ func TestQwen4ParserThinkingOff(t *testing.T) {
 	const continuation = "Answer directly." +
 		"<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"
 
-	parser := qwen4TestParser(t, qwen4TestTools(), &api.ThinkValue{Value: false})
+	parser := ParserForName("qwen4")
+	parser.Init(qwen4TestTools(), nil, &api.ThinkValue{Value: false})
 	content, thinking, calls, err := parser.Add(continuation, true)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +118,7 @@ func TestQwen4ParserThinkingOff(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("tool calls = %d, want 1", len(calls))
 	}
-	if got, ok := calls[0].Function.Arguments["city"]; !ok || got != "Paris" {
+	if got, ok := calls[0].Function.Arguments.Get("city"); !ok || got != "Paris" {
 		t.Fatalf("city argument = %#v, %v; want %q, true", got, ok, "Paris")
 	}
 }
@@ -144,8 +136,12 @@ func TestQwen4ParserMalformedAndControlLikeContent(t *testing.T) {
 			wantContent:  "ordinary <tool_calling> marker.",
 			wantThinking: "Plan",
 		},
-		// Upstream's "truncated tool call" case is omitted: it relies on the
-		// done-time flush in Qwen3CoderParser, which the fork does not carry.
+		{
+			name:         "truncated tool call",
+			continuation: "Plan" + "</think>" + "Before<tool_call><function=get_weather>",
+			wantContent:  "Before<tool_call><function=get_weather>",
+			wantThinking: "Plan",
+		},
 		{
 			// The prompt already opened thinking; a repeated open still parses.
 			name:         "repeated think open",
@@ -157,7 +153,8 @@ func TestQwen4ParserMalformedAndControlLikeContent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			parser := qwen4TestParser(t, nil, &api.ThinkValue{Value: true})
+			parser := ParserForName("qwen4")
+			parser.Init(nil, nil, &api.ThinkValue{Value: true})
 			content, thinking, calls, err := parser.Add(tt.continuation, true)
 			if err != nil {
 				t.Fatal(err)
@@ -174,5 +171,9 @@ func TestQwen4ParserCapabilities(t *testing.T) {
 	parser := ParserForName("qwen4")
 	if !parser.HasToolSupport() || !parser.HasThinkingSupport() {
 		t.Fatal("qwen4 parser must support tools and thinking")
+	}
+	parser.Init(nil, nil, &api.ThinkValue{Value: true})
+	if got := parser.ThinkingClose(); len(got) != 1 || got[0] != "</"+"think"+">" {
+		t.Fatalf("ThinkingClose() = %v", got)
 	}
 }

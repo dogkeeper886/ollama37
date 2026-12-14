@@ -1,0 +1,16 @@
+diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
+index 632ce4b..7145df2 100644
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -675,7 +675,10 @@ static __global__ void mul_mat_q_few(
+             if (ncopies % warp_size == 0 || c < ncopies) {
+                 const int row = min(row0 + i, nrows_x - 1);
+                 const char * src = x + int64_t(row)*stride_row_x + int64_t(iu0)*unit_size;
+-                if constexpr (unaligned) {
++                // ollama37: plain if - nvcc 11.4 cannot constant-fold an if constexpr on a
++                // lambda-captured local (EDG: "the value of *this cannot be used as a constant");
++                // unaligned is a template constant, so the dead branch is elided either way.
++                if (unaligned) {
+                     const int off = (uintptr_t) src % 16;
+                     if (16*ic < off + nunits_stage*unit_size) {
+                         cp_async_cg_16<0>(dst_stage + i*sram_stride + 16*ic, src - off + 16*ic);

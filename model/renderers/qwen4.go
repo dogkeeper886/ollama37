@@ -1,16 +1,14 @@
 package renderers
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"unicode"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/types/model"
 )
 
 const (
@@ -33,20 +31,32 @@ const (
 // qwen4Renderer renders the Qwen4 chat encoding: a leading system turn that
 // always carries the reasoning-effort instruction and the tool registry, one
 // plain turn per message, tight assistant think blocks, bare tool turns, and a
-// generation prompt that opens thinking unless the effort is off. It is
-// upstream Ollama's qwen4 renderer without image input: this fork runs Qwen4's
-// text model only.
-type qwen4Renderer struct{}
+// generation prompt that opens thinking unless the effort is off.
+type qwen4Renderer struct {
+	useImgTags bool
+}
+
+func (r *qwen4Renderer) LeadingBOS() string {
+	return ""
+}
+
+func (r *qwen4Renderer) Thinking() *model.Thinking {
+	return &model.Thinking{
+		Values:  []any{false, "low", "medium", "high", "xhigh", "max"},
+		Default: qwen4DefaultEffort,
+	}
+}
 
 // qwen4ReasoningEffort resolves an Ollama thinking control to one of the effort
-// names the Qwen4 encoder accepts; anything else gets the encoder default.
+// names the Qwen4 encoder accepts. Qwen4 has no "medium" level, so it and the
+// boolean default resolve to the encoder default; "max" is Ollama's top tier.
 func qwen4ReasoningEffort(think *api.ThinkValue) (string, error) {
 	if think == nil || think.Value == nil {
 		return qwen4DefaultEffort, nil
 	}
-	// Upstream checks the transport type with ThinkValue.IsValid. main's IsValid
-	// also rejects names other than low, medium and high, so the default case
-	// checks the type here.
+	if !think.IsValid() {
+		return "", fmt.Errorf("invalid thinking value %v", think.Value)
+	}
 	switch value := think.Value.(type) {
 	case bool:
 		if value {
@@ -57,11 +67,26 @@ func qwen4ReasoningEffort(think *api.ThinkValue) (string, error) {
 		switch value {
 		case "off", "low", "high", "xhigh":
 			return value, nil
+		case "medium":
+			return "high", nil
+		case "max":
+			return "xhigh", nil
 		}
-		return qwen4DefaultEffort, nil
-	default:
-		return "", fmt.Errorf("invalid thinking value %v", think.Value)
 	}
+	return qwen4DefaultEffort, nil
+}
+
+func qwen4Content(message api.Message, useImgTags bool, imageOffset int) (string, int) {
+	if useImgTags {
+		return renderContentWithImageTags(message.Content, len(message.Images), imageOffset)
+	}
+
+	var sb strings.Builder
+	for range message.Images {
+		sb.WriteString("<|vision_start|><|image_pad|><|vision_end|>")
+	}
+	sb.WriteString(message.Content)
+	return sb.String(), imageOffset + len(message.Images)
 }
 
 // qwen4ArgumentText renders a tool-call argument value the way the encoder's
@@ -73,32 +98,10 @@ func qwen4ArgumentText(value any) (string, error) {
 	return PythonJSON(value, 0)
 }
 
-// qwen4ToolDefinition writes a tool as upstream marshals it. main's parameters
-// type writes a missing required list as null, which upstream's leaves out.
-func qwen4ToolDefinition(tool api.Tool) (string, error) {
-	type parameters struct {
-		Type       string                      `json:"type"`
-		Defs       any                         `json:"$defs,omitempty"`
-		Items      any                         `json:"items,omitempty"`
-		Required   []string                    `json:"required,omitempty"`
-		Properties map[string]api.ToolProperty `json:"properties"`
-	}
-	type function struct {
-		Name        string     `json:"name"`
-		Description string     `json:"description,omitempty"`
-		Parameters  parameters `json:"parameters"`
-	}
-	return PythonJSON(struct {
-		Type     string   `json:"type"`
-		Items    any      `json:"items,omitempty"`
-		Function function `json:"function"`
-	}{tool.Type, tool.Items, function{tool.Function.Name, tool.Function.Description, parameters(tool.Function.Parameters)}}, 0)
-}
-
 func writeQwen4Tools(sb *strings.Builder, tools []api.Tool) error {
 	sb.WriteString(qwen4ToolPreamble)
 	for _, tool := range tools {
-		definition, err := qwen4ToolDefinition(tool)
+		definition, err := PythonJSON(tool, 0)
 		if err != nil {
 			return fmt.Errorf("render Qwen4 tool %q: %w", tool.Function.Name, err)
 		}
@@ -122,10 +125,8 @@ func writeQwen4AssistantBody(sb *strings.Builder, message api.Message, content s
 	sb.WriteString(qwen4Strip(content))
 	for _, call := range message.ToolCalls {
 		sb.WriteString("<tool_call>\n<function=" + call.Function.Name + ">\n")
-		// main's arguments are a map; sorted names match the order json.Marshal
-		// gives the template and keep the prompt identical across turns.
-		for _, name := range slices.Sorted(maps.Keys(call.Function.Arguments)) {
-			text, err := qwen4ArgumentText(call.Function.Arguments[name])
+		for name, value := range call.Function.Arguments.All() {
+			text, err := qwen4ArgumentText(value)
 			if err != nil {
 				return fmt.Errorf("render Qwen4 tool call %q argument %q: %w", call.Function.Name, name, err)
 			}
@@ -179,6 +180,11 @@ func qwen4SortToolRun(run []api.Message, byID map[string]int) []api.Message {
 	}
 	entries := make([]entry, len(run))
 	for i, message := range run {
+		// Media placeholders are numbered in render order while the runner's
+		// media list follows input order, so a media run must not move.
+		if len(message.Images) > 0 {
+			return run
+		}
 		position, ok := byID[message.ToolCallID]
 		if !ok {
 			return run
@@ -200,11 +206,6 @@ func (r *qwen4Renderer) Render(messages []api.Message, tools []api.Tool, think *
 	if err != nil {
 		return "", err
 	}
-	for _, message := range messages {
-		if len(message.Images) > 0 {
-			return "", errors.New("qwen4: image input is not supported")
-		}
-	}
 
 	var sb strings.Builder
 	// The encoder always opens with this turn, ahead of any caller instructions.
@@ -224,8 +225,11 @@ func (r *qwen4Renderer) Render(messages []api.Message, tools []api.Tool, think *
 	// that turn open; see TestQwen4RendererAssistantPrefillKnownDifference.
 	openTurn := len(messages) > 0 && qwen4Role(messages[len(messages)-1].Role) == "assistant"
 
+	imageOffset := 0
 	for i, message := range messages {
-		content := message.Content
+		content, nextOffset := qwen4Content(message, r.useImgTags, imageOffset)
+		imageOffset = nextOffset
+
 		role := qwen4Role(message.Role)
 		switch role {
 		case "system", "user":

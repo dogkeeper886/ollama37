@@ -21,7 +21,7 @@ func TestFlintParserStreaming(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for split := range len(tc.raw) + 1 {
 				p := ParserForName("flint")
-				p.Init(tools, nil)
+				p.Init(tools, nil, nil)
 				content, thinking := "", ""
 				var calls []api.ToolCall
 				for _, chunk := range []string{tc.raw[:split], tc.raw[split:]} {
@@ -47,7 +47,7 @@ func TestFlintParserStreaming(t *testing.T) {
 					if calls[0].Function.Name != "weather" {
 						t.Fatalf("tool = %q", calls[0].Function.Name)
 					}
-					if got := calls[0].Function.Arguments["city"]; got != "Paris" {
+					if got, _ := calls[0].Function.Arguments.Get("city"); got != "Paris" {
 						t.Fatalf("city = %#v", got)
 					}
 				}
@@ -67,8 +67,7 @@ func TestFlintParserExplicitReasoningPrefill(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := ParserForName("flint")
-			p.(*FlintParser).SetThinkValue(&api.ThinkValue{Value: tc.think})
-			p.Init(nil, nil)
+			p.Init(nil, nil, &api.ThinkValue{Value: tc.think})
 			content, thinking, _, err := p.Add(tc.raw, true)
 			if err != nil {
 				t.Fatal(err)
@@ -97,8 +96,7 @@ func TestFlintParserDisabledThinkingBarePrompt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for split := range len(tc.raw) + 1 {
 				p := ParserForName("flint")
-				p.(*FlintParser).SetThinkValue(&api.ThinkValue{Value: false})
-				p.Init(tools, nil)
+				p.Init(tools, nil, &api.ThinkValue{Value: false})
 				var content, thinking string
 				var calls []api.ToolCall
 				for _, chunk := range []string{tc.raw[:split], tc.raw[split:]} {
@@ -124,7 +122,7 @@ func TestFlintParserDisabledThinkingBarePrompt(t *testing.T) {
 					if calls[0].Function.Name != "weather" {
 						t.Fatalf("split %d: tool=%q", split, calls[0].Function.Name)
 					}
-					if got := calls[0].Function.Arguments["city"]; got != "Paris" {
+					if got, _ := calls[0].Function.Arguments.Get("city"); got != "Paris" {
 						t.Fatalf("split %d: city=%#v", split, got)
 					}
 				}
@@ -135,8 +133,7 @@ func TestFlintParserDisabledThinkingBarePrompt(t *testing.T) {
 
 func TestFlintParserDisabledThinkingStreamsDirectContent(t *testing.T) {
 	p := ParserForName("flint")
-	p.(*FlintParser).SetThinkValue(&api.ThinkValue{Value: false})
-	p.Init(nil, nil)
+	p.Init(nil, nil, &api.ThinkValue{Value: false})
 	content, thinking, calls, err := p.Add("Tok", false)
 	if err != nil || content != "Tok" || thinking != "" || len(calls) != 0 {
 		t.Fatalf("first chunk: content=%q thinking=%q calls=%v err=%v", content, thinking, calls, err)
@@ -153,8 +150,7 @@ func TestFlintParserDisabledThinkingByteChunks(t *testing.T) {
 	}}}
 	const raw = "<think>Check Paris conditions</think>Clear skies<tool_call>weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
 	p := ParserForName("flint")
-	p.(*FlintParser).SetThinkValue(&api.ThinkValue{Value: false})
-	p.Init(tools, nil)
+	p.Init(tools, nil, &api.ThinkValue{Value: false})
 	var content, thinking string
 	var calls []api.ToolCall
 	for i := range len(raw) {
@@ -199,8 +195,7 @@ func FuzzFlintParser(f *testing.F) {
 			think = &api.ThinkValue{Value: false}
 		}
 		parser := ParserForName("flint")
-		parser.(*FlintParser).SetThinkValue(think)
-		parser.Init(nil, nil)
+		parser.Init(nil, nil, think)
 		split := len(raw) / 2
 		_, _, _, _ = parser.Add(raw[:split], false)
 		_, _, _, _ = parser.Add(raw[split:], true)

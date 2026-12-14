@@ -36,10 +36,11 @@ const (
 )
 
 type GLM46Parser struct {
-	state     glm46ParserState
-	buffer    strings.Builder
-	tools     []api.Tool
-	callIndex int
+	state           glm46ParserState
+	buffer          strings.Builder
+	tools           []api.Tool
+	callIndex       int
+	thinkingEnabled bool
 }
 
 func (p *GLM46Parser) HasToolSupport() bool {
@@ -50,9 +51,31 @@ func (p *GLM46Parser) HasThinkingSupport() bool {
 	return true
 }
 
-func (p *GLM46Parser) Init(tools []api.Tool, lastMessage *api.Message) []api.Tool {
+func (p *GLM46Parser) ThinkingClose() []string {
+	if p.thinkingEnabled {
+		return []string{glm46ThinkingCloseTag}
+	}
+	return nil
+}
+
+func (p *GLM46Parser) PreservedTokens() []string {
+	return []string{
+		glm46ThinkingOpenTag,
+		glm46ThinkingCloseTag,
+		glm46ToolOpenTag,
+		glm46ToolCloseTag,
+		glm46ArgKeyOpenTag,
+		glm46ArgKeyCloseTag,
+		glm46ArgValueOpenTag,
+		glm46ArgValueCloseTag,
+	}
+}
+
+// func (p *GLM46Parser) Init(tools []api.Tool, lastMessage *api.Message) []api.Tool {
+func (p *GLM46Parser) Init(tools []api.Tool, lastMessage *api.Message, thinkValue *api.ThinkValue) []api.Tool {
 	p.tools = tools
 	p.callIndex = 0
+	p.thinkingEnabled = thinkValue == nil || thinkValue.Bool()
 	return tools
 }
 
@@ -618,7 +641,7 @@ func parseGLM46ToolCall(raw glm46EventRawToolCall, tools []api.Tool) (api.ToolCa
 	toolCall := api.ToolCall{
 		Function: api.ToolCallFunction{
 			Name:      functionName,
-			Arguments: api.ToolCallFunctionArguments{},
+			Arguments: api.NewToolCallFunctionArguments(),
 		},
 	}
 
@@ -629,7 +652,7 @@ func parseGLM46ToolCall(raw glm46EventRawToolCall, tools []api.Tool) (api.ToolCa
 		// Look up parameter type
 		var paramType api.PropertyType
 		if matchedTool != nil && matchedTool.Function.Parameters.Properties != nil {
-			if prop, ok := matchedTool.Function.Parameters.Properties[key]; ok {
+			if prop, ok := matchedTool.Function.Parameters.Properties.Get(key); ok {
 				// Handle anyOf by collecting all types from the union
 				if len(prop.AnyOf) > 0 {
 					for _, anyOfProp := range prop.AnyOf {
@@ -642,7 +665,7 @@ func parseGLM46ToolCall(raw glm46EventRawToolCall, tools []api.Tool) (api.ToolCa
 		}
 
 		// Parse value with type coercion
-		toolCall.Function.Arguments[key] = parseValue(value, paramType)
+		toolCall.Function.Arguments.Set(key, parseValue(value, paramType))
 	}
 
 	return toolCall, nil

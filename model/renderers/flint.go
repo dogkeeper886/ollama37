@@ -1,20 +1,20 @@
 package renderers
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/types/model"
 )
 
-// FlintRenderer is ported from upstream Ollama's. The publisher's bare
-// assistant prompt lets the model choose whether to reason; explicit thinking
-// controls add a prefill below.
 type FlintRenderer struct{}
+
+func (*FlintRenderer) LeadingBOS() string { return "" }
+
+// The publisher's bare assistant prompt lets the model choose whether to
+// reason. Explicit thinking controls add a prefill below.
+func (*FlintRenderer) Thinking() *model.Thinking { return nil }
 
 var flintRoleEscaper = strings.NewReplacer(
 	"<|begin_of_text|>", "&lt;|begin_of_text|&gt;",
@@ -73,15 +73,14 @@ func (*FlintRenderer) Render(messages []api.Message, tools []api.Tool, think *ap
 			for _, call := range message.ToolCalls {
 				out.WriteString("<tool_call>")
 				out.WriteString(call.Function.Name)
-				for _, name := range slices.Sorted(maps.Keys(call.Function.Arguments)) {
-					value := call.Function.Arguments[name]
+				for name, value := range call.Function.Arguments.All() {
 					out.WriteString("<arg_key>")
 					out.WriteString(name)
 					out.WriteString("</arg_key><arg_value>")
 					if s, ok := value.(string); ok {
 						out.WriteString(s)
 					} else {
-						formatted, err := flintJSON(value)
+						formatted, err := flintPythonJSON(value)
 						if err != nil {
 							return "", fmt.Errorf("Flint tool %q argument %q: %w", call.Function.Name, name, err)
 						}
@@ -125,7 +124,7 @@ func writeFlintTools(out *strings.Builder, tools []api.Tool) error {
 	out.WriteString("You may call one or more functions to assist with the user query.\n\n")
 	out.WriteString("You are provided with function signatures within <tools></tools> XML tags:\n<tools>")
 	for _, tool := range tools {
-		formatted, err := flintJSON(tool.Function)
+		formatted, err := flintPythonJSON(tool.Function)
 		if err != nil {
 			return fmt.Errorf("Flint tool %q schema: %w", tool.Function.Name, err)
 		}
@@ -135,17 +134,4 @@ func writeFlintTools(out *strings.Builder, tools []api.Tool) error {
 	out.WriteString("For each function call, output the function name and arguments within the following XML format:\n")
 	out.WriteString("<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value>...</tool_call>\n")
 	return nil
-}
-
-// flintJSON writes v as the template's tojson(ensure_ascii=False) does, with
-// ", " and ": " separators and <, > and & unescaped. Map keys come out sorted,
-// as in the fork's other renderers.
-func flintJSON(v any) (string, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return "", err
-	}
-	return string(addJSONSpaces(bytes.TrimSuffix(b.Bytes(), []byte("\n")))), nil
 }

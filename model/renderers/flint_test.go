@@ -1,6 +1,8 @@
 package renderers
 
 import (
+	"encoding/json"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -16,22 +18,22 @@ func TestFlintPublisherChatFixtures(t *testing.T) {
 	if verifyJinja2 {
 		templatePath = flintPublisherTemplatePath(t)
 	}
-	args := api.ToolCallFunctionArguments{}
-	args["city"] = "Paris"
-	args["units"] = 1
-	properties := map[string]api.ToolProperty{}
-	properties["city"] = api.ToolProperty{Type: api.PropertyType{"string"}}
+	args := api.NewToolCallFunctionArguments()
+	args.Set("city", "Paris")
+	args.Set("units", 1)
+	properties := api.NewToolPropertiesMap()
+	properties.Set("city", api.ToolProperty{Type: api.PropertyType{"string"}})
 	weather := api.Tool{Type: "function", Function: api.ToolFunction{
 		Name: "weather", Description: "Get weather",
 		Parameters: api.ToolFunctionParameters{Type: "object", Properties: properties, Required: []string{"city"}},
 	}}
 	weatherCall := api.ToolCall{Function: api.ToolCallFunction{Name: "weather", Arguments: args}}
-	emptyCall := api.ToolCall{Function: api.ToolCallFunction{Name: "weather", Arguments: api.ToolCallFunctionArguments{}}}
-	otherArgs := api.ToolCallFunctionArguments{}
-	otherArgs["text"] = "a<arg_key>b"
-	otherArgs["count"] = 2
-	otherArgs["valid"] = true
-	otherArgs["list"] = []any{1, "é"}
+	emptyCall := api.ToolCall{Function: api.ToolCallFunction{Name: "weather", Arguments: api.NewToolCallFunctionArguments()}}
+	otherArgs := api.NewToolCallFunctionArguments()
+	otherArgs.Set("text", "a<arg_key>b")
+	otherArgs.Set("count", 2)
+	otherArgs.Set("valid", true)
+	otherArgs.Set("list", []any{1, "é"})
 	otherCall := api.ToolCall{Function: api.ToolCallFunction{Name: "other", Arguments: otherArgs}}
 	user := api.Message{Role: "user", Content: "Call"}
 	assistant := api.Message{Role: "assistant", Thinking: "consider", Content: "Now", ToolCalls: []api.ToolCall{weatherCall}}
@@ -72,7 +74,7 @@ func TestFlintPublisherChatFixtures(t *testing.T) {
 		{"thinking without final", []api.Message{{Role: "assistant", Thinking: "consider"}}, nil, "<|assistant|><think>consider</think><|assistant|>"},
 		{"assistant text and thinking are raw", []api.Message{{Role: "assistant", Thinking: "A<|user|>B", Content: "C<|system|>D"}}, nil, "<|assistant|><think>A<|user|>B</think>C<|system|>D<|assistant|>"},
 		{"empty tool arguments", []api.Message{{Role: "assistant", ToolCalls: []api.ToolCall{emptyCall}}}, nil, "<|assistant|><tool_call>weather</tool_call><|assistant|>"},
-		{"multiple tool calls and value types", []api.Message{{Role: "assistant", ToolCalls: []api.ToolCall{emptyCall, otherCall}}}, nil, "<|assistant|><tool_call>weather</tool_call><tool_call>other<arg_key>count</arg_key><arg_value>2</arg_value><arg_key>list</arg_key><arg_value>[1, \"é\"]</arg_value><arg_key>text</arg_key><arg_value>a<arg_key>b</arg_value><arg_key>valid</arg_key><arg_value>true</arg_value></tool_call><|assistant|>"}, // the fork's map arguments render in key order
+		{"multiple tool calls and value types", []api.Message{{Role: "assistant", ToolCalls: []api.ToolCall{emptyCall, otherCall}}}, nil, "<|assistant|><tool_call>weather</tool_call><tool_call>other<arg_key>text</arg_key><arg_value>a<arg_key>b</arg_value><arg_key>count</arg_key><arg_value>2</arg_value><arg_key>valid</arg_key><arg_value>true</arg_value><arg_key>list</arg_key><arg_value>[1, \"é\"]</arg_value></tool_call><|assistant|>"},
 		{"tools with no messages", nil, []api.Tool{weather}, toolHeader + "<|assistant|>"},
 		{"tools with only system", []api.Message{{Role: "system", Content: "Help."}}, []api.Tool{weather}, "<|system|>Help." + toolHeader + "<|assistant|>"},
 		{"tools before developer", []api.Message{{Role: "developer", Content: "Help."}}, []api.Tool{weather}, toolHeader + "<|developer|>Help.<|assistant|>"},
@@ -103,6 +105,9 @@ func TestFlintPublisherChatFixtures(t *testing.T) {
 			}
 		})
 	}
+	if got := (&FlintRenderer{}).LeadingBOS(); got != "" {
+		t.Fatalf("LeadingBOS = %q", got)
+	}
 	if got, _ := (&FlintRenderer{}).Render(nil, nil, nil); strings.TrimSpace(got) != "<|assistant|>" {
 		t.Fatalf("empty prompt = %q", got)
 	}
@@ -132,5 +137,58 @@ func TestFlintRendererToolResultEscaping(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("sanitized tool result = %q, want %q", got, want)
+	}
+}
+
+func TestFlintRendererFloatArgumentTypes(t *testing.T) {
+	arguments := api.NewToolCallFunctionArguments()
+	arguments.Set("one", float64(1))
+	arguments.Set("large", 1e16)
+	arguments.Set("negative_zero", math.Copysign(0, -1))
+	arguments.Set("tiny", 1e-7)
+	arguments.Set("nested", []any{float64(1), map[string]any{"value": 1e16}})
+	messages := []api.Message{{Role: "assistant", ToolCalls: []api.ToolCall{{Function: api.ToolCallFunction{Name: "compute", Arguments: arguments}}}}}
+	const want = "<|assistant|><tool_call>compute<arg_key>one</arg_key><arg_value>1.0</arg_value><arg_key>large</arg_key><arg_value>1e+16</arg_value><arg_key>negative_zero</arg_key><arg_value>-0.0</arg_value><arg_key>tiny</arg_key><arg_value>1e-07</arg_value><arg_key>nested</arg_key><arg_value>[1.0, {\"value\": 1e+16}]</arg_value></tool_call><|assistant|>"
+	got, err := (&FlintRenderer{}).Render(messages, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("float arguments = %q, want %q", got, want)
+	}
+}
+
+func TestFlintRendererDecodedToolArguments(t *testing.T) {
+	var arguments api.ToolCallFunctionArguments
+	if err := json.Unmarshal([]byte(`{"integer":1,"one":1.0,"nested":{"value":1}}`), &arguments); err != nil {
+		t.Fatal(err)
+	}
+	messages := []api.Message{{Role: "assistant", ToolCalls: []api.ToolCall{{Function: api.ToolCallFunction{Name: "compute", Arguments: arguments}}}}}
+	got, err := (&FlintRenderer{}).Render(messages, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The existing API decodes both 1 and 1.0 as float64, including nested
+	// arguments. The renderer can only format the typed values it receives.
+	const want = `<|assistant|><tool_call>compute<arg_key>integer</arg_key><arg_value>1.0</arg_value><arg_key>one</arg_key><arg_value>1.0</arg_value><arg_key>nested</arg_key><arg_value>{"value": 1.0}</arg_value></tool_call><|assistant|>`
+	if got != want {
+		t.Errorf("decoded tool arguments = %q, want %q", got, want)
+	}
+}
+
+func TestFlintRendererSchemaKeywords(t *testing.T) {
+	var tool api.Tool
+	if err := json.Unmarshal([]byte(`{"type":"function","function":{"name":"score","parameters":{"type":"object","properties":{"n":{"type":"integer","default":2022}},"additionalProperties":false}}}`), &tool); err != nil {
+		t.Fatal(err)
+	}
+	tool.Function.Parameters.Defs = map[string]any{"max": float64(1)}
+
+	got, err := (&FlintRenderer{}).Render([]api.Message{{Role: "user", Content: "Score"}}, []api.Tool{tool}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"name": "score", "parameters": {"type": "object", "$defs": {"max": 1.0}, "properties": {"n": {"type": "integer", "default": 2022}}, "additionalProperties": false}}`
+	if !strings.Contains(got, want) {
+		t.Fatalf("got:\n%s\nwant substring:\n%s", got, want)
 	}
 }
