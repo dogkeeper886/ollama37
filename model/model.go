@@ -341,5 +341,9 @@ func Forward(ctx ml.Context, m Model, batch input.Batch) (ml.Tensor, error) {
 
 	ctx.Forward(t)
 
+	if cc, ok := cache.(kvcache.CheckpointCache); ok {
+		cc.FlushCheckpoints(ctx)
+	}
+
 	return t, nil
 }

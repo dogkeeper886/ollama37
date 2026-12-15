@@ -389,17 +389,14 @@ func estimateGPULayers(gpus []ml.DeviceInfo, f *ggml.GGML, projectors []string, 
 	// This ensures GPU selection uses realistic memory requirements, enabling proper
 	// multi-GPU distribution when needed.
 	//
-	// TRADE-OFF: too high over-reserves — on the K80's small 12 GB dies the original
-	// 3.5× reserved so much graph per die that large models (deepseek-r1:32b) offloaded
-	// to CPU with VRAM free (#352); too low risks the allocation failures this guards.
-	// The two failure modes are asymmetric (too high → slow CPU offload; too low → won't
-	// load), so we bias toward the margin. 2.5 was calibrated on the K80: the highest
-	// value that keeps deepseek-r1:32b 100% on GPU at 16k (0.43→2.77 tok/s) while
-	// deepseek-r1:14b still fits without OOM — see
-	// docs/reports/deepseek-r1-k80-vram-throughput.md. Tunable via the env var below.
-	// Future fix: measurement-based estimate (upstream's BackendMemory), which the fork
-	// can't adopt without breaking the CUDA-11.4 / sm_37 pin.
-	graphSafetyMultiplier := 2.5
+	// TRADE-OFF: too high over-reserves — on the K80's small 12 GB dies 2.5× inflated
+	// gemma4:12b's graph estimate to 3.2 GiB and forced a 2-die split even though it fits
+	// on 1 die (#684). The 3-4 GiB spike that originally motivated 2.5× (#352) was the
+	// unchunked FP32 output.weight dequant buffer in ggml_cuda_op_mul_mat_cublas, now
+	// chunked to 128 MiB whenever full F32 dequant exceeds 512 MiB (#684). 1.5× keeps
+	// ~1.5-2.2× headroom over actual compute+pool buffers while fitting gemma4:12b on 1 die
+	// through 12K context.
+	graphSafetyMultiplier := 1.5
 	if v := os.Getenv("OLLAMA_GRAPH_SAFETY_MULTIPLIER"); v != "" {
 		if m, err := strconv.ParseFloat(v, 64); err == nil && m > 0 {
 			graphSafetyMultiplier = m

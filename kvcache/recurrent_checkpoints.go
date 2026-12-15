@@ -9,13 +9,32 @@ import (
 	"github.com/ollama/ollama/model/input"
 )
 
-// TODO(jmorganca): Add byte-serialized host-RAM checkpoints to reduce GPU
-// memory usage while preserving prefix reuse for recurrent state.
+// Checkpoints are stored in pinned host RAM (.Host() / .Input()) and allocated lazily so
+// hybrid models do not lock multi-GiB of cold recurrent checkpoints in GPU VRAM (#684).
+
+type hostContext interface {
+	Host() ml.Context
+}
+
+type asyncRowCopier interface {
+	CopyRowAsync(src ml.Tensor, slot int, dst ml.Tensor)
+}
+
+type syncBackend interface {
+	Synchronize()
+}
 
 type checkpointEntry struct {
 	pos       int32
 	conv      map[int]ml.Tensor
 	recurrent map[int]ml.Tensor
+}
+
+type pendingCheckpointCopy struct {
+	layer     int
+	slot      int
+	dst       ml.Tensor
+	recurrent bool
 }
 
 type slotCheckpointStore struct {
@@ -241,6 +260,7 @@ func (c *Recurrent) checkpointTag() string {
 }
 
 func (c *Recurrent) planCheckpoints(batch input.Batch) {
+	c.pendingCheckpoints = c.pendingCheckpoints[:0]
 	if c.checkpointCount == 0 || len(c.curSeqs) == 0 {
 		c.curCheckpointPos = c.curCheckpointPos[:0]
 		c.curCheckpointTail = c.curCheckpointTail[:0]
@@ -393,6 +413,10 @@ func (c *Recurrent) applyCheckpointRestore(restore checkpointRestore) error {
 	slog.Debug(c.checkpointTag()+": checkpoint restored", "slot", restore.slot, "pos", restore.pos,
 		"conv_layers", len(entry.conv), "recurrent_layers", len(entry.recurrent))
 
+	if sb, ok := c.backend.(syncBackend); ok {
+		sb.Synchronize()
+	}
+
 	ctx := c.backend.NewContext()
 	defer ctx.Close()
 
@@ -503,14 +527,7 @@ func (c *Recurrent) copyCheckpoints(ctx ml.Context, srcSlot, dstSlot int) {
 }
 
 func (c *Recurrent) captureConvCheckpoint(ctx ml.Context, layer int, src ml.Tensor) {
-	if c.checkpointCount == 0 {
-		return
-	}
-	if c.reserveCheckpoints {
-		c.reserveCheckpointConv(layer)
-		return
-	}
-	if len(c.curCheckpointPos) == 0 {
+	if c.checkpointCount == 0 || c.reserveCheckpoints || len(c.curCheckpointPos) == 0 {
 		return
 	}
 	for i, pos := range c.curCheckpointPos {
@@ -524,20 +541,16 @@ func (c *Recurrent) captureConvCheckpoint(ctx ml.Context, layer int, src ml.Tens
 		}
 		entry := &c.checkpoints[slot].entries[idx]
 		dst := c.ensureCheckpointConv(layer, entry)
-		seqSlice := src.Slice(ctx, 1, i, i+1, 1)
-		ctx.Forward(seqSlice.Copy(ctx, dst))
+		c.pendingCheckpoints = append(c.pendingCheckpoints, pendingCheckpointCopy{
+			layer: layer,
+			slot:  slot,
+			dst:   dst,
+		})
 	}
 }
 
 func (c *Recurrent) captureRecurrentCheckpoint(ctx ml.Context, layer int, src ml.Tensor) {
-	if c.checkpointCount == 0 {
-		return
-	}
-	if c.reserveCheckpoints {
-		c.reserveCheckpointRecurrent(layer)
-		return
-	}
-	if len(c.curCheckpointPos) == 0 {
+	if c.checkpointCount == 0 || c.reserveCheckpoints || len(c.curCheckpointPos) == 0 {
 		return
 	}
 	for i, pos := range c.curCheckpointPos {
@@ -551,9 +564,50 @@ func (c *Recurrent) captureRecurrentCheckpoint(ctx ml.Context, layer int, src ml
 		}
 		entry := &c.checkpoints[slot].entries[idx]
 		dst := c.ensureCheckpointRecurrent(layer, entry)
-		seqSlice := src.Slice(ctx, 1, i, i+1, 1)
-		ctx.Forward(seqSlice.Copy(ctx, dst))
+		c.pendingCheckpoints = append(c.pendingCheckpoints, pendingCheckpointCopy{
+			layer:     layer,
+			slot:      slot,
+			dst:       dst,
+			recurrent: true,
+		})
 	}
+}
+
+// FlushCheckpoints schedules deferred GPU-to-host checkpoint copies after the
+// model's forward graph. When the context supports CopyRowAsync, copies run
+// asynchronously on each GPU's own stream right after graph_compute_async with
+// zero extra graph nodes or multi-die pipeline drains (#684).
+func (c *Recurrent) FlushCheckpoints(ctx ml.Context) {
+	if len(c.pendingCheckpoints) == 0 {
+		return
+	}
+	copier, hasAsync := ctx.(asyncRowCopier)
+	for _, p := range c.pendingCheckpoints {
+		var buf ml.Tensor
+		var rowSize int
+		if p.recurrent {
+			buf = c.recurrentBuffer(p.layer)
+			rowSize = c.recurrentStateSize
+		} else {
+			buf = c.convBuffer(p.layer)
+			rowSize = c.convDim * c.convChannels
+		}
+		if hasAsync {
+			copier.CopyRowAsync(buf, p.slot, p.dst)
+			continue
+		}
+		row := buf.View(ctx, p.slot*buf.Stride(1), rowSize, buf.Stride(1), 1)
+		ctx.Forward(row.Copy(ctx, p.dst))
+	}
+	c.pendingCheckpoints = c.pendingCheckpoints[:0]
+}
+
+func (c *Recurrent) newCheckpointContext() ml.Context {
+	ctx := c.backend.NewContextSize(c.checkpointCtxSize)
+	if hc, ok := ctx.(hostContext); ok {
+		return hc.Host()
+	}
+	return ctx.Input()
 }
 
 func (c *Recurrent) ensureCheckpointConv(layer int, entry *checkpointEntry) ml.Tensor {
@@ -565,7 +619,7 @@ func (c *Recurrent) ensureCheckpointConv(layer int, entry *checkpointEntry) ml.T
 	}
 	ctx, ok := c.checkpointConvCtxs[layer]
 	if !ok {
-		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Layer(c.kv.deviceLayer(layer))
+		ctx = c.newCheckpointContext()
 		c.checkpointConvCtxs[layer] = ctx
 	}
 	t := ctx.Zeros(ml.DTypeF32, c.convDim*c.convChannels, 1)
@@ -582,44 +636,10 @@ func (c *Recurrent) ensureCheckpointRecurrent(layer int, entry *checkpointEntry)
 	}
 	ctx, ok := c.checkpointRecurCtxs[layer]
 	if !ok {
-		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Layer(c.kv.deviceLayer(layer))
+		ctx = c.newCheckpointContext()
 		c.checkpointRecurCtxs[layer] = ctx
 	}
 	t := ctx.Zeros(ml.DTypeF32, c.recurrentStateSize, 1)
 	entry.recurrent[layer] = t
 	return t
-}
-
-func (c *Recurrent) reserveCheckpointConv(layer int) {
-	key := checkpointReserveKey(layer, 0)
-	if _, ok := c.checkpointReserved[key]; ok {
-		return
-	}
-	for slot := range c.maxSequences {
-		store := c.checkpointStore(slot)
-		for i := range store.entries {
-			entry := &store.entries[i]
-			_ = c.ensureCheckpointConv(layer, entry)
-		}
-	}
-	c.checkpointReserved[key] = struct{}{}
-}
-
-func (c *Recurrent) reserveCheckpointRecurrent(layer int) {
-	key := checkpointReserveKey(layer, 1)
-	if _, ok := c.checkpointReserved[key]; ok {
-		return
-	}
-	for slot := range c.maxSequences {
-		store := c.checkpointStore(slot)
-		for i := range store.entries {
-			entry := &store.entries[i]
-			_ = c.ensureCheckpointRecurrent(layer, entry)
-		}
-	}
-	c.checkpointReserved[key] = struct{}{}
-}
-
-func checkpointReserveKey(layer int, kind int) int {
-	return layer*2 + kind
 }

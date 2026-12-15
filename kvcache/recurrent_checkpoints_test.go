@@ -286,3 +286,140 @@ func TestSlotCheckpointStorePruneAfterAll(t *testing.T) {
 		t.Fatalf("expected no checkpoint after pruning all")
 	}
 }
+
+type checkpointPlacementBackend struct {
+	testBackend
+	inputCalls int
+	layerCalls int
+}
+
+type checkpointPlacementContext struct {
+	testContext
+	b *checkpointPlacementBackend
+}
+
+func (b *checkpointPlacementBackend) NewContextSize(n int) ml.Context {
+	return &checkpointPlacementContext{b: b}
+}
+
+func (c *checkpointPlacementContext) Input() ml.Context {
+	c.b.inputCalls++
+	return c
+}
+
+func (c *checkpointPlacementContext) Layer(int) ml.Context {
+	c.b.layerCalls++
+	return c
+}
+
+func TestCheckpointsAllocateLazilyInHostRAM(t *testing.T) {
+	backend := &checkpointPlacementBackend{}
+	cache := newTestCache()
+	cache.Init(backend, ml.DTypeF16, 1, 64, 8)
+	defer cache.Close()
+
+	// Reserve pass must not pre-allocate checkpoint buffers.
+	cache.reserveCheckpoints = true
+	cache.captureConvCheckpoint(nil, 0, nil)
+	cache.captureRecurrentCheckpoint(nil, 0, nil)
+	if backend.inputCalls != 0 || backend.layerCalls != 0 {
+		t.Fatalf("reserve allocated checkpoints: inputCalls=%d layerCalls=%d", backend.inputCalls, backend.layerCalls)
+	}
+
+	// Actual checkpoint allocation must use Input() (host RAM), never Layer() (GPU).
+	entry := &checkpointEntry{pos: 16}
+	if cache.ensureCheckpointConv(0, entry) == nil {
+		t.Fatalf("expected conv checkpoint tensor")
+	}
+	if cache.ensureCheckpointRecurrent(0, entry) == nil {
+		t.Fatalf("expected recurrent checkpoint tensor")
+	}
+	if backend.inputCalls != 2 || backend.layerCalls != 0 {
+		t.Fatalf("expected 2 host-RAM Input() calls and 0 GPU Layer() calls, got input=%d layer=%d",
+			backend.inputCalls, backend.layerCalls)
+	}
+
+	// Capture defers copies until FlushCheckpoints so no mid-graph CPU splits occur.
+	cache.reserveCheckpoints = false
+	cache.curSlots = []int{0}
+	cache.curCheckpointPos = []int32{32}
+	cache.curCheckpointTail = []bool{true}
+	cache.captureConvCheckpoint(nil, 0, nil)
+	cache.captureRecurrentCheckpoint(nil, 0, nil)
+	if len(cache.pendingCheckpoints) != 2 {
+		t.Fatalf("expected 2 deferred checkpoints before flush, got %d", len(cache.pendingCheckpoints))
+	}
+	cache.FlushCheckpoints(backend.NewContext())
+	if len(cache.pendingCheckpoints) != 0 {
+		t.Fatalf("expected 0 pending checkpoints after flush, got %d", len(cache.pendingCheckpoints))
+	}
+}
+
+type asyncCheckpointBackend struct {
+	testBackend
+	hostCalls      int
+	layerCalls     int
+	asyncCopyCalls int
+	forwardCalls   int
+	syncCalls      int
+}
+
+type asyncCheckpointContext struct {
+	testContext
+	b *asyncCheckpointBackend
+}
+
+func (b *asyncCheckpointBackend) NewContext() ml.Context {
+	return &asyncCheckpointContext{b: b}
+}
+
+func (b *asyncCheckpointBackend) NewContextSize(n int) ml.Context {
+	return &asyncCheckpointContext{b: b}
+}
+
+func (b *asyncCheckpointBackend) Synchronize() {
+	b.syncCalls++
+}
+
+func (c *asyncCheckpointContext) Host() ml.Context {
+	c.b.hostCalls++
+	return c
+}
+
+func (c *asyncCheckpointContext) Layer(int) ml.Context {
+	c.b.layerCalls++
+	return c
+}
+
+func (c *asyncCheckpointContext) Forward(tensors ...ml.Tensor) ml.Context {
+	c.b.forwardCalls += len(tensors)
+	return c
+}
+
+func (c *asyncCheckpointContext) CopyRowAsync(src ml.Tensor, slot int, dst ml.Tensor) {
+	c.b.asyncCopyCalls++
+}
+
+func TestCheckpointsUsePinnedHostAndAsyncCopy(t *testing.T) {
+	backend := &asyncCheckpointBackend{}
+	cache := newTestCache()
+	cache.Init(backend, ml.DTypeF16, 1, 64, 8)
+	defer cache.Close()
+
+	cache.reserveCheckpoints = false
+	cache.curSlots = []int{0}
+	cache.curCheckpointPos = []int32{32}
+	cache.curCheckpointTail = []bool{true}
+	cache.captureConvCheckpoint(nil, 0, nil)
+	cache.captureRecurrentCheckpoint(nil, 0, nil)
+	if backend.hostCalls != 2 || backend.layerCalls != 0 {
+		t.Fatalf("expected 2 pinned Host() calls and 0 Layer() calls, got host=%d layer=%d",
+			backend.hostCalls, backend.layerCalls)
+	}
+
+	cache.FlushCheckpoints(backend.NewContext())
+	if backend.asyncCopyCalls != 2 || backend.forwardCalls != 0 {
+		t.Fatalf("expected 2 async row copies and 0 graph Forward() calls, got async=%d forward=%d",
+			backend.asyncCopyCalls, backend.forwardCalls)
+	}
+}
