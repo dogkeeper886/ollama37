@@ -33,8 +33,17 @@ func (m *TextModel) Forward(ctx ml.Context, batch input.Batch, cache kvcache.Cac
 	// Create a tensor of a single float32 value of 1.0 to use for altup correction
 	one := ctx.Input().FromFloats([]float32{1.0}, 1)
 
-	inputs := m.TokenEmbedding.Forward(ctx, batch.Inputs, math.Sqrt(float64(m.hiddenSize)))
-	inputsPerLayer := m.PerLayerProjector.Forward(ctx, batch, inputs, &m.TextOptions)
+	rawInputs := m.TokenEmbedding.Embedding.Forward(ctx, batch.Inputs)
+	// Expand both host-RAM embedding lookups together at the start of the graph
+	// so ggml_backend_sched keeps them in one CPU split before GPU ops (#683).
+	ctx.Forward(rawInputs)
+	var rawPLE ml.Tensor
+	if m.PerLayerProjector != nil && m.PerLayerProjector.TokenEmbedding != nil {
+		rawPLE = m.PerLayerProjector.TokenEmbedding.Embedding.Forward(ctx, batch.Inputs)
+		ctx.Forward(rawPLE)
+	}
+	inputs := rawInputs.Scale(ctx, math.Sqrt(float64(m.hiddenSize)))
+	inputsPerLayer := m.PerLayerProjector.Forward(ctx, batch, inputs, rawPLE, &m.TextOptions)
 
 	targetMagnitude := inputs.Sqr(ctx).Mean(ctx).Sqrt(ctx)
 	targetMagnitude = targetMagnitude.Repeat(ctx, 2, m.altupInputs-1)
@@ -112,8 +121,13 @@ type PerLayerProjector struct {
 	Norm           *nn.RMSNorm              `gguf:"per_layer_proj_norm"`
 }
 
-func (p PerLayerProjector) Forward(ctx ml.Context, batch input.Batch, inputs ml.Tensor, opts *TextOptions) ml.Tensor {
-	inputsPerLayer := p.TokenEmbedding.Forward(ctx, batch.Inputs, math.Sqrt(float64(opts.hiddenSizePerLayerInput)))
+func (p PerLayerProjector) Forward(ctx ml.Context, batch input.Batch, inputs, rawPLE ml.Tensor, opts *TextOptions) ml.Tensor {
+	var inputsPerLayer ml.Tensor
+	if rawPLE != nil {
+		inputsPerLayer = rawPLE.Scale(ctx, math.Sqrt(float64(opts.hiddenSizePerLayerInput)))
+	} else {
+		inputsPerLayer = p.TokenEmbedding.Forward(ctx, batch.Inputs, math.Sqrt(float64(opts.hiddenSizePerLayerInput)))
+	}
 	inputsPerLayer = inputsPerLayer.Reshape(ctx, opts.hiddenSizePerLayerInput, opts.hiddenLayers, batch.Inputs.Dim(0), batch.Inputs.Dim(1))
 
 	perLayerProjection := p.Projector.Forward(ctx, inputs)

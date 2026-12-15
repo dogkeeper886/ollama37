@@ -64,3 +64,49 @@ func TestSWAWindowStaysContiguous(t *testing.T) {
 		t.Errorf("a decoded token's window spans %d cells, want at most %d", worst, limit)
 	}
 }
+
+// TestSetOutputIndices verifies that narrowing attention masks to selected output rows
+// matches the corresponding rows of the full mask and resets on the next StartForward (#683).
+func TestSetOutputIndices(t *testing.T) {
+	backend := &testBackend{}
+	cache := NewSWAMemCache(4, 16, nil)
+	defer cache.Close()
+	cache.SetConfig(ml.CacheConfig{CachePadding: 1})
+	cache.Init(backend, ml.DTypeF16, 1, 64, 8)
+
+	ctx := backend.NewContext()
+	defer ctx.Close()
+	batch := input.Batch{
+		Positions: []int32{0, 1, 2, 3, 4, 5},
+		Sequences: []int{0, 0, 0, 0, 0, 0},
+	}
+	if err := cache.StartForward(ctx, batch, false); err != nil {
+		t.Fatal(err)
+	}
+	fullMask := cache.curMask.Floats()
+	length := cache.curMask.Dim(0)
+
+	cache.SetOutputIndices(ctx, []int32{2, 5})
+	pruned := cache.curMask.Floats()
+	if got, want := cache.curMask.Dim(1), 2; got != want {
+		t.Fatalf("pruned mask dim1 = %d, want %d", got, want)
+	}
+	for outIdx, origRow := range []int{2, 5} {
+		for j := range length {
+			got := pruned[outIdx*length+j]
+			want := fullMask[origRow*length+j]
+			if got != want {
+				t.Fatalf("row %d (orig %d) col %d: got %v, want %v", outIdx, origRow, j, got, want)
+			}
+		}
+	}
+
+	// Next StartForward must reset outputIndices.
+	next := input.Batch{Positions: []int32{6, 7}, Sequences: []int{0, 0}}
+	if err := cache.StartForward(ctx, next, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.curMask.Dim(1); got != 2 || len(cache.outputIndices) != 0 {
+		t.Fatalf("StartForward did not reset outputIndices: dim1=%d outputIndices=%v", got, cache.outputIndices)
+	}
+}

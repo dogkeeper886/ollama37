@@ -122,8 +122,15 @@ func New(c fs.Config) (model.Model, error) {
 	}
 
 	slidingWindowLen := int32(c.Uint("attention.sliding_window"))
+	// Size SWA memory to 2*window + 64 (aligned to CachePadding=32): enough for #624's
+	// kept-window resume (needs >= 2*window + 16) without oversizing e2b (512) or 12b/31b (1024)
+	// to a hardcoded 4096 (#683).
+	swaMemory := int32(0)
+	if slidingWindowLen > 0 {
+		swaMemory = 2*slidingWindowLen + 64
+	}
 	m.Cache = kvcache.NewWrapperCache(
-		kvcache.NewSWAMemCache(slidingWindowLen, 4096, m.Shift),
+		kvcache.NewSWAMemCache(slidingWindowLen, swaMemory, m.Shift),
 		kvcache.NewCausalCache(m.Shift),
 	)
 

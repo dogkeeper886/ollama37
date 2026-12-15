@@ -32,7 +32,8 @@ type TextOptions struct {
 	slidingWindowPattern []bool
 	// kvDonorMap maps shared layer index -> donor layer index.
 	// Donor is the last non-shared layer of the same type (sliding/full).
-	kvDonorMap map[int]int
+	kvDonorMap       map[int]int
+	firstSharedLayer int
 
 	finalLogitSoftcap float32
 
@@ -126,12 +127,13 @@ func newTextModel(c fs.Config) *TextModel {
 	// Compute KV sharing donor map (same logic as MLX)
 	sharedLayers := int(c.Uint("attention.shared_kv_layers", 0))
 	kvDonorMap := make(map[int]int)
+	firstSharedLayer := numLayers
 	if sharedLayers > 0 && len(slidingPattern) > 0 {
-		firstShared := numLayers - sharedLayers
-		for i := firstShared; i < numLayers; i++ {
+		firstSharedLayer = numLayers - sharedLayers
+		for i := firstSharedLayer; i < numLayers; i++ {
 			isLocal := slidingPattern[i]
 			// Find last non-shared layer of same type
-			for j := firstShared - 1; j >= 0; j-- {
+			for j := firstSharedLayer - 1; j >= 0; j-- {
 				if slidingPattern[j] == isLocal {
 					kvDonorMap[i] = j
 					break
@@ -157,6 +159,7 @@ func newTextModel(c fs.Config) *TextModel {
 			partialRotaryDims:       partialRotaryDims,
 			slidingWindowPattern:    slidingPattern,
 			kvDonorMap:              kvDonorMap,
+			firstSharedLayer:        firstSharedLayer,
 			finalLogitSoftcap:       c.Float("final_logit_softcapping", 0.0),
 			numExperts:              int(c.Uint("expert_count", 0)),
 			numExpertsUsed:          int(c.Uint("expert_used_count", 0)),
@@ -168,6 +171,14 @@ func (m *TextModel) Forward(ctx ml.Context, batch input.Batch, cache kvcache.Cac
 	positions := ctx.Input().FromInts(batch.Positions, len(batch.Positions))
 
 	hiddenState := m.TokenEmbedding.Forward(ctx, batch.Inputs)
+	// Expand both host-RAM embedding lookups together at the start of the graph
+	// so ggml_backend_sched keeps them in one CPU split before GPU ops (#683).
+	ctx.Forward(hiddenState)
+	var rawPLE ml.Tensor
+	if m.PerLayerProjector != nil && m.PerLayerProjector.TokenEmbedding != nil {
+		rawPLE = m.PerLayerProjector.TokenEmbedding.Forward(ctx, batch.Inputs)
+		ctx.Forward(rawPLE)
+	}
 	hiddenState = hiddenState.Scale(ctx, math.Sqrt(float64(m.hiddenSize)))
 
 	// Inject vision embeddings into the hidden state
@@ -184,10 +195,39 @@ func (m *TextModel) Forward(ctx ml.Context, batch input.Batch, cache kvcache.Cac
 	// PLE
 	var perLayerInputs ml.Tensor
 	if m.PerLayerProjector != nil {
-		perLayerInputs = m.PerLayerProjector.Forward(ctx, batch, hiddenState, &m.TextOptions)
+		perLayerInputs = m.PerLayerProjector.Forward(ctx, batch, hiddenState, rawPLE, &m.TextOptions)
 	}
 
+	pruned := false
 	for i := range len(m.Layers) {
+		if i == m.firstSharedLayer && batch.Outputs != nil {
+			if batch.Outputs.Dim(0) == 0 {
+				// Intermediate prefill batch: KV-shared tail layers never write to the KV
+				// cache and no output logits are requested, so skip them (#683).
+				hiddenState = hiddenState.Rows(ctx, batch.Outputs)
+				break
+			}
+			if len(batch.OutputIndices) > 0 && len(batch.OutputIndices) < len(batch.Positions) {
+				// Final prefill batch: prune non-output rows before KV-shared tail layers (#683).
+				nTokens := hiddenState.Dim(1)
+				hiddenState = hiddenState.Rows(ctx, batch.Outputs)
+				if perLayerInputs != nil {
+					perLayerInputs = perLayerInputs.Reshape(ctx, m.hiddenSizePerLayerInput*m.hiddenLayers, nTokens).
+						Rows(ctx, batch.Outputs).
+						Reshape(ctx, m.hiddenSizePerLayerInput, m.hiddenLayers, len(batch.OutputIndices))
+				}
+				outPos := make([]int32, len(batch.OutputIndices))
+				for j, idx := range batch.OutputIndices {
+					outPos[j] = batch.Positions[idx]
+				}
+				positions = ctx.Input().FromInts(outPos, len(outPos))
+				if cache != nil {
+					cache.(*kvcache.WrapperCache).SetOutputIndices(ctx, batch.OutputIndices)
+				}
+				pruned = true
+			}
+		}
+
 		layer := m.Layers[i]
 		if cache != nil {
 			cache.SetLayer(i)
@@ -204,7 +244,7 @@ func (m *TextModel) Forward(ctx ml.Context, batch input.Batch, cache kvcache.Cac
 		}
 
 		var lastLayerOutputs ml.Tensor
-		if i == len(m.Layers)-1 {
+		if i == len(m.Layers)-1 && !pruned {
 			lastLayerOutputs = batch.Outputs
 		}
 
@@ -233,8 +273,10 @@ type PerLayerProjector struct {
 	Norm           *nn.RMSNorm   `gguf:"per_layer_proj_norm"`
 }
 
-func (p *PerLayerProjector) Forward(ctx ml.Context, batch input.Batch, inputs ml.Tensor, opts *TextOptions) ml.Tensor {
-	inputsPerLayer := p.TokenEmbedding.Forward(ctx, batch.Inputs)
+func (p *PerLayerProjector) Forward(ctx ml.Context, batch input.Batch, inputs, inputsPerLayer ml.Tensor, opts *TextOptions) ml.Tensor {
+	if inputsPerLayer == nil {
+		inputsPerLayer = p.TokenEmbedding.Forward(ctx, batch.Inputs)
+	}
 	inputsPerLayer = inputsPerLayer.Scale(ctx, math.Sqrt(float64(opts.hiddenSizePerLayerInput)))
 	// Reshape to [pleDim, numLayers, numTokens] — matching projection shape
 	inputsPerLayer = inputsPerLayer.Reshape(ctx, opts.hiddenSizePerLayerInput, opts.hiddenLayers, inputs.Dim(1))

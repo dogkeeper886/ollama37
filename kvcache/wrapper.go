@@ -92,6 +92,15 @@ func (c *WrapperCache) UnderlyingCache() Cache {
 	return c.caches[c.curType]
 }
 
+// SetOutputIndices narrows subsequent attention masks on every wrapped Causal cache (#683).
+func (c *WrapperCache) SetOutputIndices(ctx ml.Context, indices []int32) {
+	for _, cache := range c.caches {
+		if causal, ok := cache.(*Causal); ok {
+			causal.SetOutputIndices(ctx, indices)
+		}
+	}
+}
+
 func (c *WrapperCache) Get(ctx ml.Context) (ml.Tensor, ml.Tensor, ml.Tensor) {
 	return c.caches[c.curType].Get(ctx)
 }

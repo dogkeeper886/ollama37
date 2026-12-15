@@ -56,6 +56,9 @@ type Causal struct {
 	// mask of the cache as used by this batch
 	curMask ml.Tensor
 
+	// optional subset of batch rows for read-only KV-shared tail layers (#683)
+	outputIndices []int32
+
 	// locations in the cache that are needed for this batch
 	curCellRange cellRange
 
@@ -217,6 +220,7 @@ func (c *Causal) StartForward(ctx ml.Context, batch input.Batch, reserve bool) e
 	c.curPositions = batch.Positions
 	c.curReserve = reserve
 	c.opts.Except = nil
+	c.outputIndices = nil
 
 	if !reserve {
 		c.updateSlidingWindow()
@@ -277,6 +281,7 @@ func (c *Causal) StartRead(ctx ml.Context, seq int, positions []int32) error {
 	c.curSequences = slices.Repeat([]int{seq}, len(positions))
 	c.curReserve = false
 	c.opts.Except = nil
+	c.outputIndices = nil
 	c.curCellRange = seqRange
 	c.curMask = c.buildMask(ctx)
 	return nil
@@ -510,8 +515,13 @@ func roundUp(length, pad int) int {
 // token in the history should apply. This is based on both the sequence and causality (the
 // position of the history is not ahead of the token in the batch).
 func (c *Causal) buildMask(ctx ml.Context) ml.Tensor {
+	nRows := c.curBatchSize
+	if len(c.outputIndices) > 0 {
+		nRows = len(c.outputIndices)
+	}
+
 	// Align and pad the two dimensions as required by the backend
-	batchSize := roundUp(c.curBatchSize, c.config.MaskBatchPadding)
+	batchSize := roundUp(nRows, c.config.MaskBatchPadding)
 
 	c.curCellRange.min = roundDown(c.curCellRange.min, c.config.CachePadding)
 	c.curCellRange.max = roundUp(c.curCellRange.max+1, c.config.CachePadding) - 1
@@ -520,13 +530,17 @@ func (c *Causal) buildMask(ctx ml.Context) ml.Tensor {
 
 	mask := make([]float32, batchSize*length)
 
-	for i := range c.curBatchSize {
-		enabled := !slices.Contains(c.opts.Except, i)
+	for i := range nRows {
+		row := i
+		if len(c.outputIndices) > 0 {
+			row = int(c.outputIndices[i])
+		}
+		enabled := !slices.Contains(c.opts.Except, row)
 		for j := c.curCellRange.min; j <= c.curCellRange.max; j++ {
-			if !slices.Contains(c.cells[j].sequences, c.curSequences[i]) ||
-				(enabled && c.cells[j].pos > c.curPositions[i]) ||
-				c.chunkSize > 0 && c.cells[j].pos < c.curPositions[i]-c.curPositions[i]%c.chunkSize ||
-				c.cells[j].pos < c.curPositions[i]-c.swaWindowSize {
+			if !slices.Contains(c.cells[j].sequences, c.curSequences[row]) ||
+				(enabled && c.cells[j].pos > c.curPositions[row]) ||
+				c.chunkSize > 0 && c.cells[j].pos < c.curPositions[row]-c.curPositions[row]%c.chunkSize ||
+				c.cells[j].pos < c.curPositions[row]-c.swaWindowSize {
 				mask[i*length+(j-c.curCellRange.min)] = float32(math.Inf(-1))
 			}
 		}
@@ -534,7 +548,7 @@ func (c *Causal) buildMask(ctx ml.Context) ml.Tensor {
 
 	// Mask out any padding tokens we added. For padding that we added to the cache history, this
 	// has already been masked out because the sequence doesn't match.
-	for i := c.curBatchSize * length; i < len(mask); i++ {
+	for i := nRows * length; i < len(mask); i++ {
 		mask[i] = float32(math.Inf(-1))
 	}
 
@@ -762,6 +776,17 @@ type CausalOptions struct {
 func (c *Causal) SetCausal(ctx ml.Context, opts CausalOptions) {
 	if !slices.Equal(c.opts.Except, opts.Except) {
 		c.opts = opts
+		if ctx != nil {
+			c.curMask = c.buildMask(ctx)
+		}
+	}
+}
+
+// SetOutputIndices narrows subsequent attention masks to the selected batch rows
+// for read-only KV-shared tail layers (#683). Resets at the next StartForward.
+func (c *Causal) SetOutputIndices(ctx ml.Context, indices []int32) {
+	if !slices.Equal(c.outputIndices, indices) {
+		c.outputIndices = indices
 		if ctx != nil {
 			c.curMask = c.buildMask(ctx)
 		}
