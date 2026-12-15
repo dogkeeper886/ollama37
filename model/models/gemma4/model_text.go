@@ -171,6 +171,14 @@ func (m *TextModel) Forward(ctx ml.Context, batch input.Batch, cache kvcache.Cac
 	positions := ctx.Input().FromInts(batch.Positions, len(batch.Positions))
 
 	hiddenState := m.TokenEmbedding.Forward(ctx, batch.Inputs)
+	// Expand both host-RAM embedding lookups together at the start of the graph
+	// so ggml_backend_sched keeps them in one CPU split before GPU ops (#683).
+	ctx.Forward(hiddenState)
+	var rawPLE ml.Tensor
+	if m.PerLayerProjector != nil && m.PerLayerProjector.TokenEmbedding != nil {
+		rawPLE = m.PerLayerProjector.TokenEmbedding.Forward(ctx, batch.Inputs)
+		ctx.Forward(rawPLE)
+	}
 	hiddenState = hiddenState.Scale(ctx, math.Sqrt(float64(m.hiddenSize)))
 
 	// Inject vision embeddings into the hidden state
@@ -187,7 +195,7 @@ func (m *TextModel) Forward(ctx ml.Context, batch input.Batch, cache kvcache.Cac
 	// PLE
 	var perLayerInputs ml.Tensor
 	if m.PerLayerProjector != nil {
-		perLayerInputs = m.PerLayerProjector.Forward(ctx, batch, hiddenState, &m.TextOptions)
+		perLayerInputs = m.PerLayerProjector.Forward(ctx, batch, hiddenState, rawPLE, &m.TextOptions)
 	}
 
 	pruned := false
@@ -265,8 +273,10 @@ type PerLayerProjector struct {
 	Norm           *nn.RMSNorm   `gguf:"per_layer_proj_norm"`
 }
 
-func (p *PerLayerProjector) Forward(ctx ml.Context, batch input.Batch, inputs ml.Tensor, opts *TextOptions) ml.Tensor {
-	inputsPerLayer := p.TokenEmbedding.Forward(ctx, batch.Inputs)
+func (p *PerLayerProjector) Forward(ctx ml.Context, batch input.Batch, inputs, inputsPerLayer ml.Tensor, opts *TextOptions) ml.Tensor {
+	if inputsPerLayer == nil {
+		inputsPerLayer = p.TokenEmbedding.Forward(ctx, batch.Inputs)
+	}
 	inputsPerLayer = inputsPerLayer.Scale(ctx, math.Sqrt(float64(opts.hiddenSizePerLayerInput)))
 	// Reshape to [pleDim, numLayers, numTokens] — matching projection shape
 	inputsPerLayer = inputsPerLayer.Reshape(ctx, opts.hiddenSizePerLayerInput, opts.hiddenLayers, inputs.Dim(1))
