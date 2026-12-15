@@ -102,6 +102,7 @@ type Recurrent struct {
 	checkpointRecurCtxs map[int]ml.Context
 	checkpointNext      map[int]bool
 	curCheckpointTail   []bool
+	pendingCheckpoints  []pendingCheckpointCopy
 
 	// statePos is, per sequence, the position its live recurrent state has
 	// reached: the next position to process. A restore to that position needs no
@@ -164,6 +165,7 @@ func (c *Recurrent) Init(backend ml.Backend, dtype ml.DType, maxSequences, capac
 	c.curCheckpointPos = c.curCheckpointPos[:0]
 	c.curCheckpointSlots = make(map[int]int)
 	c.checkpointNext = make(map[int]bool)
+	c.pendingCheckpoints = c.pendingCheckpoints[:0]
 	c.statePos = make(map[int]int32)
 	c.checkpointCtxSize = c.checkpointCount * c.maxSequences
 	if c.checkpointCtxSize < 8 {

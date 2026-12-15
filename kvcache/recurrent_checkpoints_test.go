@@ -338,4 +338,19 @@ func TestCheckpointsAllocateLazilyInHostRAM(t *testing.T) {
 		t.Fatalf("expected 2 host-RAM Input() calls and 0 GPU Layer() calls, got input=%d layer=%d",
 			backend.inputCalls, backend.layerCalls)
 	}
+
+	// Capture defers copies until FlushCheckpoints so no mid-graph CPU splits occur.
+	cache.reserveCheckpoints = false
+	cache.curSlots = []int{0}
+	cache.curCheckpointPos = []int32{32}
+	cache.curCheckpointTail = []bool{true}
+	cache.captureConvCheckpoint(nil, 0, nil)
+	cache.captureRecurrentCheckpoint(nil, 0, nil)
+	if len(cache.pendingCheckpoints) != 2 {
+		t.Fatalf("expected 2 deferred checkpoints before flush, got %d", len(cache.pendingCheckpoints))
+	}
+	cache.FlushCheckpoints(backend.NewContext())
+	if len(cache.pendingCheckpoints) != 0 {
+		t.Fatalf("expected 0 pending checkpoints after flush, got %d", len(cache.pendingCheckpoints))
+	}
 }

@@ -1585,11 +1585,19 @@ static void ggml_cuda_op_mul_mat_cublas(
                 dequantize_row_q4_K_k80_cuda : ggml_get_to_fp32_cuda(src0->type);
             GGML_ASSERT(to_fp32_cuda != nullptr);
 
-            // Cap the F32 dequantize scratch buffer at 128 MiB by chunking src0 rows (#684).
+            // Cap the F32 dequantize scratch buffer at 256 MiB by chunking src0 rows (#684).
             // Without chunking, large-vocab output.weight (128K-262K rows) permanently grows the
-            // VMM pool by 0.9-3.8 GiB during graph reservation on sm_37.
-            constexpr int64_t max_dequant_elems = 32LL * 1024 * 1024;
-            const int64_t chunk_rows = std::min(row_diff, std::max<int64_t>(1, max_dequant_elems / ne00));
+            // VMM pool by 0.9-3.8 GiB during graph reservation on sm_37. Keep chunk_rows aligned
+            // to 128 so Kepler cuBLAS SGEMM stays on its aligned fast path, and keep <=256 MiB
+            // FFN matrices (llama3.1:8b, gemma4:12b, qwen3.5:9b) in a single chunk.
+            constexpr int64_t max_dequant_elems = 64LL * 1024 * 1024;
+            int64_t chunk_rows = max_dequant_elems / ne00;
+            if (chunk_rows >= 128) {
+                chunk_rows &= ~127LL;
+            } else if (chunk_rows < 1) {
+                chunk_rows = 1;
+            }
+            chunk_rows = std::min(row_diff, chunk_rows);
             const size_t  row_bytes  = ggml_row_size(src0->type, ne00);
             ggml_cuda_pool_alloc<float> src0_ddq_as_f32(ctx.pool(id), chunk_rows*ne00);
 

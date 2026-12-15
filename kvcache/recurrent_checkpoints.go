@@ -18,6 +18,13 @@ type checkpointEntry struct {
 	recurrent map[int]ml.Tensor
 }
 
+type pendingCheckpointCopy struct {
+	layer     int
+	slot      int
+	dst       ml.Tensor
+	recurrent bool
+}
+
 type slotCheckpointStore struct {
 	entries []checkpointEntry
 	size    int
@@ -241,6 +248,7 @@ func (c *Recurrent) checkpointTag() string {
 }
 
 func (c *Recurrent) planCheckpoints(batch input.Batch) {
+	c.pendingCheckpoints = c.pendingCheckpoints[:0]
 	if c.checkpointCount == 0 || len(c.curSeqs) == 0 {
 		c.curCheckpointPos = c.curCheckpointPos[:0]
 		c.curCheckpointTail = c.curCheckpointTail[:0]
@@ -503,13 +511,7 @@ func (c *Recurrent) copyCheckpoints(ctx ml.Context, srcSlot, dstSlot int) {
 }
 
 func (c *Recurrent) captureConvCheckpoint(ctx ml.Context, layer int, src ml.Tensor) {
-	if c.checkpointCount == 0 {
-		return
-	}
-	if c.reserveCheckpoints {
-		return
-	}
-	if len(c.curCheckpointPos) == 0 {
+	if c.checkpointCount == 0 || c.reserveCheckpoints || len(c.curCheckpointPos) == 0 {
 		return
 	}
 	for i, pos := range c.curCheckpointPos {
@@ -523,19 +525,16 @@ func (c *Recurrent) captureConvCheckpoint(ctx ml.Context, layer int, src ml.Tens
 		}
 		entry := &c.checkpoints[slot].entries[idx]
 		dst := c.ensureCheckpointConv(layer, entry)
-		seqSlice := src.Slice(ctx, 1, i, i+1, 1)
-		ctx.Forward(seqSlice.Copy(ctx, dst))
+		c.pendingCheckpoints = append(c.pendingCheckpoints, pendingCheckpointCopy{
+			layer: layer,
+			slot:  slot,
+			dst:   dst,
+		})
 	}
 }
 
 func (c *Recurrent) captureRecurrentCheckpoint(ctx ml.Context, layer int, src ml.Tensor) {
-	if c.checkpointCount == 0 {
-		return
-	}
-	if c.reserveCheckpoints {
-		return
-	}
-	if len(c.curCheckpointPos) == 0 {
+	if c.checkpointCount == 0 || c.reserveCheckpoints || len(c.curCheckpointPos) == 0 {
 		return
 	}
 	for i, pos := range c.curCheckpointPos {
@@ -549,9 +548,36 @@ func (c *Recurrent) captureRecurrentCheckpoint(ctx ml.Context, layer int, src ml
 		}
 		entry := &c.checkpoints[slot].entries[idx]
 		dst := c.ensureCheckpointRecurrent(layer, entry)
-		seqSlice := src.Slice(ctx, 1, i, i+1, 1)
-		ctx.Forward(seqSlice.Copy(ctx, dst))
+		c.pendingCheckpoints = append(c.pendingCheckpoints, pendingCheckpointCopy{
+			layer:     layer,
+			slot:      slot,
+			dst:       dst,
+			recurrent: true,
+		})
 	}
+}
+
+// FlushCheckpoints appends deferred GPU-to-host checkpoint copies after the
+// model's forward graph so all layers stay in unbroken GPU splits and all
+// checkpoint copies run together in one trailing CPU split (#684).
+func (c *Recurrent) FlushCheckpoints(ctx ml.Context) {
+	if len(c.pendingCheckpoints) == 0 {
+		return
+	}
+	for _, p := range c.pendingCheckpoints {
+		var buf ml.Tensor
+		var rowSize int
+		if p.recurrent {
+			buf = c.recurrentBuffer(p.layer)
+			rowSize = c.recurrentStateSize
+		} else {
+			buf = c.convBuffer(p.layer)
+			rowSize = c.convDim * c.convChannels
+		}
+		row := buf.View(ctx, p.slot*buf.Stride(1), rowSize, buf.Stride(1), 1)
+		ctx.Forward(row.Copy(ctx, p.dst))
+	}
+	c.pendingCheckpoints = c.pendingCheckpoints[:0]
 }
 
 func (c *Recurrent) ensureCheckpointConv(layer int, entry *checkpointEntry) ml.Tensor {

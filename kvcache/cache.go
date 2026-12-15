@@ -86,6 +86,10 @@ type CheckpointCache interface {
 	// batch, outside the regular interval: the runner calls it for the batch that
 	// ends a prompt, where the next request on the slot most likely diverges.
 	CheckpointNext(seq int)
+
+	// FlushCheckpoints appends deferred GPU-to-host checkpoint copies after the
+	// model's forward graph so all copies execute in one trailing CPU split (#684).
+	FlushCheckpoints(ctx ml.Context)
 }
 
 // WindowCache optionally keeps the sliding window a turn's first prompt ends with. A chat
