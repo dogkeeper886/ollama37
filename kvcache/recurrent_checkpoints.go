@@ -9,8 +9,20 @@ import (
 	"github.com/ollama/ollama/model/input"
 )
 
-// Checkpoints are stored in host RAM (.Input()) and allocated lazily so hybrid
-// models do not lock multi-GiB of cold recurrent checkpoints in GPU VRAM (#684).
+// Checkpoints are stored in pinned host RAM (.Host() / .Input()) and allocated lazily so
+// hybrid models do not lock multi-GiB of cold recurrent checkpoints in GPU VRAM (#684).
+
+type hostContext interface {
+	Host() ml.Context
+}
+
+type asyncRowCopier interface {
+	CopyRowAsync(src ml.Tensor, slot int, dst ml.Tensor)
+}
+
+type syncBackend interface {
+	Synchronize()
+}
 
 type checkpointEntry struct {
 	pos       int32
@@ -401,6 +413,10 @@ func (c *Recurrent) applyCheckpointRestore(restore checkpointRestore) error {
 	slog.Debug(c.checkpointTag()+": checkpoint restored", "slot", restore.slot, "pos", restore.pos,
 		"conv_layers", len(entry.conv), "recurrent_layers", len(entry.recurrent))
 
+	if sb, ok := c.backend.(syncBackend); ok {
+		sb.Synchronize()
+	}
+
 	ctx := c.backend.NewContext()
 	defer ctx.Close()
 
@@ -557,13 +573,15 @@ func (c *Recurrent) captureRecurrentCheckpoint(ctx ml.Context, layer int, src ml
 	}
 }
 
-// FlushCheckpoints appends deferred GPU-to-host checkpoint copies after the
-// model's forward graph so all layers stay in unbroken GPU splits and all
-// checkpoint copies run together in one trailing CPU split (#684).
+// FlushCheckpoints schedules deferred GPU-to-host checkpoint copies after the
+// model's forward graph. When the context supports CopyRowAsync, copies run
+// asynchronously on each GPU's own stream right after graph_compute_async with
+// zero extra graph nodes or multi-die pipeline drains (#684).
 func (c *Recurrent) FlushCheckpoints(ctx ml.Context) {
 	if len(c.pendingCheckpoints) == 0 {
 		return
 	}
+	copier, hasAsync := ctx.(asyncRowCopier)
 	for _, p := range c.pendingCheckpoints {
 		var buf ml.Tensor
 		var rowSize int
@@ -574,10 +592,22 @@ func (c *Recurrent) FlushCheckpoints(ctx ml.Context) {
 			buf = c.convBuffer(p.layer)
 			rowSize = c.convDim * c.convChannels
 		}
+		if hasAsync {
+			copier.CopyRowAsync(buf, p.slot, p.dst)
+			continue
+		}
 		row := buf.View(ctx, p.slot*buf.Stride(1), rowSize, buf.Stride(1), 1)
 		ctx.Forward(row.Copy(ctx, p.dst))
 	}
 	c.pendingCheckpoints = c.pendingCheckpoints[:0]
+}
+
+func (c *Recurrent) newCheckpointContext() ml.Context {
+	ctx := c.backend.NewContextSize(c.checkpointCtxSize)
+	if hc, ok := ctx.(hostContext); ok {
+		return hc.Host()
+	}
+	return ctx.Input()
 }
 
 func (c *Recurrent) ensureCheckpointConv(layer int, entry *checkpointEntry) ml.Tensor {
@@ -589,7 +619,7 @@ func (c *Recurrent) ensureCheckpointConv(layer int, entry *checkpointEntry) ml.T
 	}
 	ctx, ok := c.checkpointConvCtxs[layer]
 	if !ok {
-		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Input()
+		ctx = c.newCheckpointContext()
 		c.checkpointConvCtxs[layer] = ctx
 	}
 	t := ctx.Zeros(ml.DTypeF32, c.convDim*c.convChannels, 1)
@@ -606,7 +636,7 @@ func (c *Recurrent) ensureCheckpointRecurrent(layer int, entry *checkpointEntry)
 	}
 	ctx, ok := c.checkpointRecurCtxs[layer]
 	if !ok {
-		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Input()
+		ctx = c.newCheckpointContext()
 		c.checkpointRecurCtxs[layer] = ctx
 	}
 	t := ctx.Zeros(ml.DTypeF32, c.recurrentStateSize, 1)

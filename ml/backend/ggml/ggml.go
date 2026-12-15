@@ -104,6 +104,9 @@ type Backend struct {
 	// input is the backend buffer type used for inputs
 	input C.ggml_backend_buffer_type_t
 
+	// hostBuft is a pinned host buffer type (e.g. CUDA_Host) for async D2H transfers
+	hostBuft C.ggml_backend_buffer_type_t
+
 	// output is the backend device used for outputs
 	output C.ggml_backend_dev_t
 
@@ -501,6 +504,14 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			"size", format.HumanBytes2(uint64(C.ggml_backend_buffer_get_size(bs))))
 	}
 
+	var hostBuft C.ggml_backend_buffer_type_t
+	for _, d := range gpus {
+		if bt := C.ggml_backend_dev_host_buffer_type(d); bt != nil {
+			hostBuft = bt
+			break
+		}
+	}
+
 	return &Backend{
 		modelPath:         modelPath,
 		tensorItems:       items,
@@ -518,6 +529,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		schedBufts:        schedBufts,
 		gpuDevices:        gpus,
 		input:             deviceBufferTypes[input.d],
+		hostBuft:          hostBuft,
 		output:            output.d,
 		layers: func() map[int]layerDevice {
 			m := make(map[int]layerDevice)
@@ -777,6 +789,7 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 	}
 
 	var allocatedBuffers []C.ggml_backend_buffer_t
+	var postComputeCopies []postComputeCopy
 
 	return &Context{
 		b:             b,
@@ -785,9 +798,17 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 			mem_size: C.size_t(n)*C.ggml_tensor_overhead() + C.ggml_graph_overhead_custom(C.size_t(n), false),
 			no_alloc: true,
 		}),
-		allocatedBuffers: &allocatedBuffers,
-		layer:            -1,
+		allocatedBuffers:  &allocatedBuffers,
+		postComputeCopies: &postComputeCopies,
+		layer:             -1,
 	}
+}
+
+// Synchronize waits for all pending async backend work (including post-compute D2H copies).
+func (b *Backend) Synchronize() {
+	b.schedMu.Lock()
+	defer b.schedMu.Unlock()
+	C.ggml_backend_sched_synchronize(b.sched)
 }
 
 func (b *Backend) CacheConfig() ml.CacheConfig {
@@ -849,6 +870,12 @@ func (b *Backend) BackendDevices() []ml.DeviceInfo {
 	return deviceInfos
 }
 
+type postComputeCopy struct {
+	src  *Tensor
+	slot int
+	dst  *Tensor
+}
+
 type Context struct {
 	b *Backend
 
@@ -865,6 +892,10 @@ type Context struct {
 	// so that we can free them when we close the context
 	allocatedBuffers *[]C.ggml_backend_buffer_t
 
+	// postComputeCopies are async row copies issued on each source GPU stream
+	// right after ggml_backend_sched_graph_compute_async (#684).
+	postComputeCopies *[]postComputeCopy
+
 	// maxGraphNodes is the maximum allowed number of graph nodes in this context
 	maxGraphNodes int
 
@@ -875,31 +906,70 @@ type Context struct {
 func (c *Context) Input() ml.Context {
 	if c.b.input != nil {
 		return &Context{
-			b:                c.b,
-			ctx:              c.ctx,
-			buft:             c.b.input,
-			allocatedBuffers: c.allocatedBuffers,
-			maxGraphNodes:    c.maxGraphNodes,
-			layer:            -1,
+			b:                 c.b,
+			ctx:               c.ctx,
+			buft:              c.b.input,
+			allocatedBuffers:  c.allocatedBuffers,
+			postComputeCopies: c.postComputeCopies,
+			maxGraphNodes:     c.maxGraphNodes,
+			layer:             -1,
 		}
 	}
 
 	return c
 }
 
+// Host returns a context backed by pinned host memory when the GPU backend provides
+// one (e.g. CUDA_Host), falling back to Input() otherwise (#684).
+func (c *Context) Host() ml.Context {
+	if c.b.hostBuft != nil {
+		return &Context{
+			b:                 c.b,
+			ctx:               c.ctx,
+			buft:              c.b.hostBuft,
+			allocatedBuffers:  c.allocatedBuffers,
+			postComputeCopies: c.postComputeCopies,
+			maxGraphNodes:     c.maxGraphNodes,
+			layer:             -1,
+		}
+	}
+
+	return c.Input()
+}
+
 func (c *Context) Layer(i int) ml.Context {
 	if layer, ok := c.b.layers[i]; ok {
 		return &Context{
-			b:                c.b,
-			ctx:              c.ctx,
-			buft:             layer.bt,
-			allocatedBuffers: c.allocatedBuffers,
-			maxGraphNodes:    c.maxGraphNodes,
-			layer:            i,
+			b:                 c.b,
+			ctx:               c.ctx,
+			buft:              layer.bt,
+			allocatedBuffers:  c.allocatedBuffers,
+			postComputeCopies: c.postComputeCopies,
+			maxGraphNodes:     c.maxGraphNodes,
+			layer:             i,
 		}
 	}
 
 	return c
+}
+
+// CopyRowAsync queues an async copy of row slot of src into host tensor dst on
+// src's own backend stream right after graph_compute_async, keeping the graph
+// unbroken and preserving multi-die prefill overlap (#684).
+func (c *Context) CopyRowAsync(src ml.Tensor, slot int, dst ml.Tensor) {
+	if c.postComputeCopies == nil {
+		return
+	}
+	s, sok := src.(*Tensor)
+	d, dok := dst.(*Tensor)
+	if !sok || !dok || s == nil || d == nil {
+		return
+	}
+	*c.postComputeCopies = append(*c.postComputeCopies, postComputeCopy{
+		src:  s,
+		slot: slot,
+		dst:  d,
+	})
 }
 
 func (c *Context) Forward(tensors ...ml.Tensor) ml.Context {
@@ -937,6 +1007,36 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 		panic(fmt.Errorf("error computing ggml graph: %v", status))
 	}
 	C.ggml_backend_sched_reset(c.b.sched)
+
+	if c.postComputeCopies != nil {
+		for _, cp := range *c.postComputeCopies {
+			if cp.src == nil || cp.dst == nil || cp.src.t == nil || cp.dst.t == nil {
+				continue
+			}
+			if cp.src.t.buffer == nil || cp.dst.t.data == nil {
+				continue
+			}
+			nbytes := C.ggml_nbytes(cp.dst.t)
+			if nbytes == 0 {
+				continue
+			}
+			offset := C.size_t(cp.slot * cp.src.Stride(1))
+			srcBuft := C.ggml_backend_buffer_get_type(cp.src.t.buffer)
+			var srcBackend C.ggml_backend_t
+			for i, bt := range c.b.schedBufts {
+				if bt == srcBuft {
+					srcBackend = c.b.schedBackends[i]
+					break
+				}
+			}
+			if srcBackend != nil && cp.dst.t.buffer != nil && C.ggml_backend_buffer_is_host(cp.dst.t.buffer) {
+				C.ggml_backend_tensor_get_async(srcBackend, cp.src.t, cp.dst.t.data, offset, nbytes)
+			} else {
+				C.ggml_backend_tensor_get(cp.src.t, cp.dst.t.data, offset, nbytes)
+			}
+		}
+		*c.postComputeCopies = (*c.postComputeCopies)[:0]
+	}
 
 	needSync := true
 	sync := func() {

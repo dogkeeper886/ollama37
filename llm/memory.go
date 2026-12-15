@@ -393,8 +393,9 @@ func estimateGPULayers(gpus []ml.DeviceInfo, f *ggml.GGML, projectors []string, 
 	// gemma4:12b's graph estimate to 3.2 GiB and forced a 2-die split even though it fits
 	// on 1 die (#684). The 3-4 GiB spike that originally motivated 2.5× (#352) was the
 	// unchunked FP32 output.weight dequant buffer in ggml_cuda_op_mul_mat_cublas, now
-	// capped at 128 MiB (#684). 1.5× keeps ~1.5-2.2× headroom over actual compute+pool
-	// buffers while fitting gemma4:12b on 1 die through 12K context.
+	// chunked to 128 MiB whenever full F32 dequant exceeds 512 MiB (#684). 1.5× keeps
+	// ~1.5-2.2× headroom over actual compute+pool buffers while fitting gemma4:12b on 1 die
+	// through 12K context.
 	graphSafetyMultiplier := 1.5
 	if v := os.Getenv("OLLAMA_GRAPH_SAFETY_MULTIPLIER"); v != "" {
 		if m, err := strconv.ParseFloat(v, 64); err == nil && m > 0 {

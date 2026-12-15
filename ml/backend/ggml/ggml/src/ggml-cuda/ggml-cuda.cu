@@ -1585,19 +1585,21 @@ static void ggml_cuda_op_mul_mat_cublas(
                 dequantize_row_q4_K_k80_cuda : ggml_get_to_fp32_cuda(src0->type);
             GGML_ASSERT(to_fp32_cuda != nullptr);
 
-            // Cap the F32 dequantize scratch buffer at 256 MiB by chunking src0 rows (#684).
-            // Without chunking, large-vocab output.weight (128K-262K rows) permanently grows the
-            // VMM pool by 0.9-3.8 GiB during graph reservation on sm_37. Keep chunk_rows aligned
-            // to 128 so Kepler cuBLAS SGEMM stays on its aligned fast path, and keep <=256 MiB
-            // FFN matrices (llama3.1:8b, gemma4:12b, qwen3.5:9b) in a single chunk.
-            constexpr int64_t max_dequant_elems = 64LL * 1024 * 1024;
-            int64_t chunk_rows = max_dequant_elems / ne00;
-            if (chunk_rows >= 128) {
-                chunk_rows &= ~127LL;
-            } else if (chunk_rows < 1) {
-                chunk_rows = 1;
+            // Only chunk matrices whose full F32 dequant exceeds 512 MiB (large-vocab
+            // output.weight: 0.9-5.4 GiB); keep <=512 MiB FFN projections in a single unchunked
+            // SGEMM so Kepler cuBLAS prefill pays zero overhead. When chunking triggers, cap the
+            // scratch buffer at 128 MiB (128-row aligned) so it reuses existing FFN pool memory
+            // instead of permanently growing the VMM pool during graph reservation (#684).
+            constexpr int64_t chunk_trigger_elems = 128LL * 1024 * 1024;
+            constexpr int64_t chunk_target_elems  =  32LL * 1024 * 1024;
+            int64_t chunk_rows = row_diff;
+            if (row_diff * ne00 > chunk_trigger_elems) {
+                chunk_rows = std::max<int64_t>(1, chunk_target_elems / ne00);
+                if (chunk_rows >= 128) {
+                    chunk_rows &= ~127LL;
+                }
+                chunk_rows = std::min(row_diff, chunk_rows);
             }
-            chunk_rows = std::min(row_diff, chunk_rows);
             const size_t  row_bytes  = ggml_row_size(src0->type, ne00);
             ggml_cuda_pool_alloc<float> src0_ddq_as_f32(ctx.pool(id), chunk_rows*ne00);
 
@@ -2966,6 +2968,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
+    ggml_cuda_set_device(cuda_ctx->device);
     CUDA_CHECK(cudaMemcpyAsync((char *)tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
 }
 
@@ -2975,6 +2978,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
 
     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
 
+    ggml_cuda_set_device(cuda_ctx->device);
     CUDA_CHECK(cudaMemcpyAsync(data, (const char *)tensor->data + offset, size, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
 }
 
