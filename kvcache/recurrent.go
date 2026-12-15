@@ -100,7 +100,6 @@ type Recurrent struct {
 	reserveCheckpoints  bool
 	checkpointConvCtxs  map[int]ml.Context
 	checkpointRecurCtxs map[int]ml.Context
-	checkpointReserved  map[int]struct{}
 	checkpointNext      map[int]bool
 	curCheckpointTail   []bool
 
@@ -151,7 +150,6 @@ func NewRecurrentCache(config RecurrentConfig) *Recurrent {
 		curCheckpointSlots:  make(map[int]int),
 		checkpointConvCtxs:  make(map[int]ml.Context),
 		checkpointRecurCtxs: make(map[int]ml.Context),
-		checkpointReserved:  make(map[int]struct{}),
 		checkpointNext:      make(map[int]bool),
 		statePos:            make(map[int]int32),
 	}
@@ -165,7 +163,6 @@ func (c *Recurrent) Init(backend ml.Backend, dtype ml.DType, maxSequences, capac
 	c.pendingRestore = make(map[int]checkpointRestore)
 	c.curCheckpointPos = c.curCheckpointPos[:0]
 	c.curCheckpointSlots = make(map[int]int)
-	c.checkpointReserved = make(map[int]struct{})
 	c.checkpointNext = make(map[int]bool)
 	c.statePos = make(map[int]int32)
 	c.checkpointCtxSize = c.checkpointCount * c.maxSequences

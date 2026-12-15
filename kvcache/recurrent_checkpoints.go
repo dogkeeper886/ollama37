@@ -9,8 +9,8 @@ import (
 	"github.com/ollama/ollama/model/input"
 )
 
-// TODO(jmorganca): Add byte-serialized host-RAM checkpoints to reduce GPU
-// memory usage while preserving prefix reuse for recurrent state.
+// Checkpoints are stored in host RAM (.Input()) and allocated lazily so hybrid
+// models do not lock multi-GiB of cold recurrent checkpoints in GPU VRAM (#684).
 
 type checkpointEntry struct {
 	pos       int32
@@ -507,7 +507,6 @@ func (c *Recurrent) captureConvCheckpoint(ctx ml.Context, layer int, src ml.Tens
 		return
 	}
 	if c.reserveCheckpoints {
-		c.reserveCheckpointConv(layer)
 		return
 	}
 	if len(c.curCheckpointPos) == 0 {
@@ -534,7 +533,6 @@ func (c *Recurrent) captureRecurrentCheckpoint(ctx ml.Context, layer int, src ml
 		return
 	}
 	if c.reserveCheckpoints {
-		c.reserveCheckpointRecurrent(layer)
 		return
 	}
 	if len(c.curCheckpointPos) == 0 {
@@ -565,7 +563,7 @@ func (c *Recurrent) ensureCheckpointConv(layer int, entry *checkpointEntry) ml.T
 	}
 	ctx, ok := c.checkpointConvCtxs[layer]
 	if !ok {
-		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Layer(c.kv.deviceLayer(layer))
+		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Input()
 		c.checkpointConvCtxs[layer] = ctx
 	}
 	t := ctx.Zeros(ml.DTypeF32, c.convDim*c.convChannels, 1)
@@ -582,44 +580,10 @@ func (c *Recurrent) ensureCheckpointRecurrent(layer int, entry *checkpointEntry)
 	}
 	ctx, ok := c.checkpointRecurCtxs[layer]
 	if !ok {
-		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Layer(c.kv.deviceLayer(layer))
+		ctx = c.backend.NewContextSize(c.checkpointCtxSize).Input()
 		c.checkpointRecurCtxs[layer] = ctx
 	}
 	t := ctx.Zeros(ml.DTypeF32, c.recurrentStateSize, 1)
 	entry.recurrent[layer] = t
 	return t
-}
-
-func (c *Recurrent) reserveCheckpointConv(layer int) {
-	key := checkpointReserveKey(layer, 0)
-	if _, ok := c.checkpointReserved[key]; ok {
-		return
-	}
-	for slot := range c.maxSequences {
-		store := c.checkpointStore(slot)
-		for i := range store.entries {
-			entry := &store.entries[i]
-			_ = c.ensureCheckpointConv(layer, entry)
-		}
-	}
-	c.checkpointReserved[key] = struct{}{}
-}
-
-func (c *Recurrent) reserveCheckpointRecurrent(layer int) {
-	key := checkpointReserveKey(layer, 1)
-	if _, ok := c.checkpointReserved[key]; ok {
-		return
-	}
-	for slot := range c.maxSequences {
-		store := c.checkpointStore(slot)
-		for i := range store.entries {
-			entry := &store.entries[i]
-			_ = c.ensureCheckpointRecurrent(layer, entry)
-		}
-	}
-	c.checkpointReserved[key] = struct{}{}
-}
-
-func checkpointReserveKey(layer int, kind int) int {
-	return layer*2 + kind
 }

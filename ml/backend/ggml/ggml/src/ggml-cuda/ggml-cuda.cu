@@ -1556,17 +1556,8 @@ static void ggml_cuda_op_mul_mat_cublas(
             to_fp32_cuda(dst_f16.get(), dst_dd_i, row_diff*src1_ncols, stream);
         }
     } else {
-        ggml_cuda_pool_alloc<float> src0_ddq_as_f32(ctx.pool(id));
         ggml_cuda_pool_alloc<float> src1_ddq_as_f32(ctx.pool(id));
 
-        if (src0->type != GGML_TYPE_F32) {
-            // K80 (#585): ggml's q4_K dequantize reads at under half the K80's ceiling
-            const to_fp32_cuda_t to_fp32_cuda = GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 && src0->type == GGML_TYPE_Q4_K ?
-                dequantize_row_q4_K_k80_cuda : ggml_get_to_fp32_cuda(src0->type);
-            GGML_ASSERT(to_fp32_cuda != nullptr);
-            src0_ddq_as_f32.alloc(row_diff*ne00);
-            to_fp32_cuda(src0_dd_i, src0_ddq_as_f32.get(), row_diff*ne00, stream);
-        }
         if (src1->type != GGML_TYPE_F32) {
             const to_fp32_cuda_t to_fp32_cuda = ggml_get_to_fp32_cuda(src1->type);
             GGML_ASSERT(to_fp32_cuda != nullptr);
@@ -1574,19 +1565,45 @@ static void ggml_cuda_op_mul_mat_cublas(
             to_fp32_cuda(src1_ddf_i, src1_ddq_as_f32.get(), src1_ncols*ne10, stream);
         }
 
-        const float * src0_ddf_i = src0->type == GGML_TYPE_F32 ? (const float *) src0_dd_i : src0_ddq_as_f32.get();
         const float * src1_ddf1_i = src1->type == GGML_TYPE_F32 ? (const float *) src1_ddf_i : src1_ddq_as_f32.get();
 
         const float alpha = 1.0f;
         const float beta = 0.0f;
 
         CUBLAS_CHECK(cublasSetStream(ctx.cublas_handle(id), stream));
-        CUBLAS_CHECK(
-            cublasSgemm(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
-                    row_diff, src1_ncols, ne10,
-                    &alpha, src0_ddf_i,  ne00,
-                            src1_ddf1_i, ne10,
-                    &beta,  dst_dd_i,    ldc));
+
+        if (src0->type == GGML_TYPE_F32) {
+            CUBLAS_CHECK(
+                cublasSgemm(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
+                        row_diff, src1_ncols, ne10,
+                        &alpha, (const float *) src0_dd_i, ne00,
+                                src1_ddf1_i, ne10,
+                        &beta,  dst_dd_i,    ldc));
+        } else {
+            // K80 (#585): ggml's q4_K dequantize reads at under half the K80's ceiling
+            const to_fp32_cuda_t to_fp32_cuda = GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 && src0->type == GGML_TYPE_Q4_K ?
+                dequantize_row_q4_K_k80_cuda : ggml_get_to_fp32_cuda(src0->type);
+            GGML_ASSERT(to_fp32_cuda != nullptr);
+
+            // Cap the F32 dequantize scratch buffer at 128 MiB by chunking src0 rows (#684).
+            // Without chunking, large-vocab output.weight (128K-262K rows) permanently grows the
+            // VMM pool by 0.9-3.8 GiB during graph reservation on sm_37.
+            constexpr int64_t max_dequant_elems = 32LL * 1024 * 1024;
+            const int64_t chunk_rows = std::min(row_diff, std::max<int64_t>(1, max_dequant_elems / ne00));
+            const size_t  row_bytes  = ggml_row_size(src0->type, ne00);
+            ggml_cuda_pool_alloc<float> src0_ddq_as_f32(ctx.pool(id), chunk_rows*ne00);
+
+            for (int64_t r = 0; r < row_diff; r += chunk_rows) {
+                const int64_t nrows = std::min(chunk_rows, row_diff - r);
+                to_fp32_cuda(src0_dd_i + (size_t) r * row_bytes, src0_ddq_as_f32.get(), nrows*ne00, stream);
+                CUBLAS_CHECK(
+                    cublasSgemm(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
+                            nrows, src1_ncols, ne10,
+                            &alpha, src0_ddq_as_f32.get(), ne00,
+                                    src1_ddf1_i, ne10,
+                            &beta,  dst_dd_i + r, ldc));
+            }
+        }
     }
 
     GGML_UNUSED_VARS(dst, src1_ddq_i, src1_padded_row_size);

@@ -286,3 +286,56 @@ func TestSlotCheckpointStorePruneAfterAll(t *testing.T) {
 		t.Fatalf("expected no checkpoint after pruning all")
 	}
 }
+
+type checkpointPlacementBackend struct {
+	testBackend
+	inputCalls int
+	layerCalls int
+}
+
+type checkpointPlacementContext struct {
+	testContext
+	b *checkpointPlacementBackend
+}
+
+func (b *checkpointPlacementBackend) NewContextSize(n int) ml.Context {
+	return &checkpointPlacementContext{b: b}
+}
+
+func (c *checkpointPlacementContext) Input() ml.Context {
+	c.b.inputCalls++
+	return c
+}
+
+func (c *checkpointPlacementContext) Layer(int) ml.Context {
+	c.b.layerCalls++
+	return c
+}
+
+func TestCheckpointsAllocateLazilyInHostRAM(t *testing.T) {
+	backend := &checkpointPlacementBackend{}
+	cache := newTestCache()
+	cache.Init(backend, ml.DTypeF16, 1, 64, 8)
+	defer cache.Close()
+
+	// Reserve pass must not pre-allocate checkpoint buffers.
+	cache.reserveCheckpoints = true
+	cache.captureConvCheckpoint(nil, 0, nil)
+	cache.captureRecurrentCheckpoint(nil, 0, nil)
+	if backend.inputCalls != 0 || backend.layerCalls != 0 {
+		t.Fatalf("reserve allocated checkpoints: inputCalls=%d layerCalls=%d", backend.inputCalls, backend.layerCalls)
+	}
+
+	// Actual checkpoint allocation must use Input() (host RAM), never Layer() (GPU).
+	entry := &checkpointEntry{pos: 16}
+	if cache.ensureCheckpointConv(0, entry) == nil {
+		t.Fatalf("expected conv checkpoint tensor")
+	}
+	if cache.ensureCheckpointRecurrent(0, entry) == nil {
+		t.Fatalf("expected recurrent checkpoint tensor")
+	}
+	if backend.inputCalls != 2 || backend.layerCalls != 0 {
+		t.Fatalf("expected 2 host-RAM Input() calls and 0 GPU Layer() calls, got input=%d layer=%d",
+			backend.inputCalls, backend.layerCalls)
+	}
+}
