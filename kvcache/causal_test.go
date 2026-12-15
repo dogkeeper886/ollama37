@@ -654,6 +654,8 @@ type testContext struct {
 	ml.Context
 }
 
+func (c *testContext) SetBatchSize(int) {}
+
 func (c *testContext) Empty(dtype ml.DType, shape ...int) ml.Tensor {
 	total := 0
 
@@ -989,4 +991,66 @@ func TestStartRead(t *testing.T) {
 		expectedShape: []int{1, 1, 5},
 		expectedMask:  []float32{0, 0, 0, 0, 0},
 	}})
+}
+
+type compactBatchBackend struct {
+	testBackend
+	batchSizes []int
+}
+
+type compactBatchContext struct {
+	testContext
+	b         *compactBatchBackend
+	batchSize int
+}
+
+func (b *compactBatchBackend) NewContext() ml.Context {
+	return &compactBatchContext{b: b}
+}
+
+func (c *compactBatchContext) SetBatchSize(n int) {
+	c.batchSize = n
+}
+
+func (c *compactBatchContext) Compute(tensors ...ml.Tensor) {
+	c.b.batchSizes = append(c.b.batchSizes, c.batchSize)
+}
+
+func TestCompactPreservesBatchSize(t *testing.T) {
+	backend := &compactBatchBackend{}
+	cache := NewSWACache(4, nil)
+	cache.Init(backend, ml.DTypeF16, 1, 64, 4)
+	defer cache.Close()
+
+	// Seed two layers and fill past the window so compact() runs on the 4-token batch.
+	for _, layer := range []int{3, 1} {
+		ctx := backend.NewContext()
+		cache.SetLayer(layer)
+		cache.keys[layer] = ctx.Zeros(ml.DTypeF16, 2, 1, len(cache.cells))
+		cache.values[layer] = ctx.Zeros(ml.DTypeF16, 2, 1, len(cache.cells))
+	}
+
+	// Fill cells 0..7 with positions 0..7, then advance with a 4-token batch at 8..11.
+	for pos := range int32(8) {
+		cache.cells[pos] = cacheCell{pos: pos, sequences: []int{0}}
+	}
+	cache.cellRanges[0] = cellRange{min: 0, max: 7}
+
+	batch := input.Batch{
+		Positions: []int32{8, 9, 10, 11},
+		Sequences: []int{0, 0, 0, 0},
+	}
+	ctx := backend.NewContext()
+	defer ctx.Close()
+	if err := cache.StartForward(ctx, batch, false); err != nil {
+		t.Fatalf("StartForward failed: %v", err)
+	}
+	if len(backend.batchSizes) == 0 {
+		t.Fatalf("expected compact() to call Compute()")
+	}
+	for i, bs := range backend.batchSizes {
+		if bs != len(batch.Positions) {
+			t.Fatalf("compact Compute[%d] batchSize = %d, want %d", i, bs, len(batch.Positions))
+		}
+	}
 }
