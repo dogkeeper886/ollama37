@@ -423,3 +423,45 @@ func TestCheckpointsUsePinnedHostAndAsyncCopy(t *testing.T) {
 			backend.asyncCopyCalls, backend.forwardCalls)
 	}
 }
+
+func TestUpdateConvStateSliceAndCheckpoint(t *testing.T) {
+	backend := &asyncCheckpointBackend{}
+	cache := NewRecurrentCache(RecurrentConfig{
+		ConvDim:      3,
+		ConvChannels: 10,
+	})
+	cache.Init(backend, ml.DTypeF16, 4, 64, 8)
+	defer cache.Close()
+
+	// Non-contiguous slots disable direct slice updates.
+	cache.curSlots = []int{0, 2}
+	cache.curSeqs = []int{0, 1}
+	if cache.CanUpdateConvStateSlice() {
+		t.Fatalf("expected CanUpdateConvStateSlice() == false for non-contiguous slots %v", cache.curSlots)
+	}
+
+	// Contiguous slots enable direct slice updates and deferred checkpoint capture.
+	cache.curSlots = []int{1}
+	cache.curSeqs = []int{0}
+	cache.reserveCheckpoints = false
+	cache.curCheckpointPos = []int32{32}
+	cache.curCheckpointTail = []bool{true}
+	if !cache.CanUpdateConvStateSlice() {
+		t.Fatalf("expected CanUpdateConvStateSlice() == true for contiguous slot %v", cache.curSlots)
+	}
+
+	ctx := backend.NewContext()
+	defer ctx.Close()
+	sliceA := ctx.Zeros(ml.DTypeF32, 3, 4, 1)
+	sliceB := ctx.Zeros(ml.DTypeF32, 3, 6, 1)
+	cache.UpdateConvStateSlice(ctx, 0, 0, sliceA)
+	cache.UpdateConvStateSlice(ctx, 0, 4, sliceB)
+	if backend.forwardCalls != 2 {
+		t.Fatalf("expected 2 Forward() calls for 2 conv slices, got %d", backend.forwardCalls)
+	}
+
+	cache.CaptureConvCheckpoint(ctx, 0)
+	if len(cache.pendingCheckpoints) != 1 || cache.pendingCheckpoints[0].layer != 0 || cache.pendingCheckpoints[0].slot != 1 {
+		t.Fatalf("unexpected pendingCheckpoints after CaptureConvCheckpoint: %+v", cache.pendingCheckpoints)
+	}
+}

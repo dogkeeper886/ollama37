@@ -834,6 +834,33 @@ func (c *Recurrent) UpdateConvState(ctx ml.Context, layer int, newState ml.Tenso
 	c.captureConvCheckpoint(ctx, layer, srcF32)
 }
 
+// CanUpdateConvStateSlice reports whether UpdateConvStateSlice can write slices directly into the
+// layer's conv state buffer without scattering across non-contiguous sequence slots.
+func (c *Recurrent) CanUpdateConvStateSlice() bool {
+	_, ok := c.contiguousSlots()
+	return ok
+}
+
+// UpdateConvStateSlice writes one channel slice [convDim, channels, nSeqs] into the current
+// contiguous sequence slots at channelOffset, so callers with multiple convolutions per layer
+// can store each state immediately and let backends fuse the conv + state copy (#686).
+func (c *Recurrent) UpdateConvStateSlice(ctx ml.Context, layer, channelOffset int, next ml.Tensor) {
+	start, ok := c.contiguousSlots()
+	if !ok {
+		panic("kvcache: UpdateConvStateSlice requires contiguous slots")
+	}
+	buf := c.convBuffer(layer)
+	channels := next.Dim(1)
+	offset := start*buf.Stride(1) + channelOffset*c.convDim*buf.Stride(0)
+	view := buf.View(ctx, offset, c.convDim*channels, buf.Stride(1), c.NumSeqs())
+	ctx.Forward(next.Copy(ctx, view))
+}
+
+// CaptureConvCheckpoint schedules a checkpoint copy of layer's live conv state after slice updates.
+func (c *Recurrent) CaptureConvCheckpoint(ctx ml.Context, layer int) {
+	c.captureConvCheckpoint(ctx, layer, nil)
+}
+
 // RecurrentState returns recurrent state for current batch sequences with shape [dims..., nSeqs].
 func (c *Recurrent) RecurrentState(ctx ml.Context, layer int, dims ...int) (ml.Tensor, error) {
 	if err := c.ensureWritable(ctx); err != nil {

@@ -122,8 +122,9 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 	up := gateUp.View(ctx, ff*gateUp.Stride(0), ff, gateUp.Stride(1), gateUp.Dim(1), gateUp.Stride(2), gateUp.Dim(2)).Contiguous(ctx)
 
 	// SiTU: beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb).
+	// Use out-of-place SigmoidOut so gate stays immutable and CUDA fuses the whole SiTU chain (#686).
 	beta, lb := opts.situBeta, opts.situLinearBeta
-	experts := gate.Scale(ctx, float64(1/beta)).Tanh(ctx).Scale(ctx, float64(beta)).Mul(ctx, gate.Sigmoid(ctx))
+	experts := gate.Scale(ctx, float64(1/beta)).Tanh(ctx).Scale(ctx, float64(beta)).Mul(ctx, gate.SigmoidOut(ctx))
 	if lb > 0 {
 		up = up.Scale(ctx, float64(1/lb)).Tanh(ctx).Scale(ctx, float64(lb))
 	}
@@ -214,6 +215,14 @@ type forward struct {
 	zeroSinks   ml.Tensor
 	// normed holds each block output's unweighted RMS norm, so a block is normalized once.
 	normed map[ml.Tensor]ml.Tensor
+	// stacks memoizes [norm(b_n-1), ..., norm(b_0)] per prefix of blocks so each block is
+	// concatenated once and depth_mix sees a single CONCAT(stack, norm(cur)) (#686).
+	stacks map[stackKey]ml.Tensor
+}
+
+type stackKey struct {
+	prev ml.Tensor
+	last ml.Tensor
 }
 
 func (f *forward) norm(t ml.Tensor) ml.Tensor {
@@ -225,15 +234,37 @@ func (f *forward) norm(t ml.Tensor) ml.Tensor {
 	return n
 }
 
+func (f *forward) mixStack(blocks []ml.Tensor) ml.Tensor {
+	if len(blocks) == 1 {
+		n := f.norm(blocks[0])
+		f.ctx.Forward(n)
+		return n
+	}
+	prev := f.mixStack(blocks[:len(blocks)-1])
+	last := blocks[len(blocks)-1]
+	key := stackKey{prev: prev, last: last}
+	if s, ok := f.stacks[key]; ok {
+		return s
+	}
+	s := f.norm(last).Concat(f.ctx, prev, 1)
+	f.ctx.Forward(s)
+	f.stacks[key] = s
+	return s
+}
+
 // mix attends over the depth: it mixes the normalized earlier block outputs and cur with the
 // learned queries, returning [numQueries, hiddenSize, numTokens].
 func (f *forward) mix(blocks []ml.Tensor, cur, query ml.Tensor) ml.Tensor {
 	ctx := f.ctx
 
 	// [norm(b_n-1), ..., norm(b_0), norm(cur)]
+	var stack ml.Tensor
+	if len(blocks) > 0 {
+		stack = f.mixStack(blocks)
+	}
 	states := f.norm(cur)
-	for _, block := range blocks {
-		states = f.norm(block).Concat(ctx, states, 1)
+	if stack != nil {
+		states = stack.Concat(ctx, states, 1)
 	}
 
 	// One token needs no copy of the queries.
@@ -270,18 +301,28 @@ func (f *forward) control(cur, message ml.Tensor, c *controller) ml.Tensor {
 
 // convolve runs a causal short convolution with a residual over cur [channels, numTokens], whose
 // last convLength-1 inputs per sequence the history keeps at channel offset. dynamic, when set,
-// adds input-dependent taps per head. It returns the output and the lane's next history.
-func (f *forward) convolve(cur, weight, dynamic, history ml.Tensor, offset int) (ml.Tensor, ml.Tensor) {
+// adds input-dependent taps per head. When contiguous sequence slots allow direct slice updates,
+// the state is written immediately so CUDA fuses the full conv chain; otherwise it returns next.
+func (f *forward) convolve(slot int, cur, weight, dynamic, history ml.Tensor, offset int) (ml.Tensor, ml.Tensor) {
 	ctx := f.ctx
 	nConv := f.convLength
 	channels := cur.Dim(0)
 	seqTokens, numSeqs := f.cache.SeqTokens(), f.cache.NumSeqs()
+
+	// Emit dynamic taps ahead of the conv so the conv ops stay consecutive for backend fusion (#686).
+	if dynamic != nil {
+		ctx.Forward(dynamic)
+	}
 
 	past := history.View(ctx, offset*history.Stride(1), nConv-1, history.Stride(1), channels, history.Stride(2), numSeqs)
 	x := cur.Reshape(ctx, channels, seqTokens, numSeqs).Permute(ctx, 1, 0, 2, 3)
 	x = past.Concat(ctx, x, 0)
 
 	next := x.View(ctx, seqTokens*x.Stride(0), nConv-1, x.Stride(1), channels, x.Stride(2), numSeqs)
+	if f.cache.CanUpdateConvStateSlice() {
+		f.cache.UpdateConvStateSlice(ctx, slot, offset, next)
+		next = nil
+	}
 
 	out := x.SSMConv(ctx, weight).Reshape(ctx, channels, f.numTokens)
 
@@ -298,7 +339,9 @@ func (f *forward) convolve(cur, weight, dynamic, history ml.Tensor, offset int) 
 		}
 	}
 
-	return cur.Add(ctx, out).Scale(ctx, invSqrt(taps*nConv+1)), next
+	out = cur.Add(ctx, out).Scale(ctx, invSqrt(taps*nConv+1))
+	ctx.Forward(out)
+	return out, next
 }
 
 type relativeKey struct {
@@ -433,8 +476,8 @@ func (f *forward) layer(slot, phys int, cur ml.Tensor, blocks *[]ml.Tensor, mess
 	}
 
 	query := l.Query.Forward(ctx, inputs[0])
-	key, keyHistory := f.convolve(l.Key.Forward(ctx, inputs[1]), l.KeyConv, keyTaps, history, 0)
-	value, valueHistory := f.convolve(l.Value.Forward(ctx, inputs[2]), l.ValueConv, valueTaps, history, kvDim)
+	key, keyHistory := f.convolve(slot, l.Key.Forward(ctx, inputs[1]), l.KeyConv, keyTaps, history, 0)
+	value, valueHistory := f.convolve(slot, l.Value.Forward(ctx, inputs[2]), l.ValueConv, valueTaps, history, kvDim)
 	relative := l.Relative.Forward(ctx, inputs[0])
 
 	query = clip(ctx, query.Reshape(ctx, f.headDim, f.numHeads, f.numTokens), l.QueryClip, f.qkClip)
@@ -462,13 +505,15 @@ func (f *forward) layer(slot, phys int, cur ml.Tensor, blocks *[]ml.Tensor, mess
 	attention := f.attention(query, key, value, bias, extent, isSWA)
 	attention = attention.Reshape(ctx, f.headDim*f.numHeads, f.numTokens)
 	attention = attention.Mul(ctx, l.Gate.Forward(ctx, inputs[0]).Sigmoid(ctx))
-	cur, attentionHistory := f.convolve(l.Output.Forward(ctx, attention), l.AttentionPostConv, nil, history, 2*kvDim)
+	cur, attentionHistory := f.convolve(slot, l.Output.Forward(ctx, attention), l.AttentionPostConv, nil, history, 2*kvDim)
 
 	// The first layer of each block starts a new residual stream; the earlier one joins the mixed blocks.
 	if phys%f.blockSize == 0 {
 		*blocks = append(*blocks, inpSA)
 	} else {
 		cur = inpSA.Add(ctx, cur)
+		// Emit immediately after the output conv so CUDA fuses the residual add into short_conv (#686).
+		ctx.Forward(cur)
 	}
 
 	ffnInput := cur
@@ -478,12 +523,18 @@ func (f *forward) layer(slot, phys int, cur ml.Tensor, blocks *[]ml.Tensor, mess
 	}
 	hiddenStates = l.MLPNorm.Forward(ctx, hiddenStates, f.eps)
 	hiddenStates = l.MLP.Forward(ctx, hiddenStates, f.Options)
-	hiddenStates, ffnHistory := f.convolve(hiddenStates, l.FFNPostConv, nil, history, 2*kvDim+f.hiddenSize)
+	hiddenStates, ffnHistory := f.convolve(slot, hiddenStates, l.FFNPostConv, nil, history, 2*kvDim+f.hiddenSize)
 
-	next := keyHistory.Concat(ctx, valueHistory, 1).Concat(ctx, attentionHistory, 1).Concat(ctx, ffnHistory, 1)
-	f.cache.UpdateConvState(ctx, slot, next)
+	cur = ffnInput.Add(ctx, hiddenStates)
+	ctx.Forward(cur)
+	if keyHistory != nil {
+		next := keyHistory.Concat(ctx, valueHistory, 1).Concat(ctx, attentionHistory, 1).Concat(ctx, ffnHistory, 1)
+		f.cache.UpdateConvState(ctx, slot, next)
+	} else {
+		f.cache.CaptureConvCheckpoint(ctx, slot)
+	}
 
-	return ffnInput.Add(ctx, hiddenStates), nil
+	return cur, nil
 }
 
 func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
@@ -509,6 +560,7 @@ func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
 		windowEdge: ctx.Input().FromFloats(windowEdge, len(windowEdge)),
 		zeroSinks:  ctx.Input().FromFloats(make([]float32, m.numHeads), m.numHeads),
 		normed:     make(map[ml.Tensor]ml.Tensor),
+		stacks:     make(map[stackKey]ml.Tensor),
 	}
 	f.windowStart = f.cache.WindowStart(m.slidingWindow)
 
