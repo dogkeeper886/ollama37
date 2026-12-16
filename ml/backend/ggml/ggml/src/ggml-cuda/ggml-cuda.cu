@@ -2111,7 +2111,7 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
     GGML_ASSERT(!ggml_is_transposed(src0));
     GGML_ASSERT(!ggml_is_transposed(src1));
     GGML_ASSERT(!ggml_backend_buft_is_cuda_split(src0->buffer->buft));
-    GGML_ASSERT(src0->type == src0_type);
+    GGML_ASSERT(src0->type == src0_type || src0_type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(dst));
 
     // Byte offsets and tensor dimensions are currently used in an inconsistent way for dst.
@@ -2124,6 +2124,14 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
     CUBLAS_CHECK(cublasSetStream(ctx.cublas_handle(), main_stream));
 
     float * dst_ddf = (float *) dst->data;
+    const size_t ts_src0 = ggml_type_size(src0->type);
+    GGML_ASSERT(nb00 == ts_src0);
+    int64_t s01 = nb01 / ts_src0;
+    int64_t s02 = nb02 / ts_src0;
+    int64_t s03 = nb03 / ts_src0;
+    size_t src0_nb02 = nb02;
+    size_t src0_nb03 = nb03;
+
     const size_t ts_src1 = ggml_type_size(src1->type);
     GGML_ASSERT(nb10 == ts_src1);
     int64_t s11 = nb11 / ts_src1;
@@ -2139,8 +2147,25 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
     bool is_src0_cont_2 = ggml_is_contiguous_2(src0);
     bool is_src1_cont_2 = ggml_is_contiguous_2(src1);
 
-    // Handle src0
-    src0_ptr = (const cuda_t *) src0->data;
+    // Handle src0 - convert if necessary (e.g. F16 KV cache on pre-Volta GPUs, #685)
+    if (src0->type == src0_type) {
+        src0_ptr = (const cuda_t *) src0->data;
+    } else {
+        const int64_t ne_src0 = ggml_nelements(src0);
+        src0_alloc.alloc(ne_src0);
+
+        const auto convert_func = traits::get_nc_converter(src0->type);
+        GGML_ASSERT(convert_func != nullptr);
+        convert_func(src0->data, src0_alloc.get(), ne00, ne01, ne02, ne03, s01, s02, s03, main_stream);
+        src0_ptr = src0_alloc.get();
+        s01 = ne00;
+        s02 = ne01*s01;
+        s03 = ne02*s02;
+        src0_nb02 = s02*sizeof(cuda_t);
+        src0_nb03 = s03*sizeof(cuda_t);
+
+        is_src0_cont_2 = true;
+    }
 
     // Handle src1 - convert if necessary
     if (src1->type == src0_type) {
@@ -2227,8 +2252,8 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
 
     if (r2 == 1 && r3 == 1 && is_src0_cont_2 && is_src1_cont_2) {
         // with a [0, 2, 1, 3] perm. and ne02==1 the matrix strides need to be determined from dim 3:
-        const int64_t sma = ne02 == 1 ? nb03/nb00 : nb02/nb00;
-        const int64_t smb = ne12 == 1 ? s13       : s12;
+        const int64_t sma = ne02 == 1 ? s03 : s02;
+        const int64_t smb = ne12 == 1 ? s13 : s12;
 
         // there is no broadcast and src0, src1 are contiguous across dims 2, 3
         // For pre-Volta GPUs (compute < 7.0), use legacy type-specific functions instead of *Ex variants
@@ -2238,18 +2263,18 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
             CUBLAS_CHECK(
             cublasSgemmStridedBatched(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
                     ne01, ne11, ne10,
-                    (const float *)alpha, (const float *)src0_ptr, nb01/nb00, sma,
-                                          (const float *)src1_ptr, s11,       smb,
-                    (const float *)beta,  (float *)dst_t,          ne0,       ne1*ne0,
+                    (const float *)alpha, (const float *)src0_ptr, s01, sma,
+                                          (const float *)src1_ptr, s11, smb,
+                    (const float *)beta,  (float *)dst_t,          ne0, ne1*ne0,
                     ne12*ne13));
         } else {
             // Use cublasGemmStridedBatchedEx for Volta+ or non-FP32 data types
             CUBLAS_CHECK(
             cublasGemmStridedBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
                     ne01, ne11, ne10,
-                    alpha, src0_ptr, cu_data_type_a, nb01/nb00, sma,     // strideA
-                           src1_ptr, cu_data_type_b, s11,       smb,     // strideB
-                    beta,     dst_t, cu_data_type,   ne0,       ne1*ne0, // strideC
+                    alpha, src0_ptr, cu_data_type_a, s01, sma,     // strideA
+                           src1_ptr, cu_data_type_b, s11, smb,     // strideB
+                    beta,     dst_t, cu_data_type,   ne0, ne1*ne0, // strideC
                     ne12*ne13,
                     cu_compute_type,
                     gemm_algo));
@@ -2285,7 +2310,7 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
                 ptrs_src.get(), ptrs_dst.get(),
                 ne12, ne13,
                 ne23,
-                nb02, nb03,
+                src0_nb02, src0_nb03,
                 (src1->type == src0_type) ? nb12 : s12*src1_stride_size,
                 (src1->type == src0_type) ? nb13 : s13*src1_stride_size,
                 nbd2, nbd3,
@@ -2299,7 +2324,7 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
             CUBLAS_CHECK(
             cublasSgemmBatched(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
                     ne01, ne11, ne10,
-                    (const float *)alpha, (const float **) (ptrs_src.get() + 0*ne23), nb01/nb00,
+                    (const float *)alpha, (const float **) (ptrs_src.get() + 0*ne23), s01,
                                           (const float **) (ptrs_src.get() + 1*ne23), s11,
                     (const float *)beta,  (      float **) (ptrs_dst.get() + 0*ne23), ne0,
                     ne23));
@@ -2308,7 +2333,7 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
             CUBLAS_CHECK(
             cublasGemmBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
                     ne01, ne11, ne10,
-                    alpha, (const void **) (ptrs_src.get() + 0*ne23), cu_data_type_a, nb01/nb00,
+                    alpha, (const void **) (ptrs_src.get() + 0*ne23), cu_data_type_a, s01,
                            (const void **) (ptrs_src.get() + 1*ne23), cu_data_type_b, s11,
                     beta,  (      void **) (ptrs_dst.get() + 0*ne23), cu_data_type,   ne0,
                     ne23,
@@ -2324,8 +2349,13 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
     }
 }
 
-static void ggml_cuda_mul_mat_batched_cublas(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+static void ggml_cuda_mul_mat_batched_cublas(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, bool force_f32 = false) {
     GGML_ASSERT(src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16 || src0->type == GGML_TYPE_F32);
+
+    if (force_f32) {
+        ggml_cuda_mul_mat_batched_cublas_impl<GGML_TYPE_F32>(ctx, src0, src1, dst);
+        return;
+    }
 
     switch (src0->type) {
         case GGML_TYPE_F32:
@@ -2430,6 +2460,19 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     bool use_batched_cublas_f16  = src0->type == GGML_TYPE_F16 && (src1->type == GGML_TYPE_F16 || !any_gpus_with_slow_fp16);
     bool use_batched_cublas_bf16 = src0->type == GGML_TYPE_BF16 && bf16_mma_hardware_available(cc);
     bool use_batched_cublas_f32  = src0->type == GGML_TYPE_F32;
+    // On pre-Volta GPUs without fast FP16 (e.g. Tesla K80), F16 KV attention
+    // (K*Q and V*P) otherwise falls back to ggml_cuda_op_mul_mat's per-head
+    // loop, launching 2*n_kv_head kernels per op (64/layer on 16-KV-head
+    // models) and overflowing the CUDA launch queue, stalling multi-die overlap
+    // (#685). Route F16 x F32 through batched F32 cuBLAS (1 conversion + 1
+    // cublasSgemmStridedBatched/Batched) while capping scratch at 256 MiB and
+    // staying within Kepler grid/block limits.
+    constexpr int64_t batched_f32_max_elems = 64LL * 1024 * 1024;
+    bool use_batched_cublas_f16_as_f32 = src0->type == GGML_TYPE_F16 && any_gpus_with_slow_fp16
+        && src1->type == GGML_TYPE_F32 && src0->nb[0] == ggml_type_size(src0->type)
+        && ggml_nelements(src0) <= batched_f32_max_elems
+        && src0->ne[1] <= 65535 && src0->ne[2]*src0->ne[3] <= 65535
+        && ((src1->ne[2] == src0->ne[2] && src1->ne[3] == src0->ne[3] && ggml_is_contiguous_2(src1)) || src1->ne[2]*src1->ne[3] <= 1024);
 
     if (!split && !bad_padding_clear && ggml_cuda_should_use_mmvq_k80(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
         ggml_cuda_mul_mat_vec_q_k80(ctx, src0, src1, dst);
@@ -2451,10 +2494,10 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst);
     } else if (!split && use_mul_mat_q) {
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst);
-    } else if (!split && (use_batched_cublas_f16 || use_batched_cublas_bf16 || use_batched_cublas_f32)
+    } else if (!split && (use_batched_cublas_f16 || use_batched_cublas_bf16 || use_batched_cublas_f32 || use_batched_cublas_f16_as_f32)
         && !ggml_is_transposed(src0) && !ggml_is_transposed(src1) && src1->ne[2]*src1->ne[3] > 1) {
         // general KQ + KQV multi-batch without FlashAttention
-        ggml_cuda_mul_mat_batched_cublas(ctx, src0, src1, dst);
+        ggml_cuda_mul_mat_batched_cublas(ctx, src0, src1, dst, use_batched_cublas_f16_as_f32);
     } else if (use_mul_mat_vec_f) {
         ggml_cuda_op_mul_mat(ctx, src0, src1, dst, ggml_cuda_op_mul_mat_vec_f, nullptr);
     } else if (use_mul_mat_vec_q) {

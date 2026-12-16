@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 
@@ -350,6 +351,9 @@ func (c *Causal) ringStartLoc() (int, bool) {
 // their keys and values with them.
 func (c *Causal) compact() {
 	ctx := c.backend.NewContext()
+	// Keep the current batch size on the compaction context so prefill
+	// compactions preserve #617 multi-die overlap instead of draining all GPUs (#685).
+	ctx.SetBatchSize(c.curBatchSize)
 	layers := 0
 	for _, key := range c.keys {
 		if key != nil {
@@ -368,6 +372,7 @@ func (c *Causal) compact() {
 				ctx.Compute()
 				ctx.Close()
 				ctx = c.backend.NewContext()
+				ctx.SetBatchSize(c.curBatchSize)
 				moves = 0
 			}
 		}
@@ -562,7 +567,9 @@ func (c *Causal) buildMask(ctx ml.Context) ml.Tensor {
 }
 
 func (c *Causal) moveCells(ctx ml.Context, src, dst, length int) {
-	for i, key := range c.keys {
+	// Iterate layers in ascending order so layers sharing a GPU stay in one split (#685).
+	for _, i := range slices.Sorted(maps.Keys(c.keys)) {
+		key := c.keys[i]
 		if key == nil {
 			continue
 		}
