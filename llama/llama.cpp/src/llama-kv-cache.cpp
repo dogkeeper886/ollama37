@@ -957,10 +957,14 @@ bool llama_kv_cache::get_has_shift() const {
 uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
     uint32_t result = 0;
 
+    // Pad active n_kv to at least 256 (matching llama.cpp b12973, #687) so CUDA graphs stay valid across
+    // 256 decode tokens instead of recapturing every 32 tokens when Flash Attention is disabled.
+    const uint32_t pad = std::max(n_pad, 256u);
+
     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
         const auto & cells = v_cells[sinfo.strm[s]];
 
-        result = std::max(std::min(cells.size(), std::max(n_pad, GGML_PAD(cells.used_max_p1(), n_pad))), result);
+        result = std::max(std::min(cells.size(), std::max(pad, GGML_PAD(cells.used_max_p1(), pad))), result);
     }
 
     return result;

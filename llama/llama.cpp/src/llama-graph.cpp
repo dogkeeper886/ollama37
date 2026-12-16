@@ -1346,12 +1346,28 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
     } else {
+        // Group GQA query heads sharing a KV head during prefill (matching ml/backend/ggml/ggml.go, #687)
+        // so cuBLAS runs wider batched GEMMs across kv_heads instead of skinny per-head matmuls.
+        const int64_t rows    = q->ne[1];
+        const int64_t heads   = q->ne[2];
+        const int64_t kv_head = k->ne[2];
+        const bool grouped = n_stream == 1 && rows >= 32 && heads > kv_head && heads % kv_head == 0 &&
+            (kq_b == nullptr || kq_b->ne[2] == 1) && (kq_mask == nullptr || kq_mask->ne[2] == 1) &&
+            hparams.f_max_alibi_bias == 0.0f && sinks == nullptr && v_mla == nullptr;
+        if (grouped) {
+            q = ggml_cont_3d(ctx0, q, q->ne[0], rows * (heads / kv_head), kv_head);
+        }
+
         ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
         cb(kq, "kq", il);
 
         // note: this op tends to require high floating point range
         //       while for some models F16 is enough, for others it is not, so we default to F32 here
         ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+
+        if (grouped) {
+            kq = ggml_reshape_3d(ctx0, kq, k->ne[1], rows, heads);
+        }
 
         if (arch == LLM_ARCH_GROK) {
             // need to do the following:
@@ -1380,7 +1396,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             cb(kq, "kq_plus_kq_b", il);
         }
 
-        kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
+        kq = grouped
+            ? ggml_soft_max_ext_inplace(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias)
+            : ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
         ggml_soft_max_add_sinks(kq, sinks);
         cb(kq, "kq_soft_max", il);
 
@@ -1390,8 +1408,16 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             cb(v, "v_cont", il);
         }
 
+        if (grouped) {
+            kq = ggml_reshape_3d(ctx0, kq, k->ne[1], rows * (heads / kv_head), kv_head);
+        }
+
         ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
         cb(kqv, "kqv", il);
+
+        if (grouped) {
+            kqv = ggml_reshape_3d(ctx0, kqv, v->ne[1], rows, heads);
+        }
 
         // for MLA with the absorption optimization, we need to "decompress" from MQA back to MHA
         if (v_mla) {

@@ -134,12 +134,21 @@ static bool moe_can_fuse_subgraph(const ggml_cgraph * cgraph, int node_idx, int 
     return true;
 }
 
-static bool moe_check_memory_ranges(const ggml_cgraph * cgraph, int node_idx, int node_count, int output_idx) {
+static bool moe_check_memory_ranges(const ggml_cgraph * cgraph, int node_idx, int node_count, int output_idx,
+                                    const ggml_tensor * experts, int64_t n_tokens) {
     const ggml_tensor * dst = cgraph->nodes[output_idx];
+    // For single-token decode, each thread reads experts[0..k-1, col] into a register before writing dst[col],
+    // so dst may safely alias a row-aligned slice of experts (which ggml-alloc often reuses after MUL).
+    const bool experts_alias_ok = n_tokens == 1 && experts != nullptr &&
+        (uintptr_t) dst->data >= (uintptr_t) experts->data &&
+        ((uintptr_t) dst->data - (uintptr_t) experts->data) % ((size_t) experts->ne[0] * sizeof(float)) == 0;
     for (int j = node_idx; j < node_idx + node_count; ++j) {
         for (int src_idx = 0; src_idx < GGML_MAX_SRC; ++src_idx) {
             const ggml_tensor * src = cgraph->nodes[j]->src[src_idx];
             if (!src || src->op == GGML_OP_NONE) {
+                continue;
+            }
+            if (src == experts && experts_alias_ok) {
                 continue;
             }
             if (moe_tensors_overlap(dst, src)) {
@@ -268,7 +277,7 @@ int ggml_cuda_try_fuse_moe_weighted_reduction(ggml_backend_cuda_context * cuda_c
 
     const int output_idx = node_idx + node_count - 1;
     if (!moe_can_fuse_subgraph(cgraph, node_idx, node_count, output_idx) ||
-            !moe_check_memory_ranges(cgraph, node_idx, node_count, output_idx)) {
+            !moe_check_memory_ranges(cgraph, node_idx, node_count, output_idx, experts, n_tokens)) {
         return 0;
     }
 

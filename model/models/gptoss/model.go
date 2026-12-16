@@ -293,10 +293,15 @@ func (mlp *MLPBlock) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Optio
 	// Weight each expert's output by its routing score
 	experts = experts.Mul(ctx, routingWeights)
 
-	// Combine all expert outputs (weighted sum)
-	nextStates := experts.View(ctx, 0, experts.Dim(0), experts.Stride(2), experts.Dim(2))
-	for i := 1; i < opts.numExpertsUsed; i++ {
-		nextStates = nextStates.Add(ctx, experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2)))
+	// Combine all expert outputs (weighted sum). Order views before adds so ggml fuses the sum (#628, #687).
+	views := make([]ml.Tensor, opts.numExpertsUsed)
+	for i := range views {
+		views[i] = experts.View(ctx, i*experts.Stride(1), experts.Dim(0), experts.Stride(2), experts.Dim(2))
+	}
+	ctx.Forward(views...)
+	nextStates := views[0]
+	for _, view := range views[1:] {
+		nextStates = nextStates.Add(ctx, view)
 	}
 
 	// Add residual connection for gradient flow
@@ -353,9 +358,14 @@ func New(c fs.Config) (model.Model, error) {
 	// Create dual cache system:
 	// - Sliding window cache: For even layers (local attention with fixed window size)
 	// - Causal cache: For odd layers (full attention over all previous tokens)
-	// This hybrid approach balances memory usage with model quality
+	// Size SWA memory to 2*slidingWindow+64 (matching gemma4, #683) instead of hardcoded 4096 (#687).
+	slidingWindowLen := int32(c.Uint("attention.sliding_window"))
+	swaMemory := int32(4096)
+	if slidingWindowLen > 0 {
+		swaMemory = 2*slidingWindowLen + 64
+	}
 	m.Cache = kvcache.NewWrapperCache(
-		kvcache.NewSWAMemCache(int32(c.Uint("attention.sliding_window")), 4096, m.Shift),
+		kvcache.NewSWAMemCache(slidingWindowLen, swaMemory, m.Shift),
 		kvcache.NewCausalCache(m.Shift),
 	)
 	return &m, nil

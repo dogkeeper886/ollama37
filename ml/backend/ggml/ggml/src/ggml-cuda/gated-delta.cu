@@ -1,8 +1,8 @@
 #include "gated-delta.cuh"
 
-// Block (h, seq), thread d0. The state is S[d1][d0] with d0 fastest, so for each d1 the block's threads read
-// one contiguous row; each thread keeps its column of D values in registers for all T tokens, and reads and
-// writes it once (#571, #616):
+// Block (h, seq), thread d0. State layout is S[d1][d0] with d0 fastest, so for each d1 the block's threads read
+// one contiguous row; for multi-token prefill (T > 1) each thread keeps its column of D values in registers for
+// all T tokens, avoiding per-token cross-warp reductions (#571, #616):
 //   S = g*S;  kv = S k;  delta = beta*(v - kv);  S = S + delta k^T;  out = S q
 template <int D>
 static __global__ void __launch_bounds__(D) gated_delta_step_f32(
@@ -78,6 +78,113 @@ static __global__ void __launch_bounds__(D) gated_delta_step_f32(
     }
 }
 
+// Single-token decode (T == 1): state bandwidth dominates, so shard the D rows across SY warps
+// (s_shard[16], matching llama.cpp b12973's register sharding without changing S[d1][d0] layout, #687)
+// and split columns into 32-column tiles for 100% coalesced reads/writes and higher K80 SM occupancy.
+template <int D, int SY>
+static __global__ void __launch_bounds__(WARP_SIZE * SY) gated_delta_step_decode_sharded_f32(
+        const float * __restrict__ q, const float * __restrict__ k, const float * __restrict__ v,
+        const float * __restrict__ g, const float * __restrict__ beta, const float * __restrict__ state,
+        float * __restrict__ out, float * __restrict__ state_out, const int H, const float eps, const float scale) {
+    static_assert(D % WARP_SIZE == 0 && D % SY == 0 && (D / SY) % 2 == 0, "D must be divisible by WARP_SIZE and 2*SY");
+    constexpr int R  = D / SY;
+    constexpr int NW = D / WARP_SIZE;
+
+    const int h   = blockIdx.x;
+    const int s   = blockIdx.y;
+    const int lx  = threadIdx.x;
+    const int ly  = threadIdx.y;
+    const int tid = ly * WARP_SIZE + lx;
+    const int d0  = blockIdx.z * WARP_SIZE + lx;
+    const int b   = s * H + h;
+
+    __shared__ float qs[D];
+    __shared__ float ks[D];
+    __shared__ float red[2][NW];
+    __shared__ float smem_kv[SY][WARP_SIZE];
+    __shared__ float smem_o[SY][WARP_SIZE];
+
+    float s_shard[R];
+    const float * S = state + (size_t) b * D * D + d0;
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        s_shard[r] = S[(size_t) (r * SY + ly) * D];
+    }
+
+    const size_t idx = (size_t) b; // T == 1
+
+    float qv = 0.0f, kv0 = 0.0f;
+    if (ly < NW) {
+        qv  = q[idx * D + tid];
+        kv0 = k[idx * D + tid];
+        const float sq = warp_reduce_sum(qv * qv);
+        const float sk = warp_reduce_sum(kv0 * kv0);
+        if (lx == 0) {
+            red[0][ly] = sq;
+            red[1][ly] = sk;
+        }
+    }
+    __syncthreads();
+    if (ly < NW) {
+        float sq = 0.0f, sk = 0.0f;
+#pragma unroll
+        for (int w = 0; w < NW; ++w) {
+            sq += red[0][w];
+            sk += red[1][w];
+        }
+        qs[tid] = qv  / fmaxf(sqrtf(sq), eps) * scale;
+        ks[tid] = kv0 / fmaxf(sqrtf(sk), eps);
+    }
+    __syncthreads();
+
+    const float gh = expf(g[idx]);
+    const float bh = 1.0f / (1.0f + expf(-beta[idx]));
+
+    float kv_p0 = 0.0f, kv_p1 = 0.0f;
+#pragma unroll
+    for (int r = 0; r < R; r += 2) {
+        s_shard[r]     *= gh;
+        s_shard[r + 1] *= gh;
+        kv_p0 = fmaf(s_shard[r],     ks[r * SY + ly],       kv_p0);
+        kv_p1 = fmaf(s_shard[r + 1], ks[(r + 1) * SY + ly], kv_p1);
+    }
+    smem_kv[ly][lx] = kv_p0 + kv_p1;
+    __syncthreads();
+
+    float kv_sum = 0.0f;
+#pragma unroll
+    for (int w = 0; w < SY; ++w) {
+        kv_sum += smem_kv[w][lx];
+    }
+    const float delta = bh * (v[idx * D + d0] - kv_sum);
+
+    float o_p0 = 0.0f, o_p1 = 0.0f;
+#pragma unroll
+    for (int r = 0; r < R; r += 2) {
+        s_shard[r]     = fmaf(delta, ks[r * SY + ly],       s_shard[r]);
+        s_shard[r + 1] = fmaf(delta, ks[(r + 1) * SY + ly], s_shard[r + 1]);
+        o_p0 = fmaf(s_shard[r],     qs[r * SY + ly],       o_p0);
+        o_p1 = fmaf(s_shard[r + 1], qs[(r + 1) * SY + ly], o_p1);
+    }
+    smem_o[ly][lx] = o_p0 + o_p1;
+    __syncthreads();
+
+    if (ly == 0) {
+        float o_sum = 0.0f;
+#pragma unroll
+        for (int w = 0; w < SY; ++w) {
+            o_sum += smem_o[w][lx];
+        }
+        out[idx * D + d0] = o_sum;
+    }
+
+    float * N = state_out + (size_t) b * D * D + d0;
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        N[(size_t) (r * SY + ly) * D] = s_shard[r];
+    }
+}
+
 bool ggml_cuda_gated_delta_step_supported(const ggml_tensor * dst) {
     const int64_t D = dst->src[2]->ne[0];
     return D == 64 || D == 128;
@@ -105,20 +212,43 @@ void ggml_cuda_op_gated_delta_step(ggml_backend_cuda_context & ctx, ggml_tensor 
     float * state_out = out + (size_t) D*H*T*n_seqs;
     cudaStream_t stream = ctx.stream();
 
-    const dim3 grid(H, n_seqs, 1);
-    switch (D) {
-        case 64:
-            gated_delta_step_f32<64><<<grid, 64, 0, stream>>>(
-                (const float *) q->data, (const float *) k->data, (const float *) v->data, (const float *) g->data,
-                (const float *) beta->data, (const float *) state->data, out, state_out, H, T, eps, scale);
-            break;
-        case 128:
-            gated_delta_step_f32<128><<<grid, 128, 0, stream>>>(
-                (const float *) q->data, (const float *) k->data, (const float *) v->data, (const float *) g->data,
-                (const float *) beta->data, (const float *) state->data, out, state_out, H, T, eps, scale);
-            break;
-        default:
-            GGML_ABORT("unsupported head dim");
+    if (T == 1) {
+        switch (D) {
+            case 64: {
+                const dim3 grid(H, n_seqs, 64 / WARP_SIZE);
+                const dim3 block(WARP_SIZE, 4, 1);
+                gated_delta_step_decode_sharded_f32<64, 4><<<grid, block, 0, stream>>>(
+                    (const float *) q->data, (const float *) k->data, (const float *) v->data, (const float *) g->data,
+                    (const float *) beta->data, (const float *) state->data, out, state_out, H, eps, scale);
+                break;
+            }
+            case 128: {
+                const dim3 grid(H, n_seqs, 128 / WARP_SIZE);
+                const dim3 block(WARP_SIZE, 8, 1);
+                gated_delta_step_decode_sharded_f32<128, 8><<<grid, block, 0, stream>>>(
+                    (const float *) q->data, (const float *) k->data, (const float *) v->data, (const float *) g->data,
+                    (const float *) beta->data, (const float *) state->data, out, state_out, H, eps, scale);
+                break;
+            }
+            default:
+                GGML_ABORT("unsupported head dim");
+        }
+    } else {
+        const dim3 grid(H, n_seqs, 1);
+        switch (D) {
+            case 64:
+                gated_delta_step_f32<64><<<grid, 64, 0, stream>>>(
+                    (const float *) q->data, (const float *) k->data, (const float *) v->data, (const float *) g->data,
+                    (const float *) beta->data, (const float *) state->data, out, state_out, H, T, eps, scale);
+                break;
+            case 128:
+                gated_delta_step_f32<128><<<grid, 128, 0, stream>>>(
+                    (const float *) q->data, (const float *) k->data, (const float *) v->data, (const float *) g->data,
+                    (const float *) beta->data, (const float *) state->data, out, state_out, H, T, eps, scale);
+                break;
+            default:
+                GGML_ABORT("unsupported head dim");
+        }
     }
     CUDA_CHECK(cudaGetLastError());
 }
