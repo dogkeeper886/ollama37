@@ -10,10 +10,10 @@
   "gemma4:26b": 1205,
   "gemma4:31b": 1441,
   "gemma4:e2b": 856,
-  "gpt-oss:20b": 844,
-  "inkling-2-mini": 5955,
+  "gpt-oss:20b": 775,
+  "inkling-2-mini": 2581,
   "lfm2.5-thinking:1.2b": 296,
-  "lfm2.5:8b": 512,
+  "lfm2.5:8b": 506,
   "llama3.1:8b": 644,
   "ministral-3:3b": 551,
   "muse-glimmer:30b": 1285,
@@ -25,5 +25,5 @@
   "qwen3.6:27b": 1765,
   "qwen3.6:35b": 1586,
   "qwen3.8:27b": 1765,
-  "qwen4:35b-a3b-q4_K_M": 2054
+  "qwen4:35b-a3b-q4_K_M": 2020
 }
