@@ -240,19 +240,65 @@ template <> struct mmid_k80_raw<GGML_TYPE_IQ4_NL> {
     }
 };
 
+// MXFP4: one 32-value slice is one 17-byte block (1 byte e8m0 scale + 16 bytes of 4-bit E2M1 nibbles).
+// Byte b of qs holds value b in its low nibble and value 16 + b in its high nibble; decoded via Kepler's
+// __byte_perm trick from mmvq-k80.cu (code gives kvalues_mxfp4[nibble] + 48.0f).
+template <> struct mmid_k80_raw<GGML_TYPE_MXFP4> {
+    uint32_t q[4];
+    uint8_t  e;
+
+    __device__ __forceinline__ void load(const char * __restrict__ row, const int j) {
+        const uint8_t * bp = (const uint8_t *) row + (size_t) j * sizeof(block_mxfp4);
+        e = __ldg(bp);
+        const uintptr_t  qs = (uintptr_t) bp + offsetof(block_mxfp4, qs);
+        const uint32_t * wp = (const uint32_t *) (qs & ~(uintptr_t) 3);
+        const int        sh = ((int) qs & 3) * 8;
+        uint32_t w[5];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            w[i] = __ldg(wp + i);
+        }
+        w[4] = __ldg(wp + (sh ? 4 : 3));
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            q[i] = __funnelshift_r(w[i], w[i + 1], sh);
+        }
+    }
+
+    __device__ __forceinline__ void decode(float * w) const {
+        const float d    = ggml_cuda_e8m0_to_fp32(e) * 0.5f;
+        const float bias = -48.0f * d;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const uint32_t qh   = q[i] >> (16 * h);
+                const uint32_t m    = __byte_perm(0x4C484440u, 0x70605850u, qh);
+                const uint32_t neg  = __byte_perm(0x00000000u, 0x7F7F7F7Fu, qh >> 1);
+                const uint32_t code = (m ^ neg) + (neg & 0x01010101u);
+                const int base = 4 * i + 2 * h;
+                w[base + 0]      = fmaf(d, __int_as_float(__byte_perm(code, 0x42000000u, 0x7044)), bias);
+                w[base + 16]     = fmaf(d, __int_as_float(__byte_perm(code, 0x42000000u, 0x7144)), bias);
+                w[base + 1]      = fmaf(d, __int_as_float(__byte_perm(code, 0x42000000u, 0x7244)), bias);
+                w[base + 16 + 1] = fmaf(d, __int_as_float(__byte_perm(code, 0x42000000u, 0x7344)), bias);
+            }
+        }
+    }
+};
+
 // One tile of up to S slots, computing 4*SJ of them: a tile with few slots skips the FMAs of the empty ones (#628).
 template <ggml_type type, int S, int SJ>
 static __device__ __forceinline__ void mmid_k80_tile_gemm(
         float (&ws)[MMID_K80_SLICE][MMID_K80_ROWS], float (&xs)[MMID_K80_SLICE][S],
         const mmid_k80_tile tile, const char * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
-        const int * __restrict__ slots, const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used,
+        const int * __restrict__ slots, const int M, const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used,
         const int ne11, const int64_t y_nb1, const int64_t y_nb2, const int64_t dst_nb1, const int64_t dst_nb2) {
     constexpr int P = S/16; // slots each thread loads, 4 values each
     const int tid  = threadIdx.x;
     const int row0 = blockIdx.x*MMID_K80_ROWS;
 
-    // decode: thread -> one row's whole slice; load: thread -> P slots (ls, ls + 16, ...), 4 values each
-    const char * wrow = x + tile.expert*expert_nb + (row0 + tid)*row_nb;
+    // decode: thread -> one row's whole slice (clamped for partial tail blocks); load: thread -> P slots, 4 values each
+    const char * wrow = x + tile.expert*expert_nb + min(row0 + tid, M - 1)*row_nb;
     const int ls = tid / 8, lk = (tid % 8)*4;
     const float * yrow[P];
 #pragma unroll
@@ -319,12 +365,14 @@ static __device__ __forceinline__ void mmid_k80_tile_gemm(
         __syncthreads();
     }
 
+    if (row0 + cr < M) {
 #pragma unroll
-    for (int j = 0; j < SJ; ++j) {
-        if (cs + j < tile.n) {
-            const int s = slots[tile.first + cs + j];
-            float * d = dst + (s / n_used)*dst_nb2 + (s % n_used)*dst_nb1 + row0 + cr;
-            *(float4 *) d = make_float4(acc[0][j], acc[1][j], acc[2][j], acc[3][j]);
+        for (int j = 0; j < SJ; ++j) {
+            if (cs + j < tile.n) {
+                const int s = slots[tile.first + cs + j];
+                float * d = dst + (s / n_used)*dst_nb2 + (s % n_used)*dst_nb1 + row0 + cr;
+                *(float4 *) d = make_float4(acc[0][j], acc[1][j], acc[2][j], acc[3][j]);
+            }
         }
     }
 }
@@ -333,7 +381,7 @@ template <ggml_type type, int S>
 static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
         const char * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
         const int * __restrict__ slots, const mmid_k80_tile * __restrict__ tiles, const int * __restrict__ n_tiles,
-        const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used, const int ne11,
+        const int M, const int K, const int64_t row_nb, const int64_t expert_nb, const int n_used, const int ne11,
         const int64_t y_nb1, const int64_t y_nb2, const int64_t dst_nb1, const int64_t dst_nb2) {
     static_assert(S == 16 || S == 32, "a tile holds 16 or 32 slots");
     if ((int) blockIdx.y >= *n_tiles) {
@@ -342,7 +390,7 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
     const mmid_k80_tile tile = tiles[blockIdx.y];
     __shared__ float ws[MMID_K80_SLICE][MMID_K80_ROWS];
     __shared__ float xs[MMID_K80_SLICE][S];
-#define MMID_K80_TILE_GEMM(SJ) mmid_k80_tile_gemm<type, S, SJ>(ws, xs, tile, x, y, dst, slots, K, row_nb, expert_nb, n_used, ne11, \
+#define MMID_K80_TILE_GEMM(SJ) mmid_k80_tile_gemm<type, S, SJ>(ws, xs, tile, x, y, dst, slots, M, K, row_nb, expert_nb, n_used, ne11, \
         y_nb1, y_nb2, dst_nb1, dst_nb2)
     if (tile.n <= 8) {
         MMID_K80_TILE_GEMM(2);
@@ -358,16 +406,17 @@ static __global__ void __launch_bounds__(MMID_K80_THREADS) mmid_k80_gemm(
 // does not decode.
 static int mmid_k80_min_tokens(const ggml_type type) {
     switch (type) {
-        case GGML_TYPE_Q4_K: return 64;
-        case GGML_TYPE_Q6_K: return 128;
-        case GGML_TYPE_Q5_1: return 64;
-        case GGML_TYPE_Q8_0: return 64;
+        case GGML_TYPE_Q4_K:   return 64;
+        case GGML_TYPE_Q6_K:   return 128;
+        case GGML_TYPE_Q5_1:   return 64;
+        case GGML_TYPE_Q8_0:   return 64;
         case GGML_TYPE_IQ4_NL: return 64;
-        default:             return 0;
+        case GGML_TYPE_MXFP4:  return 64;
+        default:               return 0;
     }
 }
 
-// The alignment the rows need: q4_K and q5_1 read quants as uint32, q8_0 and IQ4_NL as uint16.
+// The alignment the rows need: q4_K and q5_1 read quants as uint32, q8_0 and IQ4_NL as uint16, MXFP4 uses aligned word loads.
 static int mmid_k80_align(const ggml_type type) {
     return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_1 ? 4 : type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL ? 2 : 1;
 }
@@ -379,7 +428,7 @@ bool ggml_cuda_should_use_mmid_k80(const ggml_tensor * src0, const ggml_tensor *
         && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32
         && src0->ne[3] == 1 && src1->ne[3] == 1
         && src0->ne[0] % ggml_blck_size(src0->type) == 0 && src0->ne[0] % MMID_K80_SLICE == 0
-        && src0->ne[1] % MMID_K80_ROWS == 0
+        && src0->ne[1] % 4 == 0
         && (src1->ne[1] == 1 || src1->ne[1] == ids->ne[0])
         && ggml_is_contiguous(src0) && ggml_is_contiguous(dst) && (uintptr_t) dst->data % 16 == 0 // dst is written as float4
         && src1->nb[0] == sizeof(float) && src1->nb[1] % 16 == 0 && src1->nb[2] % 16 == 0 && (uintptr_t) src1->data % 16 == 0
@@ -421,18 +470,19 @@ void ggml_cuda_mul_mat_id_k80(ggml_backend_cuda_context & ctx, const ggml_tensor
     mmid_k80_plan<<<1, MMID_K80_PLAN_THREADS, 0, stream>>>(counts.get(), n_experts, S, cursor, tiles.get(), n_tiles);
     mmid_k80_scatter<<<nb, 256, 0, stream>>>((const char *) ids->data, ids->nb[0], ids->nb[1], n_used, n_tokens, cursor, slots);
 
-    const dim3 grid(src0->ne[1]/MMID_K80_ROWS, max_tiles);
+    const dim3 grid((src0->ne[1] + MMID_K80_ROWS - 1)/MMID_K80_ROWS, max_tiles);
     const int64_t fs = sizeof(float);
 #define MMID_K80_GEMM(T, S) mmid_k80_gemm<T, S><<<grid, MMID_K80_THREADS, 0, stream>>>((const char *) src0->data, \
-        (const float *) src1->data, (float *) dst->data, slots, tiles.get(), n_tiles, src0->ne[0], src0->nb[1], src0->nb[2], \
+        (const float *) src1->data, (float *) dst->data, slots, tiles.get(), n_tiles, (int) src0->ne[1], src0->ne[0], src0->nb[1], src0->nb[2], \
         n_used, src1->ne[1], src1->nb[1]/fs, src1->nb[2]/fs, dst->nb[1]/fs, dst->nb[2]/fs)
 #define MMID_K80_GEMM_S(T) if (S == 32) { MMID_K80_GEMM(T, 32); } else { MMID_K80_GEMM(T, 16); }
     switch (src0->type) {
-        case GGML_TYPE_Q4_K: MMID_K80_GEMM_S(GGML_TYPE_Q4_K); break;
-        case GGML_TYPE_Q6_K: MMID_K80_GEMM_S(GGML_TYPE_Q6_K); break;
-        case GGML_TYPE_Q5_1: MMID_K80_GEMM_S(GGML_TYPE_Q5_1); break;
-        case GGML_TYPE_Q8_0: MMID_K80_GEMM_S(GGML_TYPE_Q8_0); break;
+        case GGML_TYPE_Q4_K:   MMID_K80_GEMM_S(GGML_TYPE_Q4_K);   break;
+        case GGML_TYPE_Q6_K:   MMID_K80_GEMM_S(GGML_TYPE_Q6_K);   break;
+        case GGML_TYPE_Q5_1:   MMID_K80_GEMM_S(GGML_TYPE_Q5_1);   break;
+        case GGML_TYPE_Q8_0:   MMID_K80_GEMM_S(GGML_TYPE_Q8_0);   break;
         case GGML_TYPE_IQ4_NL: MMID_K80_GEMM_S(GGML_TYPE_IQ4_NL); break;
+        case GGML_TYPE_MXFP4:  MMID_K80_GEMM_S(GGML_TYPE_MXFP4);  break;
         default: GGML_ABORT("mmid_k80: unsupported type %s", ggml_type_name(src0->type));
     }
 #undef MMID_K80_GEMM_S
