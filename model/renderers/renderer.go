@@ -81,6 +81,8 @@ func rendererForName(name string) Renderer {
 		return &FlintRenderer{}
 	case "inkling2":
 		return &Inkling2Renderer{}
+	case "k2-horizon":
+		return &K2HorizonRenderer{}
 	default:
 		return nil
 	}
