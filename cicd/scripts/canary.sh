@@ -8,7 +8,7 @@
 # and VRAM checks fail against a fake server by design; only the judge's verdict
 # is read.
 #
-# Knobs: JUDGE_BASE_URL / JUDGE_MODEL / CLAUDE_CODE_OAUTH_TOKEN, as for the tests.
+# Knobs: JUDGE_IMAGE / JUDGE_BASE_URL / JUDGE_MODEL / CLAUDE_CODE_OAUTH_TOKEN, as for the tests.
 set -uo pipefail
 cd "$(dirname "$0")/../tests"
 port=18577

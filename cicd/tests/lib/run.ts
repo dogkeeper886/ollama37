@@ -10,7 +10,7 @@
  *     ├─ restore GPU        cicd/scripts/gpu-restore.sh
  *     └─ report + exit      "N models, N judged, K failed"
  *
- * The judge runs on its own server, ollama37 v2.3.4 pinned by digest in
+ * The judge runs on its own server, the digest-pinned JUDGE_IMAGE started by
  * judge-up.sh, so no build moves it; the GPU goes back to the host's own server
  * only after the last verdict (#597). A test cannot skip it: generate() records
  * into the run, and runTest judges every record before it reports. The run fails
