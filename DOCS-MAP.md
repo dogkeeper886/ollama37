@@ -92,3 +92,11 @@
     - .github/workflows
     - cicd/README.md
     - cicd/tests
+- path: .agents/skills/upstream-reference-maintain/SKILL.md
+  - purpose: Maintain the persistent ref/upstream-k80 branch, benchmark it against main on the K80, and port winning changes to main
+  - stale when: ref/upstream-k80 is retired or main moves onto the upstream engine
+  - drifts when these change:
+    - .agents/skills/build-ollama37/SKILL.md
+    - .agents/skills/product-verify/SKILL.md
+    - docs/porting-k80.md
+    - cicd/tests/prompts.yaml
