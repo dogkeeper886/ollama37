@@ -74,6 +74,8 @@ func ParserForName(name string) Parser {
 		return &FlintParser{}
 	case "inkling2":
 		return &Inkling2Parser{}
+	case "k2-horizon":
+		return &K2HorizonParser{}
 	case "passthrough":
 		return &PassthroughParser{}
 	case "harmony":

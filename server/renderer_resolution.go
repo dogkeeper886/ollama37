@@ -42,6 +42,8 @@ func rendererForChatTemplate(chatTemplate string) (renderer, parser string) {
 		// prompt at "<|im_start|>assistant\n"; the model then opens <think> itself,
 		// which the lfm2-thinking parser waits for.
 		return "lfm2", "lfm2-thinking"
+	case strings.Contains(flat, "<|ifm|im_start|>"):
+		return "k2-horizon", "k2-horizon"
 	}
 	return "", ""
 }

@@ -251,6 +251,7 @@ func (kv KV) OllamaEngineRequired() bool {
 		"gemma4",
 		"gptoss", "gpt-oss",
 		"inkling2_loop",
+		"k2-horizon",
 		"llama4",
 		"mistral3",
 		"mllama",
