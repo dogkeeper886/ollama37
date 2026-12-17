@@ -417,7 +417,10 @@ extern "C" {
         // GGML_TYPE_IQ4_NL_4_8 = 37,
         // GGML_TYPE_IQ4_NL_8_8 = 38,
         GGML_TYPE_MXFP4   = 39, // MXFP4 (1 block)
-        GGML_TYPE_COUNT   = 40,
+        GGML_TYPE_NVFP4   = 40, // NVFP4 (4 blocks, E4M3 scale)
+        GGML_TYPE_Q1_0    = 41,
+        GGML_TYPE_Q2_0    = 42,
+        GGML_TYPE_COUNT   = 43,
     };
 
     // precision
@@ -453,6 +456,9 @@ extern "C" {
         GGML_FTYPE_MOSTLY_IQ1_M   = 23, // except 1d tensors
         GGML_FTYPE_MOSTLY_BF16    = 24, // except 1d tensors
         GGML_FTYPE_MOSTLY_MXFP4   = 25, // except 1d tensors
+        GGML_FTYPE_MOSTLY_NVFP4   = 26, // except 1d tensors
+        GGML_FTYPE_MOSTLY_Q1_0    = 27, // except 1d tensors
+        GGML_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
     };
 
     // available tensor operations:
@@ -542,6 +548,7 @@ extern "C" {
         GGML_OP_GATED_LINEAR_ATTN,
         GGML_OP_RWKV_WKV7,
         GGML_OP_GATED_DELTA_STEP,
+        GGML_OP_FWHT,
 
         GGML_OP_UNARY,
 
@@ -2373,6 +2380,16 @@ extern "C" {
             struct ggml_tensor  * state,
             float                 eps,
             float                 scale);
+
+    // Normalized Sylvester Walsh-Hadamard transform over blocks of block_size along ne[0],
+    // optionally fused with a +/-1 sign vector (signs: [ne[0]], or NULL).
+    // inverse == 0 (forward): H * (D * a); inverse != 0 (inverse): D * (H * a).
+    GGML_API struct ggml_tensor * ggml_fwht(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * signs,
+            int32_t               block_size,
+            int32_t               inverse);
 
     // custom operators
 

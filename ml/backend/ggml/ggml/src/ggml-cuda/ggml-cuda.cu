@@ -35,6 +35,7 @@
 #include "ggml-cuda/mmvf-k80.cuh"
 #include "ggml-cuda/mmid-k80.cuh"
 #include "ggml-cuda/gated-delta.cuh"
+#include "ggml-cuda/fwht.cuh"
 #include "ggml-cuda/hc-combine-k80.cuh"
 #include "ggml-cuda/hc-mix-k80.cuh"
 #include "ggml-cuda/inkling2.cuh"
@@ -2968,6 +2969,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_GATED_DELTA_STEP:
             ggml_cuda_op_gated_delta_step(ctx, dst);
             break;
+        case GGML_OP_FWHT:
+            ggml_cuda_op_fwht(ctx, dst);
+            break;
         case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
             ggml_cuda_cross_entropy_loss_back(ctx, dst);
             break;
@@ -4224,6 +4228,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q5_1:
                     case GGML_TYPE_Q8_0:
                     case GGML_TYPE_MXFP4:
+                    case GGML_TYPE_Q2_0:
                     case GGML_TYPE_Q2_K:
                     case GGML_TYPE_Q3_K:
                     case GGML_TYPE_Q4_K:
@@ -4259,6 +4264,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q5_0:
                     case GGML_TYPE_Q5_1:
                     case GGML_TYPE_Q8_0:
+                    case GGML_TYPE_Q2_0:
                         return true;
                     default:
                         return false;
@@ -4454,6 +4460,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return true;
         case GGML_OP_GATED_DELTA_STEP:
             return ggml_cuda_gated_delta_step_supported(op);
+        case GGML_OP_FWHT:
+            return ggml_cuda_fwht_supported(op);
         case GGML_OP_TRI:
         case GGML_OP_SOLVE_TRI:
             return true;
