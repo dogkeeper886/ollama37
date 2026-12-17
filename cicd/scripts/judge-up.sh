@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the agent judge's own server and wait for it to answer (#597).
 #
-# The judge is ollama37 v2.3.4, pinned by digest, so no build moves it: a CI build
+# The judge is ollama37 v2.3.8, pinned by digest, so no build moves it: a CI build
 # retags dogkeeper886/ollama37:latest, a local build replaces the host's own
 # server, and the judge runs neither. It reads the host's model store read-only,
 # never prunes it, and fails when its model is not the pinned one. runTest starts
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 NAME=ollama37-judge
-IMAGE=dogkeeper886/ollama37:v2.3.4@sha256:2804a2595f9f429afcbd30d747955e7ba46ab9da74b9846485450001136aae21
+IMAGE=dogkeeper886/ollama37:v2.3.8@sha256:218f0d31a8f1aebbe43893794f75254ea51b086f57d67f33ec35c2122f75ae8e
 MODEL=ornith-1.5:9b
 DIGEST=e5df7dcdd8a263994df62d610317e07be0d6af23f96fcbd8543273058fce575e
 PORT=11435
@@ -28,4 +28,4 @@ for _ in $(seq 1 60); do tags=$(curl -sf "http://localhost:$PORT/api/tags") && b
 [ -n "$tags" ] || { echo "judge-up: $NAME did not answer on :$PORT" >&2; exit 1; }
 got=$(jq -r --arg m "$MODEL" '.models[] | select(.name == $m) | .digest' <<<"$tags")
 [ "$got" = "$DIGEST" ] || { echo "judge-up: $MODEL is '${got:-missing}', want $DIGEST" >&2; exit 1; }
-echo "judge-up: $MODEL on v2.3.4, :$PORT"
+echo "judge-up: $MODEL on v2.3.8, :$PORT"

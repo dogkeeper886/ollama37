@@ -49,7 +49,7 @@ jobs:
       TESTLINK_API_KEY: ${{ secrets.TESTLINK_API_KEY }}
       MCP_DISTRACTOR_COMMAND: ${{ inputs.distractor && 'npx' || '' }}
       MCP_DISTRACTOR_ARGS: ${{ inputs.distractor && '@playwright/mcp@latest' || '' }}
-      # The judge: the pinned v2.3.4 server cicd/scripts/judge-up.sh starts (#597).
+      # The judge: the pinned v2.3.8 server cicd/scripts/judge-up.sh starts (#597).
       JUDGE_BASE_URL: http://localhost:11435
       JUDGE_MODEL: ornith-1.5:9b
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
