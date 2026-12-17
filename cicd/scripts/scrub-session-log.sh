@@ -64,8 +64,8 @@ SAMPLES=(
   'gpu-uuid|GPU-00000000'
   'runner-broker|https://pipelinesghubeus99.actions.githubusercontent.com/AAAAAAAAAAAA/'
   'runner-broker|pipelinesghubeus99'
-  'private-ip|192.168.1.2'
-  'private-ip|192.168.1.'
+  'private-ip|192.168.0.10'
+  'private-ip|192.168.0.'
   'email|someone@example.com'
   'token|ghp_AAAAAAAAAAAAAAAAAAAA'
 )
