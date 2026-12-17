@@ -31,7 +31,7 @@ runTest('models', body)
 - `lib/ollama.ts` is the only code that talks to Ollama. `generate` (and `converse`, the same with a tool menu) is the only way to get model text, and it refuses outside `runTest`.
 - `lib/check.ts`: the reply has text, is not a loop, holds what the prompt planted, and is not a refusal.
 - `lib/judge.ts`: Claude Code on Ollama (`JUDGE_BASE_URL`, `JUDGE_MODEL`), in an empty working directory, one fresh session per question. The answer must open with yes or no; anything else is an abstain, and an abstain fails.
-- The judge has its own server, so no build moves it (#597). `judge-up.sh` runs `dogkeeper886/ollama37:v2.3.8`, pinned by digest, as `ollama37-judge` on `:11435`, with the host's model store mounted read-only and pruning off, and fails unless `ornith-1.5:9b` is the pinned digest. The host's own server, a systemd unit or a bare binary, never judges, and it gets the GPU back after the last verdict.
+- The judge has its own server, so no build moves it (#597). `judge-up.sh` runs the digest-pinned `JUDGE_IMAGE` from the `cicd-1` GitHub environment as `ollama37-judge` on `:11435`, with the host's model store mounted read-only and pruning off, and fails unless `ornith-1.5:9b` is the pinned digest. The host's own server, a systemd unit or a bare binary, never judges, and it gets the GPU back after the last verdict.
 
 ## One file for every prompt and judge question
 
