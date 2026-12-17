@@ -123,6 +123,9 @@ type Backend struct {
 	// btDeviceMemory maps from a buffer type to the memory allocations associated with that device
 	btDeviceMemory map[C.ggml_backend_buffer_type_t]*ml.DeviceMemory
 
+	// hadamard holds optional prism.hadamard activation/embedding transform state.
+	hadamard *hadamardState
+
 	flashAttention bool
 
 	// attnScoreBytes caps the attention scores one query chunk holds without flash
@@ -512,6 +515,16 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		}
 	}
 
+	hadamard, err := initHadamard(meta, tensors, bbs, params.AllocMemory)
+	if err != nil {
+		for ctx, b := range bbs {
+			C.ggml_backend_buffer_free(b)
+			C.ggml_free(ctx)
+		}
+		C.ggml_backend_sched_free(sched)
+		return nil, err
+	}
+
 	return &Backend{
 		modelPath:         modelPath,
 		tensorItems:       items,
@@ -543,6 +556,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		}(),
 		requiredMemory: &requiredMemory,
 		btDeviceMemory: btDeviceMemory,
+		hadamard:       hadamard,
 		maxGraphNodes:  maxGraphNodes,
 		weightBuffers:  bbs,
 	}, nil
@@ -790,6 +804,10 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 
 	var allocatedBuffers []C.ggml_backend_buffer_t
 	var postComputeCopies []postComputeCopy
+	var hadamardCache map[hadamardCacheKey]*C.struct_ggml_tensor
+	if b.hadamard != nil {
+		hadamardCache = make(map[hadamardCacheKey]*C.struct_ggml_tensor)
+	}
 
 	return &Context{
 		b:             b,
@@ -800,6 +818,7 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 		}),
 		allocatedBuffers:  &allocatedBuffers,
 		postComputeCopies: &postComputeCopies,
+		hadamardCache:     &hadamardCache,
 		layer:             -1,
 	}
 }
@@ -896,6 +915,9 @@ type Context struct {
 	// right after ggml_backend_sched_graph_compute_async (#684).
 	postComputeCopies *[]postComputeCopy
 
+	// hadamardCache deduplicates prism.hadamard input transforms across sibling projections.
+	hadamardCache *map[hadamardCacheKey]*C.struct_ggml_tensor
+
 	// maxGraphNodes is the maximum allowed number of graph nodes in this context
 	maxGraphNodes int
 
@@ -911,6 +933,7 @@ func (c *Context) Input() ml.Context {
 			buft:              c.b.input,
 			allocatedBuffers:  c.allocatedBuffers,
 			postComputeCopies: c.postComputeCopies,
+			hadamardCache:     c.hadamardCache,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             -1,
 		}
@@ -929,6 +952,7 @@ func (c *Context) Host() ml.Context {
 			buft:              c.b.hostBuft,
 			allocatedBuffers:  c.allocatedBuffers,
 			postComputeCopies: c.postComputeCopies,
+			hadamardCache:     c.hadamardCache,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             -1,
 		}
@@ -945,6 +969,7 @@ func (c *Context) Layer(i int) ml.Context {
 			buft:              layer.bt,
 			allocatedBuffers:  c.allocatedBuffers,
 			postComputeCopies: c.postComputeCopies,
+			hadamardCache:     c.hadamardCache,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             i,
 		}
@@ -1475,14 +1500,18 @@ func (t *Tensor) Div(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
 //
 // Note: this is similar to matmul(t2, t.tranpose(-1, -2)) in other libraries.
 func (t *Tensor) Mulmat(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
+	c := ctx.(*Context)
+	x := c.applyHadamardForward(t.t, t2.(*Tensor).t)
 	return &Tensor{
 		b: t.b,
-		t: C.ggml_mul_mat(ctx.(*Context).ctx, t.t, t2.(*Tensor).t),
+		t: C.ggml_mul_mat(c.ctx, t.t, x),
 	}
 }
 
 func (t *Tensor) MulmatFullPrec(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
-	mul := C.ggml_mul_mat(ctx.(*Context).ctx, t.t, t2.(*Tensor).t)
+	c := ctx.(*Context)
+	x := c.applyHadamardForward(t.t, t2.(*Tensor).t)
+	mul := C.ggml_mul_mat(c.ctx, t.t, x)
 	C.ggml_mul_mat_set_prec(mul, C.GGML_PREC_F32)
 
 	return &Tensor{
@@ -1492,9 +1521,11 @@ func (t *Tensor) MulmatFullPrec(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
 }
 
 func (t *Tensor) MulmatID(ctx ml.Context, t2, ids ml.Tensor) ml.Tensor {
+	c := ctx.(*Context)
+	x := c.applyHadamardForward(t.t, t2.(*Tensor).t)
 	return &Tensor{
 		b: t.b,
-		t: C.ggml_mul_mat_id(ctx.(*Context).ctx, t.t, t2.(*Tensor).t, ids.(*Tensor).t),
+		t: C.ggml_mul_mat_id(c.ctx, t.t, x, ids.(*Tensor).t),
 	}
 }
 
@@ -1565,9 +1596,12 @@ func (t *Tensor) Permute(ctx ml.Context, order ...int) ml.Tensor {
 }
 
 func (t *Tensor) Rows(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
+	c := ctx.(*Context)
+	out := C.ggml_get_rows(c.ctx, t.t, t2.(*Tensor).t)
+	out = c.applyHadamardInverse(t.t, out)
 	return &Tensor{
 		b: t.b,
-		t: C.ggml_get_rows(ctx.(*Context).ctx, t.t, t2.(*Tensor).t),
+		t: out,
 	}
 }
 

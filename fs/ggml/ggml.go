@@ -277,7 +277,7 @@ type arrayValueTypes interface {
 }
 
 func keyValue[T valueTypes | arrayValueTypes](kv KV, key string, defaultValue ...T) (T, bool) {
-	if !strings.HasPrefix(key, "tokenizer.") && !strings.HasPrefix(key, "general.") {
+	if !strings.HasPrefix(key, "tokenizer.") && !strings.HasPrefix(key, "general.") && !strings.HasPrefix(key, "prism.") {
 		key = kv.Architecture() + "." + key
 	}
 
@@ -387,6 +387,8 @@ func (t TensorType) BlockSize() uint64 {
 		tensorTypeIQ4_NL,
 		4, TensorTypeMXFP4:
 		return 32
+	case TensorTypeQ2_0:
+		return 64
 	default:
 		return 256
 	}
@@ -460,6 +462,8 @@ func (t TensorType) TypeSize() uint64 {
 		return 2
 	case 4, TensorTypeMXFP4:
 		return 1 + blockSize/2
+	case TensorTypeQ2_0:
+		return 2 + blockSize/4
 	default:
 		return 0
 	}

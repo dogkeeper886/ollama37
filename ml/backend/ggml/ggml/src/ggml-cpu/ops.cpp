@@ -668,6 +668,7 @@ void ggml_compute_forward_add(
         case GGML_TYPE_Q5_1:
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_MXFP4:
+        case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_Q4_K:
@@ -1117,6 +1118,7 @@ void ggml_compute_forward_add1(
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
+        case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_Q4_K:
@@ -1245,6 +1247,7 @@ void ggml_compute_forward_acc(
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
+        case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_Q4_K:
@@ -4141,6 +4144,7 @@ void ggml_compute_forward_out_prod(
         case GGML_TYPE_Q5_1:
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_MXFP4:
+        case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_Q4_K:
@@ -4416,6 +4420,7 @@ void ggml_compute_forward_set(
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
+        case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_Q4_K:
@@ -4678,6 +4683,7 @@ void ggml_compute_forward_get_rows(
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
+        case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_Q4_K:
@@ -5669,6 +5675,7 @@ void ggml_compute_forward_clamp(
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
+        case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q3_K:
         case GGML_TYPE_Q4_K:
@@ -10591,5 +10598,75 @@ void ggml_compute_forward_opt_step_sgd(const ggml_compute_params * params, ggml_
             {
                 GGML_ABORT("fatal error - sgd is F32 only");
             }
+    }
+}
+
+void ggml_compute_forward_fwht(const ggml_compute_params * params, ggml_tensor * dst) {
+    const ggml_tensor * src0  = dst->src[0];
+    const ggml_tensor * signs = dst->src[1];
+
+    GGML_ASSERT(src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(src0) && ggml_is_contiguous(dst));
+
+    const int32_t block_size = ggml_get_op_params_i32(dst, 0);
+    const int32_t inverse    = ggml_get_op_params_i32(dst, 1);
+
+    GGML_ASSERT(block_size > 0 && (block_size & (block_size - 1)) == 0);
+    GGML_ASSERT(src0->ne[0] % block_size == 0);
+
+    const float * signs_data = NULL;
+    if (signs != NULL) {
+        GGML_ASSERT(signs->type == GGML_TYPE_F32 && ggml_is_contiguous(signs));
+        GGML_ASSERT(signs->ne[0] == src0->ne[0]);
+        signs_data = (const float *) signs->data;
+    }
+
+    const int64_t n_blocks_per_row = src0->ne[0] / block_size;
+    const int64_t n_blocks         = ggml_nrows(src0) * n_blocks_per_row;
+    const float   scale            = 1.0f / sqrtf((float) block_size);
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int64_t db  = (n_blocks + nth - 1) / nth;
+    const int64_t ib0 = db * ith;
+    const int64_t ib1 = MIN(ib0 + db, n_blocks);
+
+    const float * src_base = (const float *) src0->data;
+    float       * dst_base = (float *) dst->data;
+
+    for (int64_t ib = ib0; ib < ib1; ++ib) {
+        const float * sp   = src_base + ib * block_size;
+        float       * dp   = dst_base + ib * block_size;
+        const int64_t col0 = (ib % n_blocks_per_row) * block_size;
+
+        if (signs_data != NULL && !inverse) {
+            const float * sg = signs_data + col0;
+            for (int i = 0; i < block_size; ++i) {
+                dp[i] = sp[i] * sg[i] * scale;
+            }
+        } else {
+            for (int i = 0; i < block_size; ++i) {
+                dp[i] = sp[i] * scale;
+            }
+        }
+
+        for (int h = 1; h < block_size; h <<= 1) {
+            for (int i = 0; i < block_size; i += h << 1) {
+                for (int j = 0; j < h; ++j) {
+                    const float x = dp[i + j];
+                    const float y = dp[i + j + h];
+                    dp[i + j]     = x + y;
+                    dp[i + j + h] = x - y;
+                }
+            }
+        }
+
+        if (signs_data != NULL && inverse) {
+            const float * sg = signs_data + col0;
+            for (int i = 0; i < block_size; ++i) {
+                dp[i] *= sg[i];
+            }
+        }
     }
 }

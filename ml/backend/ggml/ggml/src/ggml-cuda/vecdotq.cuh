@@ -289,6 +289,38 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q8_0_16_q8_1_
     return d8_1*sumf;
 }
 
+#define VDR_Q2_0_Q8_1_MMVQ 1
+
+static __device__ __forceinline__ float vec_dot_q2_0_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_q2_0 * bq2_0 = (const block_q2_0 *) vbq + kbx;
+
+    const float d2 = bq2_0->d;
+    const uint16_t * qs = (const uint16_t *) bq2_0->qs + iqs * 4;
+    const block_q8_1 * bq8_1_chunk = bq8_1 + iqs;
+
+    int sumi = 0;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const uint32_t q = qs[j];
+        const int u = get_int_b4(bq8_1_chunk->qs, j*2 + 0);
+        const int v = get_int_b4(bq8_1_chunk->qs, j*2 + 1);
+
+        // Unpack 8 2-bit codes {0,1,2,3} into signed int8 bytes {-1,0,+1,+2}.
+        const int qe = __byte_perm(0x020100FFu, 0x020100FFu, q);
+        const int qo = __byte_perm(0x020100FFu, 0x020100FFu, q >> 2);
+        const int qx = __byte_perm(qe, qo, 0x5140);
+        const int qy = __byte_perm(qe, qo, 0x7362);
+
+        sumi = ggml_cuda_dp4a(u, qx, sumi);
+        sumi = ggml_cuda_dp4a(v, qy, sumi);
+    }
+
+    const float d8 = __low2float(bq8_1_chunk->ds);
+    return d2 * d8 * sumi;
+}
+
 #define VDR_MXFP4_Q8_1_MMVQ 2
 #define VDR_MXFP4_Q8_1_MMQ  4
 
