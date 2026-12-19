@@ -22,7 +22,7 @@ import type { Menu, ToolResult } from './mcp.js';
 import { prompt, type Prompt } from './prompts.js';
 import { discPng } from './media.js';
 import { check, toolCalls, type Reply, type ToolCall } from './check.js';
-import type { Result, Run } from './run.js';
+import type { Metrics, Result, Run } from './run.js';
 
 const HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434';
 
@@ -173,6 +173,9 @@ export async function generate(run: Run, model: string, name: string, opts: Gene
   });
 }
 
+/** The metrics converse() always records. */
+type ChatMetrics = Metrics & { rounds: number; maxPrompt: number; saturated: boolean };
+
 /** What the rounds of a tool conversation used; `saturated` when a round reached the context window. */
 interface Usage { inTokens: number; outTokens: number; evalNs: number; maxPrompt: number; rounds: number; saturated: boolean }
 
@@ -234,7 +237,7 @@ async function toolLoop(model: string, text: string, menu: Menu, options: Record
  * arguments were given, and it ran without error. A model whose template cannot do tools throws, and the run
  * records the model as failed.
  */
-export async function converse(run: Run, model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result> {
+export async function converse(run: Run, model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result<ChatMetrics>> {
   const p = prompt(name);
   const options = { ...p.options, ...(opts.options ?? {}) };
   const { answer, calls, results, usage } = await toolLoop(model, p.text, menu, options, opts.maxRounds);

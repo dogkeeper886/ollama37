@@ -25,7 +25,27 @@ import { readable, type Reply, type Verdict } from './check.js';
 import { judge, closeJudge, type Judgment } from './judge.js';
 import { publish } from './report.js';
 
-export interface Result {
+/** The checks a reply can carry: `content`, which generate() runs, and those a test adds. */
+export type CheckName = 'content' | 'toolCall' | 'resident' | 'dies' | 'window' | 'gpu';
+
+/** What a reply cost, and what else its test measured. */
+export interface Metrics {
+  inTokens: number;
+  outTokens: number;
+  prefillTps: number;
+  decodeTps: number;
+  /** converse(): its tool rounds, the largest round's prompt, and whether a round filled the window. */
+  rounds?: number;
+  maxPrompt?: number;
+  saturated?: boolean;
+  /** models.ts: whether the model was on the server or had to be pulled. */
+  model?: 'present' | 'pulled';
+  /** throughput.ts: the share of the model on the GPU, and its VRAM per die. */
+  gpuPct?: number;
+  vramMib?: string;
+}
+
+export interface Result<M extends Metrics = Metrics> {
   model: string;
   prompt: string;
   judgeName: string;
@@ -33,8 +53,8 @@ export interface Result {
   judgePass: 'yes' | 'no';
   reply: Reply;
   /** `content` is the script check generate() ran; a test may add its own (never remove). */
-  checks: Record<string, Verdict>;
-  metrics: { inTokens: number; outTokens: number; prefillTps: number; decodeTps: number } & Record<string, unknown>;
+  checks: { content: Verdict } & { [K in Exclude<CheckName, 'content'>]?: Verdict };
+  metrics: M;
   /** What the reply must rest on, for a grounded judge: the tool result the model was given. */
   groundedOn?: string;
   /** `not-judged`: the script check already failed it, so it was never sent. Never passes. */
@@ -42,7 +62,7 @@ export interface Result {
   pass: boolean;
 }
 
-type Recorded = Omit<Result, 'checks' | 'judge' | 'pass'> & { judgeTemplate: string; check: Verdict };
+type Recorded<M extends Metrics> = Omit<Result<M>, 'checks' | 'judge' | 'pass'> & { judgeTemplate: string; check: Verdict };
 
 /**
  * One test run: the replies it recorded for the judge, and the models that failed.
@@ -56,9 +76,9 @@ class Run {
   constructor(readonly test: string) {}
 
   /** Called by generate() and converse() with the reply. */
-  record(r: Recorded): Result {
+  record<M extends Metrics>(r: Recorded<M>): Result<M> {
     const { judgeTemplate, check, ...rest } = r;
-    const result: Result = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
+    const result: Result<M> = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
     this.results.push(result);
     this.templates.set(result, judgeTemplate);
     return result;

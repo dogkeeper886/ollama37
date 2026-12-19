@@ -36,7 +36,7 @@ process.exit(await runTest('mcp', async (run) => {
       await ensureModel(model);
       await load(model, PROMPT, { options });
       const r = await converse(run, model, PROMPT, menu, { options });
-      if (r.metrics.saturated) r.checks.window = windowFilled(Number(r.metrics.maxPrompt));
+      if (r.metrics.saturated) r.checks.window = windowFilled(r.metrics.maxPrompt);
       await unload(model);
     });
   } finally {
