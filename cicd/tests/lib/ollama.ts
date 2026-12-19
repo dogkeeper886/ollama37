@@ -21,7 +21,7 @@ import { Ollama, type ChatResponse, type Fetch, type GenerateResponse, type Mess
 import type { Menu, ToolResult } from './mcp.js';
 import { prompt, type Prompt } from './prompts.js';
 import { discPng } from './media.js';
-import { check, toolCalls, type Reply, type ToolCall } from './check.js';
+import { toolCalls, type Reply, type ToolCall } from './check.js';
 import type { Metrics, Result, Run } from './run.js';
 import { config } from './config.js';
 
@@ -155,21 +155,11 @@ export async function generate(run: Run, model: string, name: string, opts: Gene
     doneReason: res.done_reason ?? '',
     evalCount: res.eval_count ?? 0,
   };
-  return run.record({
-    model,
-    prompt: name,
-    judgeName: p.judgeName,
-    judgePass: p.judgePass,
-    judgeTemplate: p.judge,
-    grounded: p.grounded,
-    reply,
-    check: check(reply, p.expect, p.reject),
-    metrics: {
-      inTokens: res.prompt_eval_count ?? 0,
-      outTokens: res.eval_count ?? 0,
-      prefillTps: perSec(res.prompt_eval_count, res.prompt_eval_duration),
-      decodeTps: perSec(res.eval_count, res.eval_duration),
-    },
+  return run.record(model, name, reply, {
+    inTokens: res.prompt_eval_count ?? 0,
+    outTokens: res.eval_count ?? 0,
+    prefillTps: perSec(res.prompt_eval_count, res.prompt_eval_duration),
+    decodeTps: perSec(res.eval_count, res.eval_duration),
   });
 }
 
@@ -249,18 +239,8 @@ export async function converse(run: Run, model: string, name: string, menu: Menu
     doneReason: answer ? answer.done_reason ?? '' : `no answer in ${maxRounds} rounds`,
     evalCount: outTokens,
   };
-  const r = run.record({
-    model,
-    prompt: name,
-    judgeName: p.judgeName,
-    judgePass: p.judgePass,
-    judgeTemplate: p.judge,
-    grounded: p.grounded,
-    reply,
-    check: check(reply, p.expect, p.reject),
-    metrics: { inTokens, outTokens, prefillTps: 0, decodeTps: perSec(outTokens, evalNs), rounds, maxPrompt, saturated },
+  return run.record(model, name, reply, { inTokens, outTokens, prefillTps: 0, decodeTps: perSec(outTokens, evalNs), rounds, maxPrompt, saturated }, {
+    toolCall: toolCalls(calls, results, menu.required),
+    groundedOn: results.map((x) => `${x.name}: ${x.content}`).join('\n'),
   });
-  r.checks.toolCall = toolCalls(calls, results, menu.required);
-  r.groundedOn = results.map((x) => `${x.name}: ${x.content}`).join('\n');
-  return r;
 }

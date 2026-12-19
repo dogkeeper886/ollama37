@@ -21,7 +21,8 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readable, type Reply, type Verdict } from './check.js';
+import { check, readable, type Reply, type Verdict } from './check.js';
+import { prompt } from './prompts.js';
 import { Judge, type Judgment } from './judge.js';
 import { publish, runReport } from './report.js';
 import { errorText } from './errors.js';
@@ -46,24 +47,27 @@ export interface Metrics {
   vramMib?: string;
 }
 
+/**
+ * One recorded reply. What decides its verdict -- the reply, its prompt's judge, the
+ * checks record() ran, what a grounded judge checks it against -- is read-only; a
+ * test may add its own checks and metrics, and the run sets judge and pass.
+ */
 export interface Result<M extends Metrics = Metrics> {
-  model: string;
-  prompt: string;
-  judgeName: string;
+  readonly model: string;
+  readonly prompt: string;
+  readonly judgeName: string;
   /** The judge's answer that passes the reply (prompts.yaml). */
-  judgePass: 'yes' | 'no';
-  reply: Reply;
-  /** `content` is the script check generate() ran, and no one can replace it; a test may add its own. */
-  checks: { readonly content: Verdict } & { [K in Exclude<CheckName, 'content'>]?: Verdict };
+  readonly judgePass: 'yes' | 'no';
+  readonly reply: Readonly<Reply>;
+  /** `content` and `toolCall` are the checks record() ran, and no one can replace them; a test may add its own. */
+  checks: { readonly content: Verdict; readonly toolCall?: Verdict } & { [K in Exclude<CheckName, 'content' | 'toolCall'>]?: Verdict };
   metrics: M;
   /** What the reply must rest on, for a grounded judge: the tool result the model was given. */
-  groundedOn?: string;
+  readonly groundedOn?: string;
   /** `not-judged`: the script check already failed it, so it was never sent. Never passes. */
   judge: Judgment | { verdict: 'pending' | 'not-judged'; reason: string };
   pass: boolean;
 }
-
-type Recorded<M extends Metrics> = Omit<Result<M>, 'checks' | 'judge' | 'pass'> & { judgeTemplate: string; grounded: boolean; check: Verdict };
 
 /**
  * One test run: the replies it recorded for the judge, and the models that failed.
@@ -92,12 +96,28 @@ class Run {
     return this.questions.get(r)!;
   }
 
-  /** Called by generate() and converse() with the reply. */
-  record<M extends Metrics>(r: Recorded<M>): Result<M> {
-    const { judgeTemplate, grounded, check, ...rest } = r;
-    const result: Result<M> = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
+  /**
+   * Called by generate() and converse() with the reply to the prompt called `name`.
+   * The prompt, its judge and the reply's script check come from prompts.yaml and
+   * check(), never from the caller; a conversation adds its tool-call check and the
+   * tool results a grounded judge checks the reply against.
+   */
+  record<M extends Metrics>(model: string, name: string, reply: Reply, metrics: M, more: { toolCall?: Verdict; groundedOn?: string } = {}): Result<M> {
+    const p = prompt(name);
+    const result: Result<M> = {
+      model,
+      prompt: name,
+      judgeName: p.judgeName,
+      judgePass: p.judgePass,
+      reply,
+      metrics,
+      checks: { content: check(reply, p.expect, p.reject), ...(more.toolCall ? { toolCall: more.toolCall } : {}) },
+      judge: { verdict: 'pending', reason: 'not judged yet' },
+      pass: false,
+      ...(more.groundedOn !== undefined ? { groundedOn: more.groundedOn } : {}),
+    };
     this.recorded.push(result);
-    this.questions.set(result, { template: judgeTemplate, grounded });
+    this.questions.set(result, { template: p.judge, grounded: p.grounded });
     return result;
   }
 
