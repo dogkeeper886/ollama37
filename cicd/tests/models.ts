@@ -14,10 +14,7 @@ import { prompt, promptsFor } from './lib/prompts.js';
 import { Menu } from './lib/mcp.js';
 import { modelsArg } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
-import { serverVram } from './lib/gpu.js';
-
-/** A K80 die. A model may span dies; it may not waste one. */
-const DIE_MIB = Number(process.env.OLLAMA37_DIE_MIB ?? 11441);
+import { DIE_MIB, serverVram } from './lib/gpu.js';
 
 /**
  * Share of a die a model may fill before one more die is expected rather than
@@ -26,6 +23,7 @@ const DIE_MIB = Number(process.env.OLLAMA37_DIE_MIB ?? 11441);
  */
 const HEADROOM: Record<string, number> = { 'ornith:35b': 0.9 };
 
+/** A model may span dies; it may not waste one. */
 const fits = (dies: number, mib: number, model: string) =>
   dies <= 1 || mib > (dies - 1) * DIE_MIB * (HEADROOM[model] ?? 1);
 

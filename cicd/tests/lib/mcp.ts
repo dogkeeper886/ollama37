@@ -24,6 +24,29 @@ export interface ToolResult {
   isError: boolean;
 }
 
+const split = (s: string | undefined) => (s ?? '').split(/\s+/).filter(Boolean);
+const forward = (names: string) =>
+  Object.fromEntries(names.split(',').map((n) => n.trim()).filter((n) => process.env[n]).map((n) => [n, process.env[n]!]));
+
+/**
+ * The servers mcp.ts tests, from the runner's .env or the environment: the server
+ * under test (MCP_COMMAND, MCP_ARGS, and the env names in MCP_ENV forwarded to it;
+ * default testlink-mcp in docker), and an optional distractor whose tools join the
+ * menu (MCP_DISTRACTOR_COMMAND, MCP_DISTRACTOR_ARGS).
+ */
+export function serversFromEnv(): ServerConfig[] {
+  const servers: ServerConfig[] = [{
+    name: 'server',
+    command: process.env.MCP_COMMAND ?? 'docker',
+    args: split(process.env.MCP_ARGS ?? 'run --rm -i -e TESTLINK_URL -e TESTLINK_API_KEY dogkeeper886/testlink-mcp:latest'),
+    env: forward(process.env.MCP_ENV ?? 'TESTLINK_URL,TESTLINK_API_KEY'),
+  }];
+  if (process.env.MCP_DISTRACTOR_COMMAND) {
+    servers.push({ name: 'distractor', command: process.env.MCP_DISTRACTOR_COMMAND, args: split(process.env.MCP_DISTRACTOR_ARGS) });
+  }
+  return servers;
+}
+
 export class Menu {
   /** Ollama tools[] entries, merged across servers. */
   tools: Tool[] = [];

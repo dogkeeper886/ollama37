@@ -12,6 +12,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
+/** One die's memory: a K80 die unless OLLAMA37_DIE_MIB says otherwise. */
+export const DIE_MIB = Number(process.env.OLLAMA37_DIE_MIB ?? 11441);
+
 const CONTAINER = process.env.OLLAMA37_CONTAINER || 'ollama37';
 const LAUNCH_FILE = process.env.OLLAMA37_LAUNCH_FILE ?? '/tmp/ollama37-launches';
 const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });

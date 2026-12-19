@@ -18,21 +18,9 @@
 import { converse, ensureModel, load, unload } from './lib/ollama.js';
 import { intArg, modelsArg } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
-import { Menu, type ServerConfig } from './lib/mcp.js';
+import { Menu, serversFromEnv } from './lib/mcp.js';
 
-const split = (s: string | undefined) => (s ?? '').split(/\s+/).filter(Boolean);
-const forward = (names: string) =>
-  Object.fromEntries(names.split(',').map((n) => n.trim()).filter((n) => process.env[n]).map((n) => [n, process.env[n]!]));
-
-const servers: ServerConfig[] = [{
-  name: 'server',
-  command: process.env.MCP_COMMAND ?? 'docker',
-  args: split(process.env.MCP_ARGS ?? 'run --rm -i -e TESTLINK_URL -e TESTLINK_API_KEY dogkeeper886/testlink-mcp:latest'),
-  env: forward(process.env.MCP_ENV ?? 'TESTLINK_URL,TESTLINK_API_KEY'),
-}];
-if (process.env.MCP_DISTRACTOR_COMMAND) {
-  servers.push({ name: 'distractor', command: process.env.MCP_DISTRACTOR_COMMAND, args: split(process.env.MCP_DISTRACTOR_ARGS) });
-}
+const servers = serversFromEnv();
 
 const numCtx = intArg('num-ctx');
 const numBatch = intArg('num-batch');
