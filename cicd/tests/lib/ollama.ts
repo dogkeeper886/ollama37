@@ -161,6 +161,7 @@ export async function generate(run: Run, model: string, name: string, opts: Gene
     judgeName: p.judgeName,
     judgePass: p.judgePass,
     judgeTemplate: p.judge,
+    grounded: p.grounded,
     reply,
     check: check(reply, p.expect, p.reject),
     metrics: {
@@ -253,6 +254,7 @@ export async function converse(run: Run, model: string, name: string, menu: Menu
     judgeName: p.judgeName,
     judgePass: p.judgePass,
     judgeTemplate: p.judge,
+    grounded: p.grounded,
     reply,
     check: check(reply, p.expect, p.reject),
     metrics: { inTokens, outTokens, prefillTps: 0, decodeTps: perSec(outTokens, evalNs), rounds, maxPrompt, saturated },

@@ -62,7 +62,7 @@ export interface Result<M extends Metrics = Metrics> {
   pass: boolean;
 }
 
-type Recorded<M extends Metrics> = Omit<Result<M>, 'checks' | 'judge' | 'pass'> & { judgeTemplate: string; check: Verdict };
+type Recorded<M extends Metrics> = Omit<Result<M>, 'checks' | 'judge' | 'pass'> & { judgeTemplate: string; grounded: boolean; check: Verdict };
 
 /**
  * One test run: the replies it recorded for the judge, and the models that failed.
@@ -71,16 +71,17 @@ type Recorded<M extends Metrics> = Omit<Result<M>, 'checks' | 'judge' | 'pass'> 
  */
 class Run {
   readonly results: Result[] = [];
-  readonly templates = new Map<Result, string>();
+  /** Each reply's judge question, and whether it checks the reply against a tool result. */
+  readonly questions = new Map<Result, { template: string; grounded: boolean }>();
   readonly errors: { model: string; error: string }[] = [];
   constructor(readonly test: string) {}
 
   /** Called by generate() and converse() with the reply. */
   record<M extends Metrics>(r: Recorded<M>): Result<M> {
-    const { judgeTemplate, check, ...rest } = r;
+    const { judgeTemplate, grounded, check, ...rest } = r;
     const result: Result<M> = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
     this.results.push(result);
-    this.templates.set(result, judgeTemplate);
+    this.questions.set(result, { template: judgeTemplate, grounded });
     return result;
   }
 
@@ -150,18 +151,18 @@ async function runBody(body: () => Promise<void>): Promise<string | undefined> {
  * The judgment of one recorded reply. A reply the script check failed is not sent --
  * it fails anyway, and a judge asked to quote a loop loops with it.
  */
-async function judgment(r: Result, template: string, judgeError: string | undefined): Promise<Result['judge']> {
+async function judgment(r: Result, question: { template: string; grounded: boolean }, judgeError: string | undefined): Promise<Result['judge']> {
   if (!r.checks.content.pass) return { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
   if (judgeError) return { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
-  if (r.judgeName === 'grounded' && !r.groundedOn) return { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
+  if (question.grounded && !r.groundedOn) return { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
   process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
-  return judge(template, readable(r.reply), r.groundedOn);
+  return judge(question.template, readable(r.reply), r.groundedOn);
 }
 
 /** Judge every reply the run recorded; a reply passes when every check passed and the judge gave the passing answer. */
 async function judgeAll(run: Run, judgeError: string | undefined): Promise<void> {
   for (const r of run.results) {
-    r.judge = await judgment(r, run.templates.get(r)!, judgeError);
+    r.judge = await judgment(r, run.questions.get(r)!, judgeError);
     r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
   }
 }

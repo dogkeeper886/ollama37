@@ -24,6 +24,8 @@ export interface Prompt {
   judgeName: string;
   /** The judge's answer that passes the reply. */
   judgePass: 'yes' | 'no';
+  /** The judge checks the reply against the tool result the model was given. */
+  grounded: boolean;
   /** A string the reply must contain, when the prompt plants one. */
   expect?: string;
   /** Strings the reply must not contain (case-insensitive): refusals. */
@@ -47,6 +49,9 @@ interface File { prompts: Record<string, Entry>; judges: Record<string, Judge>; 
 
 const FILE = settings.promptsFile;
 
+/** A judge question that checks a reply against a tool result: it has a place for one. */
+const isGrounded = (question: string): boolean => question.includes('{result}');
+
 function load(): File {
   const f = parse(readFileSync(FILE, 'utf-8')) as File;
   const bad = (msg: string): never => { throw new Error(`${FILE}: ${msg}`); };
@@ -65,7 +70,7 @@ function load(): File {
       bad(`prompt "${name}": media must be {kind: disc} or {kind: recording, file: "..."}`);
     }
     for (const t of e.tools ?? []) if (!t.name || typeof t.result !== 'string') bad(`prompt "${name}": each tool needs a name and a result`);
-    if (e.tools?.length && e.judge !== 'grounded') bad(`prompt "${name}" offers tools, so its judge must be grounded`);
+    if (e.tools?.length && !isGrounded(f.judges[e.judge!].question)) bad(`prompt "${name}" offers tools, so its judge must be grounded`);
   }
   return f;
 }
@@ -101,6 +106,7 @@ export function prompt(name: string): Prompt {
     judge: config.judges[e.judge!].question,
     judgeName: e.judge!,
     judgePass: config.judges[e.judge!].pass,
+    grounded: isGrounded(config.judges[e.judge!].question),
     expect: e.expect,
     reject: e.reject ?? [],
     media: e.media?.kind === 'recording' ? { kind: 'recording', file: resolve(dirname(FILE), e.media.file) } : e.media,
