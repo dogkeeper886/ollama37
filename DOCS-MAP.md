@@ -73,6 +73,8 @@
     - docs/porting-k80.md
     - fs/ggml/ggml.go
     - runner/common/progress.go
+    - runner/ollamarunner/runner.go
+    - kvcache/recurrent.go
     - kvcache/recurrent_checkpoints.go
     - kvcache/causal.go
 - path: ml/backend/ggml/README.md
@@ -100,3 +102,179 @@
     - .agents/skills/product-verify/SKILL.md
     - docs/porting-k80.md
     - cicd/tests/prompts.yaml
+- path: cicd/tests/evals/cache-reuse-messages/graders/01-request-accepted.md
+  - purpose: Fail the MCP eval when a tool-conversation request errors, as typed tool parameters did (#382)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/cache-reuse-messages/graders/05-follow-up-sent.md
+  - purpose: Confirm the cache-reuse session sent its follow-up message, so check 05 covered a new message (#624)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/cache-reuse-messages/graders/05-new-turn-only.md
+  - purpose: Fail the MCP eval when a request prefills more than its new turn, by the server's log (#555, #624)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/check.ts
+    - cicd/tests/lib/gpu.ts
+    - runner/common/progress.go
+    - docs/server-log-metrics.md
+- path: cicd/tests/evals/cache-reuse-messages/graders/05-two-argument-calls.md
+  - purpose: Confirm the cache-reuse session made the two-argument calls whose order #555 scrambled
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+- path: cicd/tests/evals/cache-reuse-messages/prompt.md
+  - purpose: Set the cache-reuse case on /v1/messages: prompt, follow-up, endpoint and TestLink's read-only tool menu for the MCP eval
+  - stale when: the MCP eval drops this case
+  - drifts when these change:
+    - cicd/tests/lib/evalcase.ts
+    - cicd/tests/mcp-eval.ts
+- path: cicd/tests/evals/list-projects-chat/graders/01-request-accepted.md
+  - purpose: Fail the MCP eval when a tool-conversation request errors, as typed tool parameters did (#382)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/list-projects-chat/graders/02-tools-capability.md
+  - purpose: Fail the MCP eval when /api/show lists no tools capability for the model (#366)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/list-projects-chat/graders/02-tools-in-prompt.md
+  - purpose: Fail the MCP eval when the tool menu does not reach the model's prompt (#595)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/check.ts
+- path: cicd/tests/evals/list-projects-chat/graders/03-stopped-at-call.md
+  - purpose: Fail the MCP eval when generation runs past the tool call into chat-format tokens (#600)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+    - model/renderers
+    - model/parsers
+- path: cicd/tests/evals/list-projects-chat/graders/06-call-in-tool-calls.md
+  - purpose: Fail the MCP eval when the parser returns no list_projects call in tool_calls
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/list-projects-chat/graders/06-no-call-text.md
+  - purpose: Fail the MCP eval when tool-call markup is left in the answer's content
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+    - model/parsers
+- path: cicd/tests/evals/list-projects-chat/graders/07-thinking-out-of-answer.md
+  - purpose: Fail the MCP eval when thinking markup is left in the answer's content (#595)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+    - model/parsers
+- path: cicd/tests/evals/list-projects-chat/graders/08-arguments-typed.md
+  - purpose: Fail the MCP eval when a call's arguments break the tool's schema types
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/check.ts
+- path: cicd/tests/evals/list-projects-chat/prompt.md
+  - purpose: Set the list-projects case on /api/chat, endpoint and TestLink's read-only tool menu for the MCP eval
+  - stale when: the MCP eval drops this case
+  - drifts when these change:
+    - cicd/tests/lib/evalcase.ts
+    - cicd/tests/mcp-eval.ts
+- path: cicd/tests/evals/list-projects-messages/graders/01-request-accepted.md
+  - purpose: Fail the MCP eval when a tool-conversation request errors, as typed tool parameters did (#382)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/list-projects-messages/graders/02-tools-capability.md
+  - purpose: Fail the MCP eval when /api/show lists no tools capability for the model (#366)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/list-projects-messages/graders/02-tools-in-prompt.md
+  - purpose: Fail the MCP eval when the tool menu does not reach the model's prompt (#595)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/check.ts
+- path: cicd/tests/evals/list-projects-messages/graders/03-stopped-at-call.md
+  - purpose: Fail the MCP eval when generation runs past the tool call into chat-format tokens (#600)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+    - model/renderers
+    - model/parsers
+- path: cicd/tests/evals/list-projects-messages/graders/04-thinking-block-closed.md
+  - purpose: Fail the MCP eval when /v1/messages opens a block before closing the last one (#605)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+    - anthropic/anthropic.go
+- path: cicd/tests/evals/list-projects-messages/graders/06-call-in-tool-calls.md
+  - purpose: Fail the MCP eval when the parser returns no list_projects call in tool_calls
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+- path: cicd/tests/evals/list-projects-messages/graders/06-no-call-text.md
+  - purpose: Fail the MCP eval when tool-call markup is left in the answer's content
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+    - model/parsers
+- path: cicd/tests/evals/list-projects-messages/graders/07-thinking-out-of-answer.md
+  - purpose: Fail the MCP eval when thinking markup is left in the answer's content (#595)
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/ollama.ts
+    - model/parsers
+- path: cicd/tests/evals/list-projects-messages/graders/08-arguments-typed.md
+  - purpose: Fail the MCP eval when a call's arguments break the tool's schema types
+  - stale when: the MCP eval drops this check
+  - drifts when these change:
+    - cicd/tests/mcp-eval.ts
+    - cicd/tests/lib/graders.ts
+    - cicd/tests/lib/check.ts
+- path: cicd/tests/evals/list-projects-messages/prompt.md
+  - purpose: Set the list-projects case on /v1/messages, endpoint and TestLink's read-only tool menu for the MCP eval
+  - stale when: the MCP eval drops this case
+  - drifts when these change:
+    - cicd/tests/lib/evalcase.ts
+    - cicd/tests/mcp-eval.ts

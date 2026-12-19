@@ -83,7 +83,8 @@ How much of a cached prompt a request reuses depends on the model family. Observ
 | `qwen3.5`, `qwen3.6`, `qwen3.8`, `ornith` | From a checkpoint — a 3184-token second turn took 8.7s on `ornith:35b`, against 40.0s for the first; `qwen3.8:27b` took 24.8s against 106.8s |
 
 The `qwen3.5` family keeps a state it cannot roll back token by token, so it saves a checkpoint
-every 1,664 tokens, plus one at the end of each prompt, and resumes from the last one before the
+every 1,664 tokens, plus one at the end of a prompt when the request prefilled 4,096 tokens or
+more, and resumes from the last one before the
 first changed token. A turn re-reads from that checkpoint on, often little more than the new
 tokens. And a cache only helps while the prompt's start stays byte for byte the same: if a run
 feels far slower than the generation rate suggests, watch whether `prefill_tokens` stays large
@@ -93,7 +94,8 @@ turn after turn.
 
 This fork runs two inference engines, and `prefill_elapsed` does not mean the same thing in
 each. Which engine serves a model is fixed by its architecture — see
-`OllamaEngineRequired` in `fs/ggml/ggml.go`.
+`OllamaEngineRequired` in `fs/ggml/ggml.go` — and `OLLAMA_NEW_ENGINE=1` moves any other model the
+Go engine can load onto it (`llm/server.go`).
 
 ```
                     request arrives
@@ -117,7 +119,8 @@ each. Which engine serves a model is fixed by its architecture — see
 The difference is small when one request runs at a time, and grows when several compete. This is not a discrepancy to fix. Each engine reports exactly what it also reports through
 the API. And the two are built differently: one reads the prompt in steps that finish before
 the next begins, so each can be timed on its own; the other overlaps reading with preparing
-the next chunk, leaving no separate interval to time.
+the next chunk, leaving no separate interval to time. With `OLLAMA_DRAFTS` above 0 the Go engine
+reads in step too (#461), and still reports clock time.
 
 **In practice:** a model always uses one engine, so comparing one model across settings is
 safe. Comparing `prefill_tps` between two models on different engines compares two
