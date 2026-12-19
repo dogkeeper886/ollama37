@@ -6,6 +6,8 @@ name: MCP eval
 # any failed grader. No judge runs.
 
 on:
+  push:
+    branches: [ci-707-mcp-eval]
   workflow_dispatch:
     inputs:
       models:
