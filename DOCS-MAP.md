@@ -75,6 +75,44 @@
     - runner/common/progress.go
     - kvcache/recurrent_checkpoints.go
     - kvcache/causal.go
+- path: docs/strata-study/README.md
+  - purpose: Index the study of Strata's four speed ideas for the K80 (#703–#706), and hold the K80 facts and verdict scale it uses
+  - stale when: #703, #704, #705 and #706 are all closed
+  - drifts when these change:
+    - docs/porting-k80.md
+    - README.md
+- path: docs/strata-study/703-expert-cache.md
+  - purpose: Give #703's verdict, row by row, on keeping the busiest MoE experts in K80 VRAM, and the measurements it still needs
+  - stale when: #703 is closed
+  - drifts when these change:
+    - ml/backend/ggml/ggml.go
+    - llm/server.go
+    - ml/backend/ggml/ggml/src/ggml-backend.cpp
+    - kvcache/causal.go
+- path: docs/strata-study/704-cpu-gpu-overlap.md
+  - purpose: Give #704's verdict, row by row, on running the CPU and GPU at the same time during decode, and the measurements it still needs
+  - stale when: #704 is closed
+  - drifts when these change:
+    - ml/backend/ggml/ggml.go
+    - ml/backend/ggml/ggml/src/ggml-backend.cpp
+    - ml/backend/ggml/ggml/src/ggml-cuda/clock-k80.cu
+    - ml/backend/ggml/ggml/src/ggml-cpu
+- path: docs/strata-study/705-tokens-per-pass.md
+  - purpose: Give #705's verdict, row by row, on producing several tokens per pass, and the measurements it still needs
+  - stale when: #705 is closed
+  - drifts when these change:
+    - runner/ollamarunner/runner.go
+    - docs/mtp-drafting.md
+    - model/models/gemma4/model_draft.go
+    - ml/backend/ggml/ggml/src/ggml-cuda/mmvq-k80.cu
+- path: docs/strata-study/706-prompt-chunks.md
+  - purpose: Give #706's verdict, row by row, on letting many prompt tokens share each streamed expert, and the measurements it still needs
+  - stale when: #706 is closed
+  - drifts when these change:
+    - llm/server.go
+    - ml/backend/ggml/ggml/src/ggml-cuda/mmid-k80.cu
+    - runner/ollamarunner/cache.go
+    - kvcache/recurrent.go
 - path: ml/backend/ggml/README.md
   - purpose: Map the K80 code this fork added to the vendored ggml, and where it plugs in
   - stale when: the fork's K80 code moves out of this folder
