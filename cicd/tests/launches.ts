@@ -19,11 +19,12 @@
  * launches.json. The test reads no model text, so nothing is judged.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countedRequest, ensureModel, unload } from './lib/ollama.js';
-import { arg, modelsArg } from './lib/run.js';
+import { modelsArg } from './lib/args.js';
+import { publish } from './lib/report.js';
 
 const CONTAINER = process.env.OLLAMA37_CONTAINER ?? 'ollama37';
 const FILE = process.env.OLLAMA37_LAUNCH_FILE ?? '/tmp/ollama37-launches';
@@ -115,11 +116,5 @@ const md = [
   ...rows.map((r) => `| ${r.model} | ${r.measured ?? '—'} | ${r.baseline ?? '—'} | ${r.verdict.replace(/\|/g, '\\|')} |`),
   '',
 ].join('\n');
-process.stdout.write(md + '\n');
-if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
-const out = arg('output');
-if (out) {
-  mkdirSync(dirname(resolve(out)), { recursive: true });
-  writeFileSync(out, JSON.stringify({ test: 'launches', failed, results: rows }, null, 2));
-}
+publish(md, { test: 'launches', failed, results: rows });
 process.exit(failed > 0 || rows.length === 0 ? 1 : 0);

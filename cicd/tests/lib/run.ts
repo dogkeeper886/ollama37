@@ -18,11 +18,11 @@
  * recorded no reply at all -- "0 failed" means every reply was checked and judged.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readable, type Reply, type Verdict } from './check.js';
 import { judge, closeJudge, type Judgment } from './judge.js';
+import { publish } from './report.js';
 
 export interface Result {
   model: string;
@@ -80,21 +80,6 @@ const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'sc
 function shell(script: string): void {
   const r = spawnSync('bash', [resolve(SCRIPTS, script)], { stdio: 'inherit' });
   if (r.status !== 0) throw new Error(`${script} exited ${r.status}`);
-}
-
-/** Models from --models "a b c" (or comma-separated); the fallback is the runner's list. */
-export function modelsArg(fallbackEnv: string): string[] {
-  const i = process.argv.indexOf('--models');
-  const raw = i > 0 ? process.argv[i + 1] : process.env[fallbackEnv];
-  const models = (raw ?? '').split(/[,\s]+/).filter(Boolean);
-  if (models.length === 0) throw new Error(`no models: pass --models "…" or set ${fallbackEnv}`);
-  return models;
-}
-
-/** The value after --name on the command line. */
-export function arg(name: string): string | undefined {
-  const i = process.argv.indexOf(`--${name}`);
-  return i > 0 ? process.argv[i + 1] : undefined;
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -212,14 +197,9 @@ export async function runTest(test: string, body: () => Promise<void>): Promise<
   }
 
   const t = tally(run);
-  const md = render(run, t, { bodyError, judgeError, restoreError });
-  process.stdout.write(md + '\n');
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
-
-  const out = arg('output');
-  if (out) {
-    mkdirSync(dirname(resolve(out)), { recursive: true });
-    writeFileSync(out, JSON.stringify({ test, models: t.models, judged: t.judged, abstained: t.abstained, notJudged: t.notJudged, failed: t.failed, results: run.results, errors: run.errors, bodyError, judgeError, restoreError }, null, 2));
-  }
+  publish(render(run, t, { bodyError, judgeError, restoreError }), {
+    test, models: t.models, judged: t.judged, abstained: t.abstained, notJudged: t.notJudged, failed: t.failed,
+    results: run.results, errors: run.errors, bodyError, judgeError, restoreError,
+  });
   process.exit(t.failed > 0 || t.empty || bodyError || judgeError || restoreError ? 1 : 0);
 }

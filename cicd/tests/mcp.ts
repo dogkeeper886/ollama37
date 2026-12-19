@@ -16,7 +16,8 @@
  *                              join the menu as distractors (e.g. npx @playwright/mcp@latest)
  */
 import { converse, ensureModel, load, unload } from './lib/ollama.js';
-import { arg, forEachModel, modelsArg, runTest } from './lib/run.js';
+import { arg, modelsArg } from './lib/args.js';
+import { forEachModel, runTest } from './lib/run.js';
 import { Menu, type ServerConfig } from './lib/mcp.js';
 
 const split = (s: string | undefined) => (s ?? '').split(/\s+/).filter(Boolean);

@@ -12,7 +12,8 @@
 import { converse, ensureModel, generate, load, unload } from './lib/ollama.js';
 import { prompt, promptsFor } from './lib/prompts.js';
 import { Menu } from './lib/mcp.js';
-import { forEachModel, modelsArg, runTest } from './lib/run.js';
+import { modelsArg } from './lib/args.js';
+import { forEachModel, runTest } from './lib/run.js';
 import { serverVram } from './lib/gpu.js';
 
 /** A K80 die. A model may span dies; it may not waste one. */

@@ -13,7 +13,8 @@
  * per-die VRAM → unload. Every reply is checked and judged by the run.
  */
 import { ensureModel, generate, load, loadDefault, offload, unload } from './lib/ollama.js';
-import { arg, forEachModel, modelsArg, runTest } from './lib/run.js';
+import { arg, modelsArg } from './lib/args.js';
+import { forEachModel, runTest } from './lib/run.js';
 import { prompt, promptNames } from './lib/prompts.js';
 import { serverVram } from './lib/gpu.js';
 
