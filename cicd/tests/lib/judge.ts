@@ -28,6 +28,7 @@ import {
   type RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
 import { warmupQuestion } from './prompts.js';
+import { config, inheritedEnv } from './config.js';
 
 export interface Judgment {
   verdict: 'yes' | 'no' | 'abstain';
@@ -67,18 +68,18 @@ const cwd = (): string => (judgeCwd ??= mkdtempSync(join(tmpdir(), 'ollama37-jud
 
 /** The agent's environment: JUDGE_BASE_URL/JUDGE_MODEL become the Anthropic-compatible settings. */
 function agentEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = inheritedEnv();
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
   delete env.CLAUDE_CODE_SSE_PORT;
-  if (env.JUDGE_BASE_URL) {
+  if (config.judgeBaseUrl) {
     // The auth token has to follow the base URL; set one without the other and the
     // fallback to Claude breaks instead of degrading.
-    env.ANTHROPIC_BASE_URL = env.JUDGE_BASE_URL;
+    env.ANTHROPIC_BASE_URL = config.judgeBaseUrl;
     env.ANTHROPIC_AUTH_TOKEN = 'ollama';
-    if (env.JUDGE_MODEL) {
-      env.ANTHROPIC_MODEL = env.JUDGE_MODEL;
-      env.ANTHROPIC_DEFAULT_HAIKU_MODEL = env.JUDGE_MODEL; // Claude Code's side calls; ollama has no haiku
+    if (config.judgeModel) {
+      env.ANTHROPIC_MODEL = config.judgeModel;
+      env.ANTHROPIC_DEFAULT_HAIKU_MODEL = config.judgeModel; // Claude Code's side calls; ollama has no haiku
     }
   }
   return env;
@@ -106,7 +107,7 @@ class Agent {
 
   private spawnAgent(): ChildProcess {
     const stdio: ['pipe', 'pipe', 'inherit'] = ['pipe', 'pipe', 'inherit'];
-    if (process.env.JUDGE_AGENT) return spawn(process.env.JUDGE_AGENT, { cwd: cwd(), stdio, env: agentEnv(), shell: true });
+    if (config.judgeAgent) return spawn(config.judgeAgent, { cwd: cwd(), stdio, env: agentEnv(), shell: true });
     const req = createRequire(import.meta.url);
     const entry = resolve(dirname(req.resolve('@agentclientprotocol/claude-agent-acp/package.json')), 'dist/index.js');
     return spawn(process.execPath, [entry], { cwd: cwd(), stdio, env: agentEnv() });

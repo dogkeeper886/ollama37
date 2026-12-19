@@ -23,7 +23,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readable, type Reply, type Verdict } from './check.js';
 import { judge, closeJudge, type Judgment } from './judge.js';
-import { publish } from './report.js';
+import { publish, runReport } from './report.js';
 
 /** The checks a reply can carry: `content`, which generate() runs, and those a test adds. */
 export type CheckName = 'content' | 'toolCall' | 'resident' | 'dies' | 'window' | 'gpu';
@@ -166,7 +166,7 @@ async function judgeAll(run: Run, judgeError: string | undefined): Promise<void>
   }
 }
 
-interface Tally { models: number; judged: number; abstained: number; notJudged: number; failed: number; empty: boolean }
+export interface Tally { models: number; judged: number; abstained: number; notJudged: number; failed: number; empty: boolean }
 
 /** The run's counts, after every reply was judged. */
 function tally(run: Run): Tally {
@@ -180,32 +180,7 @@ function tally(run: Run): Tally {
   };
 }
 
-interface RunErrors { bodyError?: string; judgeError?: string; restoreError?: string }
-
-/** The run's markdown report: the counts, then one row per reply and per failed model. */
-function render(run: Run, t: Tally, { bodyError, judgeError, restoreError }: RunErrors): string {
-  return [
-    `## ${run.test}`,
-    '',
-    `**${t.models} model(s), ${run.results.length} reply(s), ${t.judged} judged, ${t.abstained} abstained, ${t.notJudged} failed the check, ${t.failed} failed**` +
-      (t.empty ? ' — no reply was recorded, so nothing was tested' : ''),
-    '',
-    '| Model | Prompt | Checks | Judge | Pass | Prefill tok/s | Decode tok/s | In / out tok | More | Reply |',
-    '|---|---|---|---|---|---|---|---|---|---|',
-    ...run.results.map((r) => {
-      const checks = Object.entries(r.checks).map(([k, v]) => `${k}: ${v.pass ? 'ok' : v.reason}`).join('; ');
-      const text = readable(r.reply).replace(/\s+/g, ' ').replace(/\|/g, '\\|').slice(0, 80);
-      const { inTokens, outTokens, prefillTps, decodeTps, ...more } = r.metrics;
-      const extra = Object.entries(more).map(([k, v]) => `${k}=${v}`).join(' ');
-      return `| ${r.model} | ${r.prompt} | ${checks} | ${r.judge.reason} | ${r.pass ? 'PASS' : 'FAIL'} | ${prefillTps} | ${decodeTps} | ${inTokens} / ${outTokens} | ${extra} | ${text} |`;
-    }),
-    ...run.errors.map((e) => `| ${e.model} | — | error: ${e.error.replace(/\|/g, '\\|').slice(0, 120)} | — | FAIL | — | — | — | — | — |`),
-    ...(bodyError ? ['', `Run error: ${bodyError}`] : []),
-    ...(judgeError ? ['', `Judge server failed: ${judgeError}`] : []),
-    ...(restoreError ? ['', `GPU restore failed: ${restoreError}`] : []),
-    '',
-  ].join('\n');
-}
+export interface RunErrors { bodyError?: string; judgeError?: string; restoreError?: string }
 
 /**
  * Run a test start to finish, as the diagram above shows, and return its exit code:
@@ -232,7 +207,7 @@ export async function runTest(test: string, body: (run: Run) => Promise<void>): 
   }
 
   const t = tally(run);
-  publish(render(run, t, { bodyError, judgeError, restoreError }), {
+  publish(runReport(run, t, { bodyError, judgeError, restoreError }), {
     test, models: t.models, judged: t.judged, abstained: t.abstained, notJudged: t.notJudged, failed: t.failed,
     results: run.results, errors: run.errors, bodyError, judgeError, restoreError,
   });

@@ -20,7 +20,7 @@
  */
 import { countedRequest, ensureModel, unload } from './lib/ollama.js';
 import { flag, modelsArg } from './lib/args.js';
-import { publish } from './lib/report.js';
+import { launchesReport, publish, type LaunchRow } from './lib/report.js';
 import { launchCount } from './lib/gpu.js';
 import { launches } from './lib/check.js';
 import { launchesText } from './lib/prompts.js';
@@ -47,35 +47,19 @@ async function launchesPerToken(model: string): Promise<number> {
   return ((c2 - c1) - (c1 - c0)) / (n1 - n0);
 }
 
-interface Row { model: string; measured?: number; baseline?: number; verdict: string; pass: boolean }
-
 /** One model's row: its launches per token against `base`, or, with --update, the baseline it writes. */
-async function measure(model: string, base: number | undefined, update: boolean): Promise<Row> {
+async function measure(model: string, base: number | undefined, update: boolean): Promise<LaunchRow> {
   await ensureModel(model);
   const measured = Math.round((await launchesPerToken(model)) * 10) / 10;
   const { pass, reason: verdict } = update ? { pass: true, reason: 'baseline written' } : launches(measured, base);
   return { model, measured, baseline: base, verdict, pass };
 }
 
-/** The markdown report: the counts, then one row per model. */
-function render(rows: Row[], failed: number): string {
-  return [
-    '## launches',
-    '',
-    `**${rows.length} model(s), ${failed} failed**`,
-    '',
-    '| Model | Launches per token | Baseline | Verdict |',
-    '|---|---|---|---|',
-    ...rows.map((r) => `| ${r.model} | ${r.measured ?? '—'} | ${r.baseline ?? '—'} | ${r.verdict.replace(/\|/g, '\\|')} |`),
-    '',
-  ].join('\n');
-}
-
 /** Measure every model, write the baselines with --update, report; the exit code. */
 async function main(): Promise<number> {
   const baseline = readBaselines();
   const update = flag('update');
-  const rows: Row[] = [];
+  const rows: LaunchRow[] = [];
   const failures = { fail: (model: string, error: string) => rows.push({ model, verdict: `error: ${error}`, pass: false }) };
   await forEachModel(failures, modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
     try {
@@ -88,7 +72,7 @@ async function main(): Promise<number> {
   });
   if (update) writeBaselines(baseline);
   const failed = rows.filter((r) => !r.pass).length;
-  publish(render(rows, failed), { test: 'launches', failed, results: rows });
+  publish(launchesReport(rows, failed), { test: 'launches', failed, results: rows });
   return failed > 0 || rows.length === 0 ? 1 : 0;
 }
 

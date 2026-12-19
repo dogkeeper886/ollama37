@@ -9,6 +9,7 @@
  * goes on to it. The rest check a reply's tool calls, where its weights sit on the
  * GPU, its context window, and a model's launches per token against its baseline.
  */
+import { config } from './config.js';
 import type { DieUsage } from './gpu.js';
 import type { ToolResult } from './mcp.js';
 
@@ -75,9 +76,6 @@ export function toolCalls(calls: ToolCall[], results: ToolResult[], required: Re
     : { pass: true, reason: calls.map((c) => c.name).join(', ') };
 }
 
-/** One die's memory: a K80 die unless OLLAMA37_DIE_MIB says otherwise. */
-const DIE_MIB = Number(process.env.OLLAMA37_DIE_MIB ?? 11441);
-
 /**
  * Share of a die a model may fill before one more die is expected rather than
  * wasted; 1 unless listed. ornith:35b (~22.8 GB) is ~99.5% of two dies, too tight
@@ -87,7 +85,7 @@ const HEADROOM: Record<string, number> = { 'ornith:35b': 0.9 };
 
 /** A model may span dies; it may not waste one. */
 export const fits = (vram: DieUsage, model: string): boolean =>
-  vram.dies <= 1 || vram.totalMib > (vram.dies - 1) * DIE_MIB * (HEADROOM[model] ?? 1);
+  vram.dies <= 1 || vram.totalMib > (vram.dies - 1) * config.dieMib * (HEADROOM[model] ?? 1);
 
 /** The model's weights are resident on the GPU, on no more dies than they need. */
 export function placement(vram: DieUsage, model: string): { resident: Verdict; dies: Verdict } {

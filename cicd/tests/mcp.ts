@@ -18,11 +18,12 @@
 import { converse, ensureModel, load, unload } from './lib/ollama.js';
 import { intArg, modelsArg, sizeOptions } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
-import { Menu, serversFromEnv } from './lib/mcp.js';
+import { Menu } from './lib/mcp.js';
+import { mcpServers } from './lib/config.js';
 import { windowFilled } from './lib/check.js';
 
 const PROMPT = 'tool-call';
-const servers = serversFromEnv();
+const servers = mcpServers();
 
 const numCtx = intArg('num-ctx');
 const numBatch = intArg('num-batch');

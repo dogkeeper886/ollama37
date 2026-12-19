@@ -10,8 +10,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { config as settings } from './config.js';
 
 export interface Prompt {
   name: string;
@@ -45,8 +45,7 @@ interface Entry {
 interface Judge { pass: 'yes' | 'no'; question: string }
 interface File { prompts: Record<string, Entry>; judges: Record<string, Judge>; warmup: string; launches?: string }
 
-const FILE = process.env.OLLAMA37_PROMPTS
-  ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'prompts.yaml');
+const FILE = settings.promptsFile;
 
 function load(): File {
   const f = parse(readFileSync(FILE, 'utf-8')) as File;

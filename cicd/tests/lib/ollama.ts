@@ -23,8 +23,7 @@ import { prompt, type Prompt } from './prompts.js';
 import { discPng } from './media.js';
 import { check, toolCalls, type Reply, type ToolCall } from './check.js';
 import type { Metrics, Result, Run } from './run.js';
-
-const HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434';
+import { config } from './config.js';
 
 /**
  * Node's global fetch caps a request at ~300s, and with `stream: false` Ollama
@@ -56,7 +55,7 @@ function nodeFetch(timeoutMs: number): Fetch {
     });
 }
 
-const client = new Ollama({ host: HOST, fetch: nodeFetch(1_200_000) });
+const client = new Ollama({ host: config.ollamaHost, fetch: nodeFetch(1_200_000) });
 
 /**
  * Pull the model when the server does not have it. A locally created model is

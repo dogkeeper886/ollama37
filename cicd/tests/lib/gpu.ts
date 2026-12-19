@@ -11,9 +11,9 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { config } from './config.js';
 
-const CONTAINER = process.env.OLLAMA37_CONTAINER || 'ollama37';
-const LAUNCH_FILE = process.env.OLLAMA37_LAUNCH_FILE ?? '/tmp/ollama37-launches';
+const { container: CONTAINER, launchFile: LAUNCH_FILE } = config;
 const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 export interface DieUsage { dies: number; totalMib: number }
