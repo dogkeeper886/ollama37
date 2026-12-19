@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readable, type Reply, type Verdict } from './check.js';
-import { judge, closeJudge, type Judgment } from './judge.js';
+import { Judge, type Judgment } from './judge.js';
 import { publish, runReport } from './report.js';
 
 /** The checks a reply can carry: `content`, which generate() runs, and those a test adds. */
@@ -166,18 +166,18 @@ async function runBody(body: () => Promise<void>): Promise<string | undefined> {
  * The judgment of one recorded reply. A reply the script check failed is not sent --
  * it fails anyway, and a judge asked to quote a loop loops with it.
  */
-async function judgment(r: Result, question: { template: string; grounded: boolean }, judgeError: string | undefined): Promise<Result['judge']> {
+async function judgment(judge: Judge, r: Result, question: { template: string; grounded: boolean }, judgeError: string | undefined): Promise<Result['judge']> {
   if (!r.checks.content.pass) return { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
   if (judgeError) return { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
   if (question.grounded && !r.groundedOn) return { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
   process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
-  return judge(question.template, readable(r.reply), r.groundedOn);
+  return judge.ask(question.template, readable(r.reply), r.groundedOn);
 }
 
 /** Judge every reply the run recorded; a reply passes when every check passed and the judge gave the passing answer. */
-async function judgeAll(run: Run, judgeError: string | undefined): Promise<void> {
+async function judgeAll(judge: Judge, run: Run, judgeError: string | undefined): Promise<void> {
   for (const r of run.results) {
-    r.judge = await judgment(r, run.question(r), judgeError);
+    r.judge = await judgment(judge, r, run.question(r), judgeError);
     r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
   }
 }
@@ -204,6 +204,7 @@ export interface RunErrors { bodyError?: string; judgeError?: string; restoreErr
  */
 export async function runTest(test: string, body: (run: Run) => Promise<void>): Promise<number> {
   const run = new Run(test);
+  const judge = new Judge();
   const bodyError = await runBody(() => body(run));
   let judgeError: string | undefined;
   let restoreError: string | undefined;
@@ -211,9 +212,9 @@ export async function runTest(test: string, body: (run: Run) => Promise<void>): 
     // A judge that will not start abstains on every reply, so the run fails at once
     // instead of waiting out a timeout per question.
     judgeError = runScript('judge-up.sh', 'JUDGE ERROR');
-    await judgeAll(run, judgeError);
+    await judgeAll(judge, run, judgeError);
   } finally {
-    closeJudge();
+    judge.close();
     // A failed judge-down or restore must not throw away a run's verdicts: record
     // it, report as usual, and fail the run. The workflows run both again in an
     // always() step, which also covers a job that was cancelled or timed out.
