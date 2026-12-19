@@ -102,10 +102,15 @@ layer, read from the GGUF headers of the models on the K80 host:
 1. *CUDA graphs.* ggml-cuda keeps one graph per die and turns graphs off for good after 4
    consecutive re-captures (`ggml-cuda.cu:3786-3792`). The die that holds the CPU-expert layers
    runs k + 1 GPU splits a token, so it loses its graph, which gave `qwen3.6:35b` and the ornith
-   35B models +13 % decode (#577). llama.cpp `b12973`, which upstream ollama builds, looks a graph
-   up per key (`cuda_ctx->cuda_graph(graph_key)`, in the context of
-   `llama/compat-k80/1002-kepler-cuda-graphs.patch` on `ref/upstream-k80`). Backporting that keeps
-   one graph per split.
+   35B models +13 % decode (#577). llama.cpp `b12973`, which upstream ollama builds, caches a graph
+   per split for this very case, keyed by the address of the graph's first node
+   ([ggml-cuda.cu:877-901](https://github.com/ggml-org/llama.cpp/blob/b12973/ggml/src/ggml-cuda/ggml-cuda.cu#L877-L901),
+   [:3132-3134](https://github.com/ggml-org/llama.cpp/blob/b12973/ggml/src/ggml-cuda/ggml-cuda.cu#L3132-L3134), [common.cuh:1458-1466](https://github.com/ggml-org/llama.cpp/blob/b12973/ggml/src/ggml-cuda/common.cuh#L1458-L1466)).
+   That key relies on llama.cpp reusing one buffer for graph metadata. ollama37's Go engine
+   allocates a fresh ggml context for every forward and frees it after
+   (`ml/backend/ggml/ggml.go:800-819`), so its node addresses are not guaranteed to repeat. The
+   port should keep a few graphs per die and pick the one whose saved node properties match, as
+   today's one-graph check already compares them.
 2. *Threads.* Each CPU split creates and frees its own thread pool (#704), so k layers start up to
    7k threads a token. #704's persistent pool removes that.
 3. *Prefill copies* come from pageable memory (#706). Pinning the CPU-held experts speeds them.
@@ -142,8 +147,9 @@ persistent thread pool, and most at long context, where attention leaves the CPU
 1. On two dies (one board), load `ornith-1.5:35b-64k` at an 8K and a 48K+ context, and record the
    layers on the CPU, decode tok/s and prefill tok/s; run `GGML_SCHED_DEBUG` once to see the
    splits. This is the baseline every step below has to beat.
-2. Backport llama.cpp's per-key CUDA graph cache to the vendored ggml-cuda, and check that today's
-   models keep their decode speed.
+2. Give the vendored ggml-cuda a cache of a few CUDA graphs per die, chosen by matching node
+   properties rather than llama.cpp's first-node address, and check that today's models keep their
+   decode speed and that lfm2.5 gains (#577).
 3. Add the step-1 placement and planner with #704's persistent thread pool, and compare against
    the baseline at both contexts, by [porting-k80.md](../porting-k80.md).
 4. Log each layer's routed experts over a few sessions to measure the hit rate a profile-ranked
