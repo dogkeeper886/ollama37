@@ -34,6 +34,8 @@ export interface EvalCase {
   endpoint: Endpoint;
   /** The context window; /v1/messages cannot set one. */
   numCtx?: number;
+  /** A second user message, sent once the model answers the prompt. */
+  followUp?: string;
   graders: Grader[];
 }
 
@@ -115,10 +117,11 @@ export function loadCase(dir: string): EvalCase {
   // Temperature 0 and seed 0 make a repeat run the same run, so one is all a case gets.
   if (count(fields.runs, `${dir}/prompt.md: runs`, 1) !== 1) throw new Error(`${dir}/prompt.md: runs must be 1`);
   const env = (fields.env ?? {}) as Fields;
-  only(env, ['EVAL_ENDPOINT', 'EVAL_NUM_CTX'], `${dir}/prompt.md env`);
+  only(env, ['EVAL_ENDPOINT', 'EVAL_NUM_CTX', 'EVAL_FOLLOW_UP'], `${dir}/prompt.md env`);
   if (!isEndpoint(env.EVAL_ENDPOINT)) throw new Error(`${dir}/prompt.md: env.EVAL_ENDPOINT must name an endpoint, got ${JSON.stringify(env.EVAL_ENDPOINT)}`);
   const numCtx = env.EVAL_NUM_CTX === undefined ? undefined : Number(env.EVAL_NUM_CTX);
   if (numCtx !== undefined && !(Number.isInteger(numCtx) && numCtx > 0)) throw new Error(`${dir}/prompt.md: env.EVAL_NUM_CTX must be a positive integer`);
+  if (env.EVAL_FOLLOW_UP !== undefined && !(typeof env.EVAL_FOLLOW_UP === 'string' && env.EVAL_FOLLOW_UP.trim())) throw new Error(`${dir}/prompt.md: env.EVAL_FOLLOW_UP must be a message`);
 
   const graderDir = join(dir, 'graders');
   const graders = existsSync(graderDir)
@@ -135,6 +138,7 @@ export function loadCase(dir: string): EvalCase {
     allowedTools: fields.allowed_tools === undefined ? undefined : strings(fields.allowed_tools, `${dir}/prompt.md allowed_tools`),
     endpoint: env.EVAL_ENDPOINT,
     numCtx,
+    followUp: env.EVAL_FOLLOW_UP as string | undefined,
     graders,
   };
 }

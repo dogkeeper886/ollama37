@@ -1,7 +1,8 @@
 /**
  * What the server under test does on the GPU: the VRAM it holds per die (#542),
- * and the count of GPU launches it has dispatched (#660). The only code that
- * reaches its container (OLLAMA37_CONTAINER, default ollama37).
+ * the count of GPU launches it has dispatched (#660), and the prompt tokens each
+ * request prefilled, from its log (#707). The only code that reaches its container
+ * (OLLAMA37_CONTAINER, default ollama37).
  *
  * Whole-die usage would count another tenant's allocation on a shared host, so
  * VRAM rows are scoped to the server: the PIDs of its container, or -- when no
@@ -9,7 +10,7 @@
  * named ollama (weaker: a second ollama counts in). Returns nothing on a host
  * without nvidia-smi.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { config } from './config.js';
 
@@ -60,5 +61,31 @@ export async function launchCount(): Promise<number> {
     const now = readLaunchCount();
     if (now === last) return now;
     last = now;
+  }
+}
+
+/** Each `completion` line's prefill_tokens in the container's log since `since`, in order (docs/server-log-metrics.md). */
+function loggedPrefills(since: Date): number[] | undefined {
+  const r = spawnSync('docker', ['logs', '--since', since.toISOString(), CONTAINER], { encoding: 'utf8' });
+  if (r.status !== 0) return undefined;
+  return `${r.stdout}${r.stderr}`.split('\n').filter((l) => /\bmsg="?completion\b/.test(l))
+    .map((l) => Number(/\bprefill_tokens=(\d+)/.exec(l)?.[1] ?? NaN));
+}
+
+/**
+ * The prompt tokens the server actually prefilled for each of the last `requests`
+ * requests since `since`: the API counts the whole prompt, cached or not (#466), so
+ * only its log tells what the cache saved. Waits up to 5 s for a request's line to
+ * land. undefined without the container, or when the lines do not match the requests.
+ */
+export async function prefillCounts(since: Date, requests: number): Promise<number[] | undefined> {
+  for (let waited = 0; ; waited += 500) {
+    const lines = loggedPrefills(since);
+    if (!lines) return undefined;
+    if (lines.length >= requests || waited >= 5000) {
+      const last = lines.slice(-requests);
+      return last.length === requests && last.every(Number.isInteger) ? last : undefined;
+    }
+    await new Promise((r) => setTimeout(r, 500));
   }
 }

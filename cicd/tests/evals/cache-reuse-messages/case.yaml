@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: cache-reuse-messages
+description: A tool session on the Anthropic endpoint Claude Code calls reuses the server's cache, round after round and at a new message (#707).
+expected_outcome: |
+  The model calls list_test_suites twice with two arguments each, answers, then calls it
+  again for the follow-up message. Each request after the first prefills only what is new:
+  the call and its result after a tool round, or the last exchange and the new message
+  after a follow-up. The prefilled counts are the server's own, from its log.
+tags: [mcp, cache]

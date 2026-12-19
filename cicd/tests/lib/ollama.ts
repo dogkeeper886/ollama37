@@ -278,7 +278,9 @@ export interface AskedCall { id: string; name: string; arguments: Record<string,
 /** One round: what the server prefilled and decoded, why it stopped, and what came back. */
 export interface Round {
   round: number;
-  /** Tokens prefilled this round: prompt_eval_count, or input_tokens on /v1/messages. */
+  /** Which user message this round answers: 1 for the prompt, 2 for the follow-up. */
+  userTurn: number;
+  /** The whole prompt, cached or not (#466): prompt_eval_count, or input_tokens on /v1/messages. */
   promptTokens: number;
   outputTokens: number;
   doneReason: string;
@@ -304,32 +306,39 @@ export interface RoundOptions {
   maxTokens?: number;
 }
 
-/** One endpoint's side of a conversation: ask with the history so far, then add the turn and its tool results. */
+/** One endpoint's side of a conversation: ask with the history so far, then add the turn and its tool results, or a new user message. */
 interface Talk {
-  ask(): Promise<{ round: Omit<Round, 'round'>; lines: string[] }>;
+  ask(): Promise<{ round: Omit<Round, 'round' | 'userTurn'>; lines: string[] }>;
   reply(results: { call: AskedCall; result: ToolResult }[]): void;
+  say(text: string): void;
 }
 
 /**
- * Ask `text` on `endpoint`, streamed, and run each tool call on `menu` until the
- * model answers without one or `maxRounds` pass. With no menu, one round with no
- * tools. A failed request ends the conversation as a round with `error`; nothing
- * here throws for what the server did.
+ * Ask `texts[0]` on `endpoint`, streamed, and run each tool call on `menu` until the
+ * model answers without one; then ask the next text, until none is left or `maxRounds`
+ * pass. With no menu, one round with no tools. A failed request ends the conversation
+ * as a round with `error`; nothing here throws for what the server did.
  */
-export async function toolRounds(model: string, endpoint: Endpoint, text: string, menu: Menu | undefined, o: RoundOptions): Promise<Transcript> {
-  const talk = endpoint === '/v1/messages' ? messagesTalk(model, text, menu?.tools, o) : chatTalk(model, text, menu?.tools, o);
+export async function toolRounds(model: string, endpoint: Endpoint, texts: string[], menu: Menu | undefined, o: RoundOptions): Promise<Transcript> {
+  const talk = endpoint === '/v1/messages' ? messagesTalk(model, texts[0], menu?.tools, o) : chatTalk(model, texts[0], menu?.tools, o);
   const t: Transcript = { rounds: [], calls: [], stream: [] };
+  let userTurn = 1;
   for (let round = 1; round <= o.maxRounds; round++) {
     let asked: Awaited<ReturnType<Talk['ask']>>;
     try {
       asked = await talk.ask();
     } catch (e) {
-      t.rounds.push({ round, promptTokens: 0, outputTokens: 0, doneReason: '', content: '', thinking: '', toolCalls: [], error: errorText(e) });
+      t.rounds.push({ round, userTurn, promptTokens: 0, outputTokens: 0, doneReason: '', content: '', thinking: '', toolCalls: [], error: errorText(e) });
       break;
     }
-    t.rounds.push({ round, ...asked.round });
+    t.rounds.push({ round, userTurn, ...asked.round });
     t.stream.push(...asked.lines);
-    if (!menu || asked.round.toolCalls.length === 0) break;
+    if (!menu) break;
+    if (asked.round.toolCalls.length === 0) {
+      if (userTurn >= texts.length) break;
+      talk.say(texts[userTurn++]);
+      continue;
+    }
     const results: { call: AskedCall; result: ToolResult }[] = [];
     for (const call of asked.round.toolCalls) {
       const result = await menu.call(call.name, call.arguments);
@@ -369,6 +378,9 @@ function chatTalk(model: string, text: string, tools: Tool[] | undefined, o: Rou
     reply(results) {
       messages.push(turn, ...results.map(({ result }): Message => ({ role: 'tool', content: result.content, tool_name: result.name })));
     },
+    say(text) {
+      messages.push(turn, { role: 'user', content: text });
+    },
   };
 }
 
@@ -381,6 +393,16 @@ function messagesTalk(model: string, text: string, tools: Tool[] | undefined, o:
   const anthropicTools = tools?.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }));
   let blocks: Block[] = [];
   const inputOf = (b: Block): Record<string, unknown> => argsOf(b.input || '{}');
+  /** The last turn as a client sends it back: its thinking, text and calls. */
+  const assistant = () => ({
+    role: 'assistant',
+    content: blocks.flatMap((b): object[] =>
+      b.type === 'thinking' ? [{ type: 'thinking', thinking: b.thinking, signature: b.signature }]
+      : b.type === 'text' ? (b.text ? [{ type: 'text', text: b.text }] : [])
+      : b.type === 'tool_use' ? [{ type: 'tool_use', id: b.id, name: b.name, input: inputOf(b) }]
+      : [],
+    ),
+  });
   return {
     async ask() {
       const body = JSON.stringify({
@@ -434,14 +456,11 @@ function messagesTalk(model: string, text: string, tools: Tool[] | undefined, o:
       };
     },
     reply(results) {
-      const content = blocks.flatMap((b): object[] =>
-        b.type === 'thinking' ? [{ type: 'thinking', thinking: b.thinking, signature: b.signature }]
-        : b.type === 'text' ? (b.text ? [{ type: 'text', text: b.text }] : [])
-        : b.type === 'tool_use' ? [{ type: 'tool_use', id: b.id, name: b.name, input: inputOf(b) }]
-        : [],
-      );
-      messages.push({ role: 'assistant', content });
+      messages.push(assistant());
       messages.push({ role: 'user', content: results.map(({ call, result }) => ({ type: 'tool_result', tool_use_id: call.id, content: result.content, ...(result.isError ? { is_error: true } : {}) })) });
+    },
+    say(text) {
+      messages.push(assistant(), { role: 'user', content: text });
     },
   };
 }

@@ -144,12 +144,28 @@ export function schemaErrors(args: Record<string, unknown>, schema: { properties
 export const toolsInPrompt = (withTools: number | undefined, without: number | undefined, tools: number): boolean | null =>
   withTools && without ? withTools - without >= 10 * tools : null;
 
+/** Tokens a request may re-read at the end of the last prompt: its generation prompt can render differently once answered. */
+const RERENDER_SLACK = 16;
+
+/** A request's reuse: the whole prompt, what the server prefilled of it, and the most it may prefill. */
+export interface Reuse { round: number; promptTokens: number; prefilled?: number; limit?: number }
+
 /**
- * Each round after the first prefilled fewer tokens than the first did, so the
- * earlier turns came from the cache and only the new turn was read (#707). A cache
- * miss re-reads the whole prompt, tool menu included, which is at least as long as
- * round 1. That holds only while the menu is the bulk of round 1, so it is not
- * measured (null) when the menu did not reach the prompt, or with no second round.
+ * Each request after the first prefilled only what is new (#707): its prompt beyond
+ * the previous request's, or, at a new user message, beyond the request that carried
+ * the previous one, because a template may drop that exchange's thinking (#624,
+ * docs/server-log-metrics.md). `prefilled` is the server's own count, from its log:
+ * the API counts the whole prompt, cached or not (#466). Not measured (null) with no
+ * second request or a missing count.
  */
-export const newTurnOnly = (prefills: number[], menuInPrompt: boolean | null): boolean | null =>
-  prefills.length < 2 || menuInPrompt !== true ? null : prefills.slice(1).every((p) => p < prefills[0]);
+export function newTurnOnly(rounds: { round: number; userTurn: number; promptTokens: number; prefilled?: number }[]): { pass: boolean | null; reuse: Reuse[] } {
+  const reuse: Reuse[] = rounds.map((r, i) => {
+    if (i === 0) return { round: r.round, promptTokens: r.promptTokens, prefilled: r.prefilled };
+    const prev = rounds[i - 1];
+    const base = r.userTurn === prev.userTurn ? prev : rounds.find((x) => x.userTurn === prev.userTurn)!;
+    return { round: r.round, promptTokens: r.promptTokens, prefilled: r.prefilled, limit: r.promptTokens - base.promptTokens + RERENDER_SLACK };
+  });
+  const later = reuse.slice(1);
+  const pass = later.length === 0 || later.some((r) => r.prefilled === undefined) ? null : later.every((r) => r.prefilled! <= r.limit!);
+  return { pass, reuse };
+}

@@ -54,12 +54,12 @@ runTest('models', body)
 | 02 | the tools are rendered into the prompt with the model's own chat format | #366, #595 |
 | 03 | generation is stopped at the tool call with the model's end-of-call token | #600 |
 | 04 | the thinking block is closed with a turn that goes from thinking straight to a tool call on `/v1/messages` | #605 |
-| 05 | only the new turn is prefilled with each round after a tool call | #555, #624 |
+| 05 | only the new turn is prefilled with each round after a tool call, by the server's own count in its log | #555, #624 |
 | 06 | the tool call is returned in `tool_calls` with no call text left in the content | |
 | 07 | the thinking is kept out of the answer with a thinking model | #595 |
 | 08 | the arguments are typed as the tool's schema declares with each tool call | |
 
-`list-projects-chat` runs on `/api/chat` and `list-projects-messages` on `/v1/messages`. Both offer TestLink's 11 read-only tools, because all 30 overflow the 4,096-token window `/v1/messages` runs at.
+`list-projects-chat` runs on `/api/chat` and `list-projects-messages` on `/v1/messages`, with graders 01–04 and 06–08. `cache-reuse-messages` runs 05 on its own session: two calls with two arguments each, an answer, then a follow-up message that re-renders both calls (#555) and the earlier thinking (#624). The API counts the whole prompt, cached or not (#466), so the runner reads what each request prefilled from the server container's `completion` log lines (`docs/server-log-metrics.md`); without the container, 05 is not measured and fails. All three cases offer TestLink's 11 read-only tools, because all 30 overflow the 4,096-token window `/v1/messages` runs at.
 
 ## Run it
 

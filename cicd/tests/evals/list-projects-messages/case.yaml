@@ -4,6 +4,5 @@ description: A ported model's tool path through the server on the Anthropic endp
 expected_outcome: |
   The server accepts the tool menu, renders it into the model's prompt, stops at the
   model's call to list_projects and returns it in tool_calls with arguments of the
-  schema's types; the next round prefills only the new turn; no call text, control
-  token or thinking is left in the content. Every content block in the stream closes before the next opens.
+  schema's types; no call text, control token or thinking is left in the content. Every content block in the stream closes before the next opens.
 tags: [mcp, tool-path]

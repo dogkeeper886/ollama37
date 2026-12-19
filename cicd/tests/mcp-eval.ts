@@ -6,12 +6,13 @@
  * Each case under evals/ (Claude Code's plugin eval schema 1.1, lib/evalcase.ts) runs
  * once per model, on a fresh load: first the question alone, for the prompt's size
  * without tools, then the conversation with the TestLink tool menu, streamed, on the
- * case's endpoint. The runner saves what happened to results/mcp-eval/<model>/<case>/,
+ * case's endpoint, with the case's follow-up message once the model answers. The runner saves what happened to results/mcp-eval/<model>/<case>/,
  * and each grader reads it:
  *
  *   show.json        /api/show: capabilities, renderer, parser, whether the template uses .Tools
- *   rounds.json      each round's prefill, output, stop reason, content, thinking and calls,
- *                    plus two comparisons (lib/check.ts): toolsInPrompt, newTurnOnly
+ *   rounds.json      each round's whole prompt and what the server prefilled of it (from its
+ *                    log), output, stop reason, content, thinking and calls, plus two
+ *                    comparisons (lib/check.ts): toolsInPrompt, newTurnOnly
  *   tool_calls.json  each call, its arguments, where they break the tool's schema, its result
  *   stream.jsonl     the raw stream, one chunk or event per line
  *   grading.json     each grader's verdict and evidence
@@ -27,6 +28,7 @@ import { forEachModel, withYieldedGpu } from './lib/run.js';
 import { Menu } from './lib/mcp.js';
 import { mcpServers } from './lib/config.js';
 import { newTurnOnly, schemaErrors, toolsInPrompt } from './lib/check.js';
+import { prefillCounts } from './lib/gpu.js';
 import { loadCases, type EvalCase } from './lib/evalcase.js';
 import { grade } from './lib/graders.js';
 import { evalReport, publish, type EvalRow } from './lib/report.js';
@@ -55,10 +57,14 @@ async function runCase(model: string, c: EvalCase, show: ModelShow, all: Menu): 
 
   // A fresh load per case: the cache holds nothing from an earlier case to make a round look cached.
   await unload(model);
-  const alone = await toolRounds(model, c.endpoint, c.prompt, undefined, { ...o, maxRounds: 1, maxTokens: 1 });
-  const t = await toolRounds(model, c.endpoint, c.prompt, menu, o);
+  const alone = await toolRounds(model, c.endpoint, [c.prompt], undefined, { ...o, maxRounds: 1, maxTokens: 1 });
+  const since = new Date();
+  const t = await toolRounds(model, c.endpoint, [c.prompt, ...(c.followUp ? [c.followUp] : [])], menu, o);
 
   const answered = t.rounds.filter((r) => !r.error);
+  const prefilled = await prefillCounts(since, answered.length);
+  const rounds = answered.map((r, i) => ({ ...r, prefilled: prefilled?.[i] }));
+  const reuse = newTurnOnly(rounds);
   const schemaOf = (name: string) => menu.tools.find((x) => x.function.name === name)?.function.parameters ?? {};
   const menuInPrompt = toolsInPrompt(answered[0]?.promptTokens, alone.rounds[0]?.error ? undefined : alone.rounds[0]?.promptTokens, menu.tools.length);
   json(dir, 'show.json', { model, ...show });
@@ -68,8 +74,9 @@ async function runCase(model: string, c: EvalCase, show: ModelShow, all: Menu): 
     promptTokensWithoutTools: alone.rounds[0]?.promptTokens,
     withoutToolsError: alone.rounds[0]?.error,
     toolsInPrompt: menuInPrompt,
-    newTurnOnly: newTurnOnly(answered.map((r) => r.promptTokens), menuInPrompt),
-    rounds: t.rounds,
+    newTurnOnly: reuse.pass,
+    reuse: reuse.reuse,
+    rounds: [...rounds, ...t.rounds.filter((r) => r.error)],
   });
   json(dir, 'tool_calls.json', t.calls.map((x) => ({
     round: x.round,
