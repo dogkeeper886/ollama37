@@ -1,7 +1,7 @@
 {
   "name": "ollama37-ci",
   "version": "3.0.0",
-  "description": "ollama37 CI tests: models, throughput, mcp (#542)",
+  "description": "ollama37 CI tests: models, throughput, launches, mcp-eval (#542)",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,6 @@
     "models": "tsx models.ts",
     "throughput": "tsx throughput.ts",
     "launches": "tsx launches.ts",
-    "mcp": "tsx mcp.ts",
     "mcp-eval": "tsx mcp-eval.ts"
   },
   "engines": {

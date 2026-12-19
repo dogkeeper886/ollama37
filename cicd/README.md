@@ -1,6 +1,6 @@
 # cicd
 
-Before an image ships, CI answers one question: does this build still produce language on a K80? Three tests ask it, and every model reply they get goes through one call path that checks it and has the agent judge read it. A reply nobody read cannot pass, and "0 failed" means every reply was checked and judged (#542).
+Before an image ships, CI answers one question: does this build still produce language on a K80? Two tests ask it, models and throughput, and every model reply they get goes through one call path that checks it and has the agent judge read it. A reply nobody read cannot pass, and "0 failed" means every reply was checked and judged (#542).
 
 ## Layers
 
@@ -42,7 +42,6 @@ runTest('models', body)
 | `short-answer` | models | `broken`: "Is this text garbage, crash output, or words in random order?" (passes on no) |
 | `image`, `audio` (gemma4:12b), `time-tool` (qwen3.8:27b) | models | `broken`, `grounded` |
 | `speech-rewrite`, `farewell-summary` | throughput | `broken` |
-| `tool-call` | mcp | `grounded`: "Does this answer use the result?" (passes on yes) |
 
 ## The MCP test as eval cases
 
@@ -68,7 +67,6 @@ From `cicd/tests/` after `npm ci`:
 ```bash
 npx tsx models.ts --models "gemma3:4b"                  # one model = an inference test
 npx tsx throughput.ts --models "gemma3:4b" [--prompt farewell-summary]
-npx tsx mcp.ts --models "qwen3.8:27b"
 npx tsx mcp-eval.ts --models "gemma4:26b"              # TestLink must answer; no judge
 npx tsx launches.ts --models "gemma3:4b" [--update]       # needs ../scripts/launch-count.sh on; no judge
 ../scripts/canary.sh                                    # the judge still catches garbage
@@ -88,7 +86,7 @@ In CI:
 | `test-models.yml` (Models) | every model; one model is an inference test |
 | `test-launches.yml` (Launches) | GPU launches per decoded token against `launches.json`, on the K80 only |
 | `test-mcp-eval.yml` (MCP eval) | the eval cases above, per model |
-| `test-throughput.yml`, `test-mcp.yml`, `test-mcp-eval.yml`, `test-launches.yml` | run on their own, outside the pipeline |
+| `test-throughput.yml`, `test-mcp-eval.yml`, `test-launches.yml` | run on their own, outside the pipeline |
 
 ## The host decides the server under test
 

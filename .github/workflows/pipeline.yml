@@ -3,7 +3,7 @@ name: Build + Test Pipeline
 # Build the image, deploy it, prove the judge still catches garbage, then test
 # every model (#542). Each job runs only when the one before it passed, so a broken
 # image is never tested and a broken judge never grades a run. Throughput, MCP and
-# launches run on their own (test-throughput.yml, test-mcp.yml, test-launches.yml).
+# launches run on their own (test-throughput.yml, test-mcp-eval.yml, test-launches.yml).
 
 on:
   workflow_dispatch:
