@@ -52,8 +52,8 @@ export interface Result<M extends Metrics = Metrics> {
   /** The judge's answer that passes the reply (prompts.yaml). */
   judgePass: 'yes' | 'no';
   reply: Reply;
-  /** `content` is the script check generate() ran; a test may add its own (never remove). */
-  checks: { content: Verdict } & { [K in Exclude<CheckName, 'content'>]?: Verdict };
+  /** `content` is the script check generate() ran, and no one can replace it; a test may add its own. */
+  checks: { readonly content: Verdict } & { [K in Exclude<CheckName, 'content'>]?: Verdict };
   metrics: M;
   /** What the reply must rest on, for a grounded judge: the tool result the model was given. */
   groundedOn?: string;
@@ -70,24 +70,39 @@ type Recorded<M extends Metrics> = Omit<Result<M>, 'checks' | 'judge' | 'pass'> 
  * body, so a reply can only be recorded into a run that will judge it.
  */
 class Run {
-  readonly results: Result[] = [];
+  private readonly recorded: Result[] = [];
+  private readonly failed: { model: string; error: string }[] = [];
   /** Each reply's judge question, and whether it checks the reply against a tool result. */
-  readonly questions = new Map<Result, { template: string; grounded: boolean }>();
-  readonly errors: { model: string; error: string }[] = [];
+  private readonly questions = new Map<Result, { template: string; grounded: boolean }>();
   constructor(readonly test: string) {}
+
+  /** The replies recorded so far: only record() adds one. */
+  get results(): readonly Result[] {
+    return this.recorded;
+  }
+
+  /** The models that threw: only fail() adds one. */
+  get errors(): readonly { model: string; error: string }[] {
+    return this.failed;
+  }
+
+  /** The judge question a recorded reply goes to. */
+  question(r: Result): { template: string; grounded: boolean } {
+    return this.questions.get(r)!;
+  }
 
   /** Called by generate() and converse() with the reply. */
   record<M extends Metrics>(r: Recorded<M>): Result<M> {
     const { judgeTemplate, grounded, check, ...rest } = r;
     const result: Result<M> = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
-    this.results.push(result);
+    this.recorded.push(result);
     this.questions.set(result, { template: judgeTemplate, grounded });
     return result;
   }
 
   /** A model that threw: it fails the run. */
   fail(model: string, error: string): void {
-    this.errors.push({ model, error });
+    this.failed.push({ model, error });
   }
 }
 export type { Run };
@@ -162,7 +177,7 @@ async function judgment(r: Result, question: { template: string; grounded: boole
 /** Judge every reply the run recorded; a reply passes when every check passed and the judge gave the passing answer. */
 async function judgeAll(run: Run, judgeError: string | undefined): Promise<void> {
   for (const r of run.results) {
-    r.judge = await judgment(r, run.questions.get(r)!, judgeError);
+    r.judge = await judgment(r, run.question(r), judgeError);
     r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
   }
 }
