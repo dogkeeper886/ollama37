@@ -89,7 +89,7 @@ export async function offload(model: string): Promise<number> {
  * request will -- otherwise the first request reloads the model at a new size.
  */
 export async function load(model: string, name: string, opts: GenerateOptions = {}): Promise<void> {
-  const options = { ...prompt(name).options, ...(opts.options ?? {}) };
+  const options = optionsFor(prompt(name), opts);
   await withLoadRetry(() => client.generate({ model, prompt: '', stream: false, options }));
 }
 
@@ -134,6 +134,9 @@ export interface GenerateOptions {
   options?: Record<string, unknown>;
 }
 
+/** A request's options: the prompt's own, with the caller's over them. */
+const optionsFor = (p: Prompt, opts: GenerateOptions): Record<string, unknown> => ({ ...p.options, ...(opts.options ?? {}) });
+
 const perSec = (count?: number, ns?: number) => (count && ns ? +(count / (ns / 1e9)).toFixed(2) : 0);
 
 /** The prompt's image or audio clip, base64, for the request's `images` field. */
@@ -145,7 +148,7 @@ async function media(p: Prompt): Promise<string[] | undefined> {
 /** Send the named prompt to `model`, check the reply, and record it in `run` for the judge. */
 export async function generate(run: Run, model: string, name: string, opts: GenerateOptions = {}): Promise<Result> {
   const p = prompt(name);
-  const options = { ...p.options, ...(opts.options ?? {}) };
+  const options = optionsFor(p, opts);
   const images = await media(p);
   const res: GenerateResponse = await withLoadRetry(() =>
     client.generate({ model, prompt: p.text, stream: false, options, ...(images ? { images } : {}) }),
@@ -230,7 +233,7 @@ async function toolLoop(model: string, text: string, menu: Menu, options: Record
  */
 export async function converse(run: Run, model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result<ChatMetrics>> {
   const p = prompt(name);
-  const options = { ...p.options, ...(opts.options ?? {}) };
+  const options = optionsFor(p, opts);
   const maxRounds = opts.maxRounds ?? 5;
   const { answer, calls, results, usage } = await toolLoop(model, p.text, menu, options, maxRounds);
   const { inTokens, outTokens, evalNs, maxPrompt, rounds, saturated } = usage;
