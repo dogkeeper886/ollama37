@@ -49,8 +49,11 @@ interface File { prompts: Record<string, Entry>; judges: Record<string, Judge>; 
 
 const FILE = settings.promptsFile;
 
+/** Where a judge question takes the reply, and the tool result a grounded judge checks it against. */
+export const PLACEHOLDER = { reply: '{reply}', result: '{result}' } as const;
+
 /** A judge question that checks a reply against a tool result: it has a place for one. */
-const isGrounded = (question: string): boolean => question.includes('{result}');
+const isGrounded = (question: string): boolean => question.includes(PLACEHOLDER.result);
 
 function load(): File {
   const f = parse(readFileSync(FILE, 'utf-8')) as File;
@@ -59,7 +62,7 @@ function load(): File {
   if (typeof f.warmup !== 'string' || !f.warmup.trim()) bad('needs `warmup`, the judge\'s throwaway first question');
   for (const [name, j] of Object.entries(f.judges)) {
     if (j?.pass !== 'yes' && j?.pass !== 'no') bad(`judge "${name}" needs pass: "yes" or "no"`);
-    if (!j.question?.includes('{reply}')) bad(`judge "${name}" has no {reply}`);
+    if (!j.question?.includes(PLACEHOLDER.reply)) bad(`judge "${name}" has no ${PLACEHOLDER.reply}`);
   }
   for (const [name, e] of Object.entries(f.prompts)) {
     const sources = [e.text, e.text_file].filter((x) => x !== undefined).length;

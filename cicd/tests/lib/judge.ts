@@ -27,7 +27,7 @@ import {
   type RequestPermissionRequest,
   type RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
-import { warmupQuestion } from './prompts.js';
+import { PLACEHOLDER, warmupQuestion } from './prompts.js';
 import { config, inheritedEnv } from './config.js';
 import { errorText } from './errors.js';
 
@@ -225,7 +225,7 @@ export class Judge {
     // shown" as "absent from the result".
     const cut = (s: string, limit: number) =>
       s.length > limit ? `${s.slice(0, limit)}... (cut here; the full text is ${s.length} characters)` : s;
-    const question = template.replaceAll('{reply}', cut(reply, REPLY_LIMIT)).replaceAll('{result}', cut(result, RESULT_LIMIT));
+    const question = template.replaceAll(PLACEHOLDER.reply, cut(reply, REPLY_LIMIT)).replaceAll(PLACEHOLDER.result, cut(result, RESULT_LIMIT));
     if (!this.agent) {
       this.cwd ??= mkdtempSync(join(tmpdir(), 'ollama37-judge-'));
       this.agent = new Agent(this.cwd);
