@@ -18,16 +18,14 @@
  * with launches.json → unload. --update writes the measured counts back to
  * launches.json. The test reads no model text, so nothing is judged.
  */
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countedRequest, ensureModel, unload } from './lib/ollama.js';
 import { modelsArg } from './lib/args.js';
 import { publish } from './lib/report.js';
+import { launchCount } from './lib/gpu.js';
 
-const CONTAINER = process.env.OLLAMA37_CONTAINER ?? 'ollama37';
-const FILE = process.env.OLLAMA37_LAUNCH_FILE ?? '/tmp/ollama37-launches';
 const BASELINE = resolve(dirname(fileURLToPath(import.meta.url)), 'launches.json');
 // a numbered list keeps a raw continuation going: a model that stops before SHORT tokens leaves nothing to subtract.
 // LONG stays at 30 because the server cuts a reply that repeats one token more than 30 times in a row
@@ -36,35 +34,13 @@ const PROMPT = 'One hundred facts about lighthouses, numbered:\n\n1.';
 const SHORT = 8;
 const LONG = 30;
 
-function readOnce(): number {
-  let text: string;
-  try {
-    text = execFileSync('docker', ['exec', CONTAINER, 'cat', FILE], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    if (!existsSync(FILE)) throw new Error(`no launch count in container ${CONTAINER} or at ${FILE}: is GGML_CUDA_LAUNCH_COUNT set?`);
-    text = readFileSync(FILE, 'utf8');
-  }
-  return Number(text.trim());
-}
-
-/** The count once it stops moving: a request may answer before its last graph is counted. */
-async function count(): Promise<number> {
-  let last = readOnce();
-  for (;;) {
-    await new Promise((r) => setTimeout(r, 500));
-    const now = readOnce();
-    if (now === last) return now;
-    last = now;
-  }
-}
-
 async function launchesPerToken(model: string): Promise<number> {
   await countedRequest(model, PROMPT, SHORT);
-  const c0 = await count();
+  const c0 = await launchCount();
   const n0 = await countedRequest(model, PROMPT, SHORT);
-  const c1 = await count();
+  const c1 = await launchCount();
   const n1 = await countedRequest(model, PROMPT, LONG);
-  const c2 = await count();
+  const c2 = await launchCount();
   if (c1 <= c0 || c2 <= c1) throw new Error(`launch count did not grow (${c0}, ${c1}, ${c2}): did the runner restart?`);
   if (!Number.isInteger(n0) || !Number.isInteger(n1)) throw new Error(`a reply carried no token count (${n0}, ${n1}): did the server cut it?`);
   if (n1 <= n0) throw new Error(`decoded ${n1} tokens on the long request, ${n0} on the short one`);
