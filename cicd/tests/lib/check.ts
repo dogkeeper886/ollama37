@@ -9,7 +9,7 @@
  * goes on to it. The rest check a reply's tool calls, where its weights sit on the
  * GPU, its context window, and a model's launches per token against its baseline.
  */
-import { DIE_MIB, type DieUsage } from './gpu.js';
+import type { DieUsage } from './gpu.js';
 import type { ToolResult } from './mcp.js';
 
 export interface Reply {
@@ -74,6 +74,9 @@ export function toolCalls(calls: ToolCall[], results: ToolResult[], required: Re
     : failed.length ? { pass: false, reason: `tool returned an error: ${failed.join(', ')}` }
     : { pass: true, reason: calls.map((c) => c.name).join(', ') };
 }
+
+/** One die's memory: a K80 die unless OLLAMA37_DIE_MIB says otherwise. */
+const DIE_MIB = Number(process.env.OLLAMA37_DIE_MIB ?? 11441);
 
 /**
  * Share of a die a model may fill before one more die is expected rather than
