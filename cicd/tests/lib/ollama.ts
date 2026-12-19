@@ -101,8 +101,9 @@ export async function loadDefault(model: string, options: GenerateOptions['optio
 /**
  * A raw greedy request for numPredict tokens that returns only how many it decoded, no text,
  * for a test that counts what the server does rather than what the model says (launches.ts).
+ * Undefined when the reply carries no count, as when the server cut it.
  */
-export async function countedRequest(model: string, prompt: string, numPredict: number): Promise<number> {
+export async function countedRequest(model: string, prompt: string, numPredict: number): Promise<number | undefined> {
   const r = await client.generate({ model, prompt, raw: true, stream: false, options: { temperature: 0, top_k: 1, seed: 1, num_predict: numPredict } });
   return r.eval_count;
 }

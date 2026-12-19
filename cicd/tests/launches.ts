@@ -42,7 +42,7 @@ async function launchesPerToken(model: string): Promise<number> {
   const n1 = await countedRequest(model, PROMPT, LONG);
   const c2 = await launchCount();
   if (c1 <= c0 || c2 <= c1) throw new Error(`launch count did not grow (${c0}, ${c1}, ${c2}): did the runner restart?`);
-  if (!Number.isInteger(n0) || !Number.isInteger(n1)) throw new Error(`a reply carried no token count (${n0}, ${n1}): did the server cut it?`);
+  if (n0 === undefined || n1 === undefined || !Number.isInteger(n0) || !Number.isInteger(n1)) throw new Error(`a reply carried no token count (${n0}, ${n1}): did the server cut it?`);
   if (n1 <= n0) throw new Error(`decoded ${n1} tokens on the long request, ${n0} on the short one`);
   return ((c2 - c1) - (c1 - c0)) / (n1 - n0);
 }
