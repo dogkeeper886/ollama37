@@ -18,13 +18,14 @@ else
   echo "ok    only lib/ollama.ts calls the model"
 fi
 
-# A test script sends prompts by name. Prompt or judge text in one -- a question
+# A test script sends prompts by name (mcp-eval.ts sends evals/<case>/prompt.md).
+# Prompt or judge text in one -- a question
 # (a word straight before "?", then a space or a closing quote; a ternary has a
 # space before its "?", an optional field a colon after it), "yes or no", or an
 # instruction like "Reply with ..." -- means
 # text escaped prompts.yaml. `??` and `?.` are operators, removed from each line
 # before the search so a prompt sharing a line with one is still found.
-offenders=$(grep -nE '.' models.ts throughput.ts mcp.ts lib/*.ts \
+offenders=$(grep -nE '.' models.ts throughput.ts mcp.ts mcp-eval.ts lib/*.ts \
   | grep -v '^lib/prompts.ts:' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*|/\*)' \
   | sed -E 's/\?\?|\?\././g' \
   | grep -E "[[:alnum:]]\?([[:space:]]|['\"\`])|yes or no|['\"\`](Reply|Answer|Respond) with" )

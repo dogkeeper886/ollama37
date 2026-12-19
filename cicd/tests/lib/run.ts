@@ -221,6 +221,16 @@ export interface RunErrors { bodyError?: string; judgeError?: string; restoreErr
  * Run a test start to finish, as the diagram above shows, and return its exit code:
  * 1 when anything failed or nothing was recorded. The script exits with it.
  */
+/**
+ * For a test with no judge (mcp-eval.ts, #707): yield the GPU, run the body, give
+ * the GPU back. Errors come back rather than throw, so the report still goes out.
+ */
+export async function withYieldedGpu(body: () => Promise<void>): Promise<{ bodyError?: string; restoreError?: string }> {
+  const bodyError = await runBody(body);
+  const restoreError = runScript('gpu-restore.sh', 'RESTORE ERROR');
+  return { bodyError, restoreError };
+}
+
 export async function runTest(test: string, body: (run: Run) => Promise<void>): Promise<number> {
   const run = new Run(test);
   const judge = new Judge();

@@ -9,6 +9,13 @@ import { arg } from './args.js';
 import { config } from './config.js';
 import { readable } from './check.js';
 import type { Run, RunErrors, Tally } from './run.js';
+import type { Grading } from './graders.js';
+
+/** One model's run of one eval case (#707): its grading, or the error that stopped it. */
+export interface EvalRow { model: string; case: string; grading?: Grading; error?: string }
+
+/** What can fail an eval run besides a grader: TestLink before any model, the run itself, the GPU restore. */
+export interface EvalErrors { precondition?: string; bodyError?: string; restoreError?: string }
 
 /** One model's row in the launches report. */
 export interface LaunchRow { model: string; measured?: number; baseline?: number; verdict: string; pass: boolean }
@@ -77,4 +84,33 @@ export function launchesReport(rows: LaunchRow[]): Report {
     '',
   ].join('\n');
   return { md, json: { test: 'launches', failed, results: rows }, exitCode: exitCode(failed, rows.length) };
+}
+
+/** The mcp-eval report (#707); its table has the counts, then one row per model and case with the checks it failed. */
+export function evalReport(rows: EvalRow[], { precondition, bodyError, restoreError }: EvalErrors): Report {
+  const failed = rows.filter((r) => r.error || !r.grading || r.grading.summary.pass_rate < 1).length;
+  const cell = (s: string) => s.replace(/\s+/g, ' ').replace(/\|/g, '\\|').slice(0, 200);
+  const md = [
+    '## mcp-eval',
+    '',
+    `**${new Set(rows.map((r) => r.model)).size} model(s), ${rows.length} case run(s), ${failed} failed**`,
+    '',
+    '| Model | Case | Passed | Failed checks |',
+    '|---|---|---|---|',
+    ...rows.map((r) => {
+      if (r.error || !r.grading) return `| ${r.model} | ${r.case} | — | error: ${cell(r.error ?? 'not graded')} |`;
+      const { passed, total } = r.grading.summary;
+      const misses = r.grading.expectations.filter((e) => !e.passed).map((e) => `${e.id}: ${e.evidence}`).join('; ');
+      return `| ${r.model} | ${r.case} | ${passed}/${total} | ${cell(misses) || '—'} |`;
+    }),
+    ...(precondition ? ['', `TestLink did not answer, so no model ran: ${precondition}`] : []),
+    ...(bodyError ? ['', `Run error: ${bodyError}`] : []),
+    ...(restoreError ? ['', `GPU restore failed: ${restoreError}`] : []),
+    '',
+  ].join('\n');
+  return {
+    md,
+    json: { test: 'mcp-eval', failed, results: rows, precondition, bodyError, restoreError },
+    exitCode: exitCode(failed, rows.length, precondition, bodyError, restoreError),
+  };
 }

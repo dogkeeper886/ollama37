@@ -112,3 +112,44 @@ export function launches(measured: number, base: number | undefined): Verdict {
   if (measured < base) return { pass: true, reason: `${base - measured} fewer per token: run with --update to lower the baseline` };
   return { pass: true, reason: 'matches the baseline' };
 }
+
+/** A JSON Schema type as the tool's inputSchema names it. */
+type SchemaProperty = { type?: string | string[] };
+
+/** The JSON type of a value, as JSON Schema names it. */
+const jsonType = (v: unknown): string =>
+  v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v === 'number' ? 'number' : typeof v;
+
+/**
+ * Where a call's arguments break the tool's schema (#707): each required argument
+ * missing, and each typed argument of another JSON type (an integer counts as a
+ * number). An argument the schema does not type is not compared.
+ */
+export function schemaErrors(args: Record<string, unknown>, schema: { properties?: Record<string, SchemaProperty>; required?: string[] }): string[] {
+  const errors = (schema.required ?? []).filter((k) => !(k in args)).map((k) => `${k}: missing`);
+  for (const [k, v] of Object.entries(args)) {
+    const want = schema.properties?.[k]?.type;
+    if (want === undefined) continue;
+    const wanted = Array.isArray(want) ? want : [want];
+    const got = jsonType(v);
+    if (!wanted.includes(got) && !(got === 'integer' && wanted.includes('number'))) errors.push(`${k}: ${got}, the schema says ${wanted.join(' or ')}`);
+  }
+  return errors;
+}
+
+/**
+ * The tool menu reached the prompt (#707): round 1 prefilled at least 10 tokens per
+ * tool more than the question alone did. Null when either count is missing.
+ */
+export const toolsInPrompt = (withTools: number | undefined, without: number | undefined, tools: number): boolean | null =>
+  withTools && without ? withTools - without >= 10 * tools : null;
+
+/**
+ * Each round after the first prefilled fewer tokens than the first did, so the
+ * earlier turns came from the cache and only the new turn was read (#707). A cache
+ * miss re-reads the whole prompt, tool menu included, which is at least as long as
+ * round 1. That holds only while the menu is the bulk of round 1, so it is not
+ * measured (null) when the menu did not reach the prompt, or with no second round.
+ */
+export const newTurnOnly = (prefills: number[], menuInPrompt: boolean | null): boolean | null =>
+  prefills.length < 2 || menuInPrompt !== true ? null : prefills.slice(1).every((p) => p < prefills[0]);

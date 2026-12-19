@@ -44,6 +44,23 @@ runTest('models', body)
 | `speech-rewrite`, `farewell-summary` | throughput | `broken` |
 | `tool-call` | mcp | `grounded`: "Does this answer use the result?" (passes on yes) |
 
+## The MCP test as eval cases
+
+`mcp-eval.ts` checks that the server carries a ported model's tool call through its whole path (#707). Its cases are in Claude Code's plugin eval schema 1.1 under `cicd/tests/evals/<case>/`: `case.yaml`, `prompt.md`, `graders/*.md`. It runs them itself, because `claude plugin eval` cannot call ollama37. The runner checks that TestLink answers before any model loads. It runs each case once per model on a fresh load, streamed, and saves the evidence the graders read to `results/mcp-eval/<model>/<case>/`: `show.json`, `rounds.json`, `tool_calls.json`, `stream.jsonl`, `grading.json`. No judge runs.
+
+| Grader | Verify that … | Issue |
+|---|---|---|
+| 01 | a chat request is accepted with tools whose parameters have typed properties | #382 |
+| 02 | the tools are rendered into the prompt with the model's own chat format | #366, #595 |
+| 03 | generation is stopped at the tool call with the model's end-of-call token | #600 |
+| 04 | the thinking block is closed with a turn that goes from thinking straight to a tool call on `/v1/messages` | #605 |
+| 05 | only the new turn is prefilled with each round after a tool call | #555, #624 |
+| 06 | the tool call is returned in `tool_calls` with no call text left in the content | |
+| 07 | the thinking is kept out of the answer with a thinking model | #595 |
+| 08 | the arguments are typed as the tool's schema declares with each tool call | |
+
+`list-projects-chat` runs on `/api/chat` and `list-projects-messages` on `/v1/messages`. Both offer TestLink's 11 read-only tools, because all 30 overflow the 4,096-token window `/v1/messages` runs at.
+
 ## Run it
 
 From `cicd/tests/` after `npm ci`:
@@ -52,6 +69,7 @@ From `cicd/tests/` after `npm ci`:
 npx tsx models.ts --models "gemma3:4b"                  # one model = an inference test
 npx tsx throughput.ts --models "gemma3:4b" [--prompt farewell-summary]
 npx tsx mcp.ts --models "qwen3.8:27b"
+npx tsx mcp-eval.ts --models "gemma4:26b"              # TestLink must answer; no judge
 npx tsx launches.ts --models "gemma3:4b" [--update]       # needs ../scripts/launch-count.sh on; no judge
 ../scripts/canary.sh                                    # the judge still catches garbage
 ../scripts/check-structure.sh                           # the structure still holds
@@ -69,7 +87,8 @@ In CI:
 | `test-canary.yml` (Canary) | the judge still catches garbage |
 | `test-models.yml` (Models) | every model; one model is an inference test |
 | `test-launches.yml` (Launches) | GPU launches per decoded token against `launches.json`, on the K80 only |
-| `test-throughput.yml`, `test-mcp.yml`, `test-launches.yml` | run on their own, outside the pipeline |
+| `test-mcp-eval.yml` (MCP eval) | the eval cases above, per model |
+| `test-throughput.yml`, `test-mcp.yml`, `test-mcp-eval.yml`, `test-launches.yml` | run on their own, outside the pipeline |
 
 ## The host decides the server under test
 
