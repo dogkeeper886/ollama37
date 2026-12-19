@@ -21,7 +21,7 @@ import { Ollama, type ChatResponse, type Fetch, type GenerateResponse, type Mess
 import type { Menu, ToolResult } from './mcp.js';
 import { prompt, type Prompt } from './prompts.js';
 import { discPng } from './media.js';
-import { check, type Reply } from './check.js';
+import { check, toolCalls, type Reply, type ToolCall } from './check.js';
 import { assertInRun, record, type Result } from './run.js';
 
 export const HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434';
@@ -179,8 +179,8 @@ export async function generate(model: string, name: string, opts: GenerateOption
  * server, feed the results back, until the model answers or `maxRounds` pass.
  * The final answer is checked and recorded like any reply, with the tool results
  * as what a grounded judge checks it against. The calls themselves are checked
- * here: a tool was called, it exists, its required arguments were given, and it
- * ran without error. A model whose template cannot do tools throws, and the run
+ * too (toolCalls in check.ts): a tool was called, it exists, its required
+ * arguments were given, and it ran without error. A model whose template cannot do tools throws, and the run
  * records the model as failed.
  */
 export async function converse(model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result> {
@@ -189,7 +189,7 @@ export async function converse(model: string, name: string, menu: Menu, opts: Ge
   const options = { ...p.options, ...(opts.options ?? {}) };
   const numCtx = Number(options.num_ctx ?? 0);
   const messages: Message[] = [{ role: 'user', content: p.text }];
-  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const calls: ToolCall[] = [];
   const results: ToolResult[] = [];
   let inTokens = 0, outTokens = 0, evalNs = 0, maxPrompt = 0, rounds = 0, saturated = false, answer: ChatResponse | undefined;
 
@@ -223,9 +223,6 @@ export async function converse(model: string, name: string, menu: Menu, opts: Ge
     doneReason: answer ? answer.done_reason ?? '' : `no answer in ${opts.maxRounds ?? 5} rounds`,
     evalCount: outTokens,
   };
-  const unknown = calls.filter((c) => !(c.name in menu.required)).map((c) => c.name);
-  const missing = calls.flatMap((c) => (menu.required[c.name] ?? []).filter((k) => !(k in c.args)).map((k) => `${c.name}.${k}`));
-  const failed = results.filter((r) => r.isError).map((r) => r.name);
   const r = record({
     model,
     prompt: name,
@@ -236,12 +233,7 @@ export async function converse(model: string, name: string, menu: Menu, opts: Ge
     check: check(reply, p.expect, p.reject),
     metrics: { inTokens, outTokens, prefillTps: 0, decodeTps: perSec(outTokens, evalNs), rounds, maxPrompt, saturated },
   });
-  r.checks.toolCall = calls.length === 0
-    ? { pass: false, reason: 'no tool was called' }
-    : unknown.length ? { pass: false, reason: `unknown tool: ${unknown.join(', ')}` }
-    : missing.length ? { pass: false, reason: `missing required args: ${missing.join(', ')}` }
-    : failed.length ? { pass: false, reason: `tool returned an error: ${failed.join(', ')}` }
-    : { pass: true, reason: calls.map((c) => c.name).join(', ') };
+  r.checks.toolCall = toolCalls(calls, results, menu.required);
   r.groundedOn = results.map((x) => `${x.name}: ${x.content}`).join('\n');
   return r;
 }

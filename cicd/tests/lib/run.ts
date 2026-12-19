@@ -97,81 +97,81 @@ export function arg(name: string): string | undefined {
   return i > 0 ? process.argv[i + 1] : undefined;
 }
 
-export async function runTest(test: string, body: () => Promise<void>): Promise<never> {
-  current = { test, results: [], templates: new Map(), errors: [] };
-  const run = current;
-  let bodyError: string | undefined;
-  let judgeError: string | undefined;
-  let restoreError: string | undefined;
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-  // The yield is inside the try: it stops the host's own server before it starts
-  // the one under test, so a yield that fails halfway must still be restored --
-  // which the finally below does, after the judge.
+/** Run a script from cicd/scripts; on failure, log it under `label` and return its message. */
+function runScript(script: string, label: string): string | undefined {
+  try {
+    shell(script);
+    return undefined;
+  } catch (e) {
+    const error = message(e);
+    process.stderr.write(`${label}: ${error}\n`);
+    return error;
+  }
+}
+
+/**
+ * Yield the GPU and run the test's body; the message of what failed, if anything.
+ * The yield is inside the try: it stops the host's own server before it starts the
+ * one under test, so a yield that fails halfway must still be restored -- which
+ * runTest does, after the judge.
+ */
+async function runBody(body: () => Promise<void>): Promise<string | undefined> {
   try {
     shell('gpu-yield.sh');
     await body();
+    return undefined;
   } catch (e) {
-    bodyError = e instanceof Error ? e.message : String(e);
-    process.stderr.write(`RUN ERROR: ${bodyError}\n`);
+    const error = message(e);
+    process.stderr.write(`RUN ERROR: ${error}\n`);
+    return error;
   }
+}
 
-  try {
-    // A judge that will not start abstains on every reply, so the run fails at once
-    // instead of waiting out a timeout per question.
-    try {
-      shell('judge-up.sh');
-    } catch (e) {
-      judgeError = e instanceof Error ? e.message : String(e);
-      process.stderr.write(`JUDGE ERROR: ${judgeError}\n`);
+/**
+ * Judge every reply the run recorded and set its pass. A reply the script check
+ * failed is not sent -- it fails anyway, and a judge asked to quote a loop loops with it.
+ */
+async function judgeAll(run: Run, judgeError: string | undefined): Promise<void> {
+  for (const r of run.results) {
+    if (!r.checks.content.pass) {
+      r.judge = { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
+    } else if (judgeError) {
+      r.judge = { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
+    } else if (r.judgeName === 'grounded' && !r.groundedOn) {
+      r.judge = { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
+    } else {
+      process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
+      r.judge = await judge(run.templates.get(r)!, readable(r.reply), r.groundedOn);
     }
-
-    // Judge every reply the run recorded. A reply the script check failed is not
-    // sent -- it fails anyway, and a judge asked to quote a loop loops with it.
-    for (const r of run.results) {
-      if (!r.checks.content.pass) {
-        r.judge = { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
-      } else if (judgeError) {
-        r.judge = { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
-      } else if (r.judgeName === 'grounded' && !r.groundedOn) {
-        r.judge = { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
-      } else {
-        process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
-        r.judge = await judge(run.templates.get(r)!, readable(r.reply), r.groundedOn);
-      }
-      r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
-    }
-  } finally {
-    closeJudge();
-    // A failed judge-down or restore must not throw away a run's verdicts: record
-    // it, report as usual, and fail the run. The workflows run both again in an
-    // always() step, which also covers a job that was cancelled or timed out.
-    try {
-      shell('judge-down.sh');
-    } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
-      judgeError ??= error;
-      process.stderr.write(`JUDGE ERROR: ${error}\n`);
-    }
-    try {
-      shell('gpu-restore.sh');
-    } catch (e) {
-      restoreError = e instanceof Error ? e.message : String(e);
-      process.stderr.write(`RESTORE ERROR: ${restoreError}\n`);
-    }
+    r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
   }
+}
 
-  const failed = run.results.filter((r) => !r.pass).length + run.errors.length;
-  const judged = run.results.filter((r) => r.judge.verdict === 'yes' || r.judge.verdict === 'no').length;
-  const abstained = run.results.filter((r) => r.judge.verdict === 'abstain').length;
-  const notJudged = run.results.filter((r) => r.judge.verdict === 'not-judged').length;
-  const models = new Set([...run.results.map((r) => r.model), ...run.errors.map((e) => e.model)]).size;
-  const empty = run.results.length === 0;
+interface Tally { models: number; judged: number; abstained: number; notJudged: number; failed: number; empty: boolean }
 
-  const lines = [
-    `## ${test}`,
+/** The run's counts, after every reply was judged. */
+function tally(run: Run): Tally {
+  return {
+    models: new Set([...run.results.map((r) => r.model), ...run.errors.map((e) => e.model)]).size,
+    judged: run.results.filter((r) => r.judge.verdict === 'yes' || r.judge.verdict === 'no').length,
+    abstained: run.results.filter((r) => r.judge.verdict === 'abstain').length,
+    notJudged: run.results.filter((r) => r.judge.verdict === 'not-judged').length,
+    failed: run.results.filter((r) => !r.pass).length + run.errors.length,
+    empty: run.results.length === 0,
+  };
+}
+
+interface RunErrors { bodyError?: string; judgeError?: string; restoreError?: string }
+
+/** The run's markdown report: the counts, then one row per reply and per failed model. */
+function render(run: Run, t: Tally, { bodyError, judgeError, restoreError }: RunErrors): string {
+  return [
+    `## ${run.test}`,
     '',
-    `**${models} model(s), ${run.results.length} reply(s), ${judged} judged, ${abstained} abstained, ${notJudged} failed the check, ${failed} failed**` +
-      (empty ? ' — no reply was recorded, so nothing was tested' : ''),
+    `**${t.models} model(s), ${run.results.length} reply(s), ${t.judged} judged, ${t.abstained} abstained, ${t.notJudged} failed the check, ${t.failed} failed**` +
+      (t.empty ? ' — no reply was recorded, so nothing was tested' : ''),
     '',
     '| Model | Prompt | Checks | Judge | Pass | Prefill tok/s | Decode tok/s | In / out tok | More | Reply |',
     '|---|---|---|---|---|---|---|---|---|---|',
@@ -187,15 +187,39 @@ export async function runTest(test: string, body: () => Promise<void>): Promise<
     ...(judgeError ? ['', `Judge server failed: ${judgeError}`] : []),
     ...(restoreError ? ['', `GPU restore failed: ${restoreError}`] : []),
     '',
-  ];
-  const md = lines.join('\n');
+  ].join('\n');
+}
+
+export async function runTest(test: string, body: () => Promise<void>): Promise<never> {
+  current = { test, results: [], templates: new Map(), errors: [] };
+  const run = current;
+  const bodyError = await runBody(body);
+  let judgeError: string | undefined;
+  let restoreError: string | undefined;
+  try {
+    // A judge that will not start abstains on every reply, so the run fails at once
+    // instead of waiting out a timeout per question.
+    judgeError = runScript('judge-up.sh', 'JUDGE ERROR');
+    await judgeAll(run, judgeError);
+  } finally {
+    closeJudge();
+    // A failed judge-down or restore must not throw away a run's verdicts: record
+    // it, report as usual, and fail the run. The workflows run both again in an
+    // always() step, which also covers a job that was cancelled or timed out.
+    const downError = runScript('judge-down.sh', 'JUDGE ERROR');
+    judgeError ??= downError;
+    restoreError = runScript('gpu-restore.sh', 'RESTORE ERROR');
+  }
+
+  const t = tally(run);
+  const md = render(run, t, { bodyError, judgeError, restoreError });
   process.stdout.write(md + '\n');
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
 
   const out = arg('output');
   if (out) {
     mkdirSync(dirname(resolve(out)), { recursive: true });
-    writeFileSync(out, JSON.stringify({ test, models, judged, abstained, notJudged, failed, results: run.results, errors: run.errors, bodyError, judgeError, restoreError }, null, 2));
+    writeFileSync(out, JSON.stringify({ test, models: t.models, judged: t.judged, abstained: t.abstained, notJudged: t.notJudged, failed: t.failed, results: run.results, errors: run.errors, bodyError, judgeError, restoreError }, null, 2));
   }
-  process.exit(failed > 0 || empty || bodyError || judgeError || restoreError ? 1 : 0);
+  process.exit(t.failed > 0 || t.empty || bodyError || judgeError || restoreError ? 1 : 0);
 }
