@@ -20,7 +20,7 @@ import { fits, placement } from './lib/check.js';
 /** The prompt every model answers; a reload loads the model for it again. */
 const PROMPT = 'short-answer';
 
-await runTest('models', (run) =>
+process.exit(await runTest('models', (run) =>
   forEachModel(run, modelsArg('OLLAMA37_MODELS'), async (model) => {
     const had = await ensureModel(model);
     const r = await generate(run, model, PROMPT);
@@ -42,4 +42,4 @@ await runTest('models', (run) =>
     }
     await unload(model);
   }),
-);
+));

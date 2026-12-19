@@ -28,7 +28,7 @@ const numCtx = intArg('num-ctx');
 const numBatch = intArg('num-batch');
 const options = sizeOptions(numCtx, numBatch);
 
-await runTest('mcp', async (run) => {
+process.exit(await runTest('mcp', async (run) => {
   const menu = await Menu.open(servers);
   process.stderr.write(`menu: ${menu.tools.length} tool(s) from ${servers.map((s) => s.name).join(' + ')}\n`);
   try {
@@ -42,4 +42,4 @@ await runTest('mcp', async (run) => {
   } finally {
     await menu.close();
   }
-});
+}));

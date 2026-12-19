@@ -28,7 +28,7 @@ const ownCtx = Number(prompt(name).options.num_ctx ?? 0) || undefined;
 const numCtx = intArg('num-ctx') ?? ownCtx;
 const options = sizeOptions(numCtx, numBatch);
 
-await runTest(name === DEFAULT_PROMPT ? 'throughput' : `throughput (${name})`, (run) =>
+process.exit(await runTest(name === DEFAULT_PROMPT ? 'throughput' : `throughput (${name})`, (run) =>
   forEachModel(run, modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
     await ensureModel(model);
     // A model may keep weights in host RAM by design, as qwen4 keeps its n-gram table (#646), so the GPU share
@@ -50,4 +50,4 @@ await runTest(name === DEFAULT_PROMPT ? 'throughput' : `throughput (${name})`, (
     if (ownCtx) r.checks.gpu = onGpu(gpu, bar);
     await unload(model);
   }),
-);
+));

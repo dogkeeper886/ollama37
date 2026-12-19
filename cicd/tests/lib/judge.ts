@@ -16,7 +16,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   ClientSideConnection,
@@ -59,8 +59,11 @@ const RESULT_LIMIT = 2500;
  * the git status and recent commits of its working directory into the system
  * prompt; run inside this repo, the judge read our commits about the judge and
  * reasoned from them ("a test case for a judge ... mentioned in the git history").
+ * Made for the first question and removed by closeJudge(), so a run that judges
+ * nothing makes none and a run that does leaves none behind.
  */
-const JUDGE_CWD = mkdtempSync(join(tmpdir(), 'ollama37-judge-'));
+let judgeCwd: string | undefined;
+const cwd = (): string => (judgeCwd ??= mkdtempSync(join(tmpdir(), 'ollama37-judge-')));
 
 /** The agent's environment: JUDGE_BASE_URL/JUDGE_MODEL become the Anthropic-compatible settings. */
 function agentEnv(): NodeJS.ProcessEnv {
@@ -103,10 +106,10 @@ class Agent {
 
   private spawnAgent(): ChildProcess {
     const stdio: ['pipe', 'pipe', 'inherit'] = ['pipe', 'pipe', 'inherit'];
-    if (process.env.JUDGE_AGENT) return spawn(process.env.JUDGE_AGENT, { cwd: JUDGE_CWD, stdio, env: agentEnv(), shell: true });
+    if (process.env.JUDGE_AGENT) return spawn(process.env.JUDGE_AGENT, { cwd: cwd(), stdio, env: agentEnv(), shell: true });
     const req = createRequire(import.meta.url);
     const entry = resolve(dirname(req.resolve('@agentclientprotocol/claude-agent-acp/package.json')), 'dist/index.js');
-    return spawn(process.execPath, [entry], { cwd: JUDGE_CWD, stdio, env: agentEnv() });
+    return spawn(process.execPath, [entry], { cwd: cwd(), stdio, env: agentEnv() });
   }
 
   private async start(): Promise<void> {
@@ -174,7 +177,7 @@ class Agent {
     // none, are loaded). Without it a server added to ~/.claude.json -- playwright,
     // once -- rode along on every question and pushed it past the judge's 4k context.
     const { sessionId } = await this.within(
-      this.conn!.newSession({ cwd: JUDGE_CWD, mcpServers: [], _meta: { claudeCode: { options: { tools: [], strictMcpConfig: true } } } }),
+      this.conn!.newSession({ cwd: cwd(), mcpServers: [], _meta: { claudeCode: { options: { tools: [], strictMcpConfig: true } } } }),
       'agent session/new',
     );
     this.messages = [];
@@ -241,8 +244,10 @@ export async function judge(template: string, reply: string, result = ''): Promi
   return { verdict: v, reason: `judge said ${v}`, thinking };
 }
 
-/** Stop the agent process at the end of a run. */
+/** Stop the agent process at the end of a run, and remove its working directory. */
 export function closeJudge(): void {
   agent?.kill();
   agent = undefined;
+  if (judgeCwd) rmSync(judgeCwd, { recursive: true, force: true });
+  judgeCwd = undefined;
 }

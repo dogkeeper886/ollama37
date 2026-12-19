@@ -179,7 +179,11 @@ function render(run: Run, t: Tally, { bodyError, judgeError, restoreError }: Run
   ].join('\n');
 }
 
-export async function runTest(test: string, body: (run: Run) => Promise<void>): Promise<never> {
+/**
+ * Run a test start to finish, as the diagram above shows, and return its exit code:
+ * 1 when anything failed or nothing was recorded. The script exits with it.
+ */
+export async function runTest(test: string, body: (run: Run) => Promise<void>): Promise<number> {
   const run = new Run(test);
   const bodyError = await runBody(() => body(run));
   let judgeError: string | undefined;
@@ -204,5 +208,5 @@ export async function runTest(test: string, body: (run: Run) => Promise<void>): 
     test, models: t.models, judged: t.judged, abstained: t.abstained, notJudged: t.notJudged, failed: t.failed,
     results: run.results, errors: run.errors, bodyError, judgeError, restoreError,
   });
-  process.exit(t.failed > 0 || t.empty || bodyError || judgeError || restoreError ? 1 : 0);
+  return t.failed > 0 || t.empty || bodyError || judgeError || restoreError ? 1 : 0;
 }
