@@ -101,10 +101,6 @@ export const inWindow = (inTokens: number, numCtx: number): Verdict =>
 export const onGpu = (gpu: number, bar: number): Verdict =>
   ({ pass: gpu > 0 && gpu >= bar, reason: `${gpu}% on GPU, ${bar}% at the default window` });
 
-/** A conversation one of whose rounds filled the context window: the model was not told everything. */
-export const windowFilled = (maxPrompt: number): Verdict =>
-  ({ pass: false, reason: `a round filled the context window (max prompt ${maxPrompt})` });
-
 /** A model's launches per token against its stored baseline: more means a fusion may be off. */
 export function launches(measured: number, base: number | undefined): Verdict {
   if (base === undefined) return { pass: false, reason: 'no baseline: run with --update' };

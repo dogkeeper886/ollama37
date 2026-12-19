@@ -45,20 +45,14 @@ const forward = (names: string) =>
   Object.fromEntries(names.split(',').map((n) => n.trim()).filter((n) => env[n]).map((n) => [n, env[n]!]));
 
 /**
- * The servers mcp.ts tests: the server under test (MCP_COMMAND, MCP_ARGS, and the
- * env names in MCP_ENV forwarded to it; default testlink-mcp in docker), and an
- * optional distractor whose tools join the menu (MCP_DISTRACTOR_COMMAND,
- * MCP_DISTRACTOR_ARGS).
+ * The server mcp-eval.ts tests: MCP_COMMAND, MCP_ARGS, and the env names in MCP_ENV
+ * forwarded to it; default testlink-mcp in docker.
  */
 export function mcpServers(): ServerConfig[] {
-  const servers: ServerConfig[] = [{
+  return [{
     name: 'server',
     command: env.MCP_COMMAND ?? 'docker',
     args: split(env.MCP_ARGS ?? 'run --rm -i -e TESTLINK_URL -e TESTLINK_API_KEY dogkeeper886/testlink-mcp:latest'),
     env: forward(env.MCP_ENV ?? 'TESTLINK_URL,TESTLINK_API_KEY'),
   }];
-  if (env.MCP_DISTRACTOR_COMMAND) {
-    servers.push({ name: 'distractor', command: env.MCP_DISTRACTOR_COMMAND, args: split(env.MCP_DISTRACTOR_ARGS) });
-  }
-  return servers;
 }
