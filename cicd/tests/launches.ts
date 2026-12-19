@@ -71,9 +71,9 @@ async function main(): Promise<number> {
     }
   });
   if (update) writeBaselines(baseline);
-  const failed = rows.filter((r) => !r.pass).length;
-  publish(launchesReport(rows, failed), { test: 'launches', failed, results: rows });
-  return failed > 0 || rows.length === 0 ? 1 : 0;
+  const report = launchesReport(rows);
+  publish(report);
+  return report.exitCode;
 }
 
 process.exit(await main());

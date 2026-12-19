@@ -242,10 +242,7 @@ export async function runTest(test: string, body: (run: Run) => Promise<void>): 
     restoreError = runScript('gpu-restore.sh', 'RESTORE ERROR');
   }
 
-  const t = tally(run);
-  publish(runReport(run, t, { bodyError, judgeError, restoreError }), {
-    test, models: t.models, judged: t.judged, abstained: t.abstained, notJudged: t.notJudged, failed: t.failed,
-    results: run.results, errors: run.errors, bodyError, judgeError, restoreError,
-  });
-  return t.failed > 0 || t.empty || bodyError || judgeError || restoreError ? 1 : 0;
+  const report = runReport(run, tally(run), { bodyError, judgeError, restoreError });
+  publish(report);
+  return report.exitCode;
 }
