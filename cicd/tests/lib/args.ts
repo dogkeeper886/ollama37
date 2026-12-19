@@ -16,3 +16,11 @@ export function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : undefined;
 }
+
+/** The positive integer after --name, or undefined when the flag is absent; anything else throws. */
+export function intArg(name: string): number | undefined {
+  const v = arg(name);
+  if (v === undefined) return undefined;
+  if (!/^[1-9][0-9]*$/.test(v)) throw new Error(`--${name} must be a positive integer, got "${v}"`);
+  return Number(v);
+}

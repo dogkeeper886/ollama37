@@ -16,7 +16,7 @@
  *                              join the menu as distractors (e.g. npx @playwright/mcp@latest)
  */
 import { converse, ensureModel, load, unload } from './lib/ollama.js';
-import { arg, modelsArg } from './lib/args.js';
+import { intArg, modelsArg } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
 import { Menu, type ServerConfig } from './lib/mcp.js';
 
@@ -34,9 +34,8 @@ if (process.env.MCP_DISTRACTOR_COMMAND) {
   servers.push({ name: 'distractor', command: process.env.MCP_DISTRACTOR_COMMAND, args: split(process.env.MCP_DISTRACTOR_ARGS) });
 }
 
-const int = (name: string) => { const v = arg(name); if (v && !/^[1-9][0-9]*$/.test(v)) throw new Error(`--${name} must be a positive integer`); return v ? Number(v) : undefined; };
-const numCtx = int('num-ctx');
-const numBatch = int('num-batch');
+const numCtx = intArg('num-ctx');
+const numBatch = intArg('num-batch');
 const options = { ...(numCtx ? { num_ctx: numCtx } : {}), ...(numBatch ? { num_batch: numBatch } : {}) };
 
 await runTest('mcp', async () => {
