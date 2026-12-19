@@ -1,5 +1,5 @@
 /**
- * A test script's command line (#542): the value after a flag, the model list, and
+ * A test script's command line (#542): the value after a flag, whether a flag is set, the model list, and
  * the Ollama options that --num-ctx and --num-batch set.
  */
 
@@ -17,6 +17,9 @@ export function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : undefined;
 }
+
+/** Whether --name is on the command line. */
+export const flag = (name: string): boolean => process.argv.includes(`--${name}`);
 
 /** The positive integer after --name, or undefined when the flag is absent; anything else throws. */
 export function intArg(name: string): number | undefined {

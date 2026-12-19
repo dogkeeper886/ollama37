@@ -18,18 +18,15 @@
  * with launches.json → unload. --update writes the measured counts back to
  * launches.json. The test reads no model text, so nothing is judged.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { countedRequest, ensureModel, unload } from './lib/ollama.js';
-import { modelsArg } from './lib/args.js';
+import { flag, modelsArg } from './lib/args.js';
 import { publish } from './lib/report.js';
 import { launchCount } from './lib/gpu.js';
 import { launches } from './lib/check.js';
 import { launchesText } from './lib/prompts.js';
 import { forEachModel } from './lib/run.js';
+import { readBaselines, writeBaselines } from './lib/baselines.js';
 
-const BASELINE = resolve(dirname(fileURLToPath(import.meta.url)), 'launches.json');
 // The prompt (prompts.yaml) is a numbered list, which keeps a raw continuation going past SHORT tokens.
 // LONG stays at 30 because the server cuts a reply that repeats one token more than 30 times in a row
 // (llm/server.go), and a model that repeats one token, as gemma4:31b does on this prompt, would return no token count.
@@ -76,8 +73,8 @@ function render(rows: Row[], failed: number): string {
 
 /** Measure every model, write the baselines with --update, report; the exit code. */
 async function main(): Promise<number> {
-  const baseline: Record<string, number> = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')) : {};
-  const update = process.argv.includes('--update');
+  const baseline = readBaselines();
+  const update = flag('update');
   const rows: Row[] = [];
   const failures = { fail: (model: string, error: string) => rows.push({ model, verdict: `error: ${error}`, pass: false }) };
   await forEachModel(failures, modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
@@ -89,7 +86,7 @@ async function main(): Promise<number> {
       await unload(model);
     }
   });
-  if (update) writeFileSync(BASELINE, JSON.stringify(Object.fromEntries(Object.entries(baseline).sort()), null, 2) + '\n');
+  if (update) writeBaselines(baseline);
   const failed = rows.filter((r) => !r.pass).length;
   publish(render(rows, failed), { test: 'launches', failed, results: rows });
   return failed > 0 || rows.length === 0 ? 1 : 0;
