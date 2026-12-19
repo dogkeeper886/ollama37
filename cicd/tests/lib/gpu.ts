@@ -1,15 +1,19 @@
 /**
- * VRAM the server under test holds, per die (#542).
+ * What the server under test does on the GPU: the VRAM it holds per die (#542),
+ * and the count of GPU launches it has dispatched (#660). The only code that
+ * reaches its container (OLLAMA37_CONTAINER, default ollama37).
  *
  * Whole-die usage would count another tenant's allocation on a shared host, so
- * rows are scoped to the server: the PIDs of its container (OLLAMA37_CONTAINER,
- * default ollama37), or -- when no such container runs, as on a host serving from
- * a local binary -- processes named ollama (weaker: a second ollama counts in).
- * Returns nothing on a host without nvidia-smi.
+ * VRAM rows are scoped to the server: the PIDs of its container, or -- when no
+ * such container runs, as on a host serving from a local binary -- processes
+ * named ollama (weaker: a second ollama counts in). Returns nothing on a host
+ * without nvidia-smi.
  */
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { config } from './config.js';
 
-const CONTAINER = process.env.OLLAMA37_CONTAINER || 'ollama37';
+const { container: CONTAINER, launchFile: LAUNCH_FILE } = config;
 const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 export interface DieUsage { dies: number; totalMib: number }
@@ -30,4 +34,31 @@ export function serverVram(): DieUsage {
   }
   const mine = rows.filter((c) => (pids ? pids.has(c[1]) : /ollama/.test(c[3])));
   return { dies: new Set(mine.map((c) => c[0])).size, totalMib: mine.reduce((s, c) => s + Number(c[2]), 0) };
+}
+
+/**
+ * The launch count the server writes with GGML_CUDA_LAUNCH_COUNT set
+ * (cicd/scripts/launch-count.sh on): inside its container, or on this host when no
+ * container runs.
+ */
+function readLaunchCount(): number {
+  let text: string;
+  try {
+    text = execFileSync('docker', ['exec', CONTAINER, 'cat', LAUNCH_FILE], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    if (!existsSync(LAUNCH_FILE)) throw new Error(`no launch count in container ${CONTAINER} or at ${LAUNCH_FILE}: run the server with GGML_CUDA_LAUNCH_COUNT set`);
+    text = readFileSync(LAUNCH_FILE, 'utf8');
+  }
+  return Number(text.trim());
+}
+
+/** The launch count once it stops moving: a request may answer before its last graph is counted. */
+export async function launchCount(): Promise<number> {
+  let last = readLaunchCount();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 500));
+    const now = readLaunchCount();
+    if (now === last) return now;
+    last = now;
+  }
 }

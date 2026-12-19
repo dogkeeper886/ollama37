@@ -9,6 +9,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Tool } from 'ollama';
+import { errorText } from './errors.js';
 
 export interface ServerConfig {
   name: string;
@@ -77,7 +78,7 @@ export class Menu {
         : '';
       return { name, content: text, isError: Boolean(r.isError) };
     } catch (e) {
-      return { name, content: `tool call failed: ${e instanceof Error ? e.message : String(e)}`, isError: true };
+      return { name, content: `tool call failed: ${errorText(e)}`, isError: true };
     }
   }
 

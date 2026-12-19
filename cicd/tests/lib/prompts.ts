@@ -10,8 +10,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { config as settings } from './config.js';
 
 export interface Prompt {
   name: string;
@@ -24,6 +24,8 @@ export interface Prompt {
   judgeName: string;
   /** The judge's answer that passes the reply. */
   judgePass: 'yes' | 'no';
+  /** The judge checks the reply against the tool result the model was given. */
+  grounded: boolean;
   /** A string the reply must contain, when the prompt plants one. */
   expect?: string;
   /** Strings the reply must not contain (case-insensitive): refusals. */
@@ -43,10 +45,15 @@ interface Entry {
   options?: Record<string, unknown>; judge?: string;
 }
 interface Judge { pass: 'yes' | 'no'; question: string }
-interface File { prompts: Record<string, Entry>; judges: Record<string, Judge>; warmup: string }
+interface File { prompts: Record<string, Entry>; judges: Record<string, Judge>; warmup: string; launches?: string }
 
-const FILE = process.env.OLLAMA37_PROMPTS
-  ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'prompts.yaml');
+const FILE = settings.promptsFile;
+
+/** Where a judge question takes the reply, and the tool result a grounded judge checks it against. */
+export const PLACEHOLDER = { reply: '{reply}', result: '{result}' } as const;
+
+/** A judge question that checks a reply against a tool result: it has a place for one. */
+const isGrounded = (question: string): boolean => question.includes(PLACEHOLDER.result);
 
 function load(): File {
   const f = parse(readFileSync(FILE, 'utf-8')) as File;
@@ -55,7 +62,7 @@ function load(): File {
   if (typeof f.warmup !== 'string' || !f.warmup.trim()) bad('needs `warmup`, the judge\'s throwaway first question');
   for (const [name, j] of Object.entries(f.judges)) {
     if (j?.pass !== 'yes' && j?.pass !== 'no') bad(`judge "${name}" needs pass: "yes" or "no"`);
-    if (!j.question?.includes('{reply}')) bad(`judge "${name}" has no {reply}`);
+    if (!j.question?.includes(PLACEHOLDER.reply)) bad(`judge "${name}" has no ${PLACEHOLDER.reply}`);
   }
   for (const [name, e] of Object.entries(f.prompts)) {
     const sources = [e.text, e.text_file].filter((x) => x !== undefined).length;
@@ -66,7 +73,7 @@ function load(): File {
       bad(`prompt "${name}": media must be {kind: disc} or {kind: recording, file: "..."}`);
     }
     for (const t of e.tools ?? []) if (!t.name || typeof t.result !== 'string') bad(`prompt "${name}": each tool needs a name and a result`);
-    if (e.tools?.length && e.judge !== 'grounded') bad(`prompt "${name}" offers tools, so its judge must be grounded`);
+    if (e.tools?.length && !isGrounded(f.judges[e.judge!].question)) bad(`prompt "${name}" offers tools, so its judge must be grounded`);
   }
   return f;
 }
@@ -75,6 +82,12 @@ const config = load();
 
 /** The judge's throwaway first question. */
 export const warmupQuestion = (): string => config.warmup;
+
+/** The raw text launches.ts continues; only that test needs it, so only it fails without it. */
+export function launchesText(): string {
+  if (typeof config.launches !== 'string' || !config.launches) throw new Error(`${FILE}: needs \`launches\`, the text launches.ts continues`);
+  return config.launches;
+}
 
 /** All prompt names, for a script's --help and for validating its choice. */
 export const promptNames = (): string[] => Object.keys(config.prompts);
@@ -96,6 +109,7 @@ export function prompt(name: string): Prompt {
     judge: config.judges[e.judge!].question,
     judgeName: e.judge!,
     judgePass: config.judges[e.judge!].pass,
+    grounded: isGrounded(config.judges[e.judge!].question),
     expect: e.expect,
     reject: e.reject ?? [],
     media: e.media?.kind === 'recording' ? { kind: 'recording', file: resolve(dirname(FILE), e.media.file) } : e.media,

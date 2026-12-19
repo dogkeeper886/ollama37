@@ -1,0 +1,35 @@
+/**
+ * A test script's command line (#542): the value after a flag, whether a flag is set, the model list, and
+ * the Ollama options that --num-ctx and --num-batch set.
+ */
+import { config } from './config.js';
+
+/** Models from --models "a b c" (or comma-separated); the fallback is the runner's list. */
+export function modelsArg(fallbackEnv: keyof typeof config.modelLists): string[] {
+  const i = process.argv.indexOf('--models');
+  const raw = i > 0 ? process.argv[i + 1] : config.modelLists[fallbackEnv];
+  const models = (raw ?? '').split(/[,\s]+/).filter(Boolean);
+  if (models.length === 0) throw new Error(`no models: pass --models "…" or set ${fallbackEnv}`);
+  return models;
+}
+
+/** The value after --name on the command line. */
+export function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : undefined;
+}
+
+/** Whether --name is on the command line. */
+export const flag = (name: string): boolean => process.argv.includes(`--${name}`);
+
+/** The positive integer after --name, or undefined when the flag is absent; anything else throws. */
+export function intArg(name: string): number | undefined {
+  const v = arg(name);
+  if (v === undefined) return undefined;
+  if (!/^[1-9][0-9]*$/.test(v)) throw new Error(`--${name} must be a positive integer, got "${v}"`);
+  return Number(v);
+}
+
+/** The options that size a model's window and compute graph: each only when it is set. */
+export const sizeOptions = (numCtx?: number, numBatch?: number) =>
+  ({ ...(numCtx ? { num_ctx: numCtx } : {}), ...(numBatch ? { num_batch: numBatch } : {}) });

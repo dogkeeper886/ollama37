@@ -1,11 +1,18 @@
 /**
- * The script check on a reply (#542). Used only by lib/ollama.ts.
+ * The script checks (#542): each rule that passes or fails what a test measured,
+ * as a pure function, apart from the code that drives the model and measures.
  *
- * Decides what a script can, before the judge is asked anything: the reply has
- * text (letters or digits), is not one short unit tiled to its length, and holds
- * the string the prompt planted, if it planted one. It cannot tell language from
- * fluent word salad -- that is the judge's question, and every reply goes on to it.
+ * On a reply, decides what a script can, before the judge is asked anything: the
+ * reply has text (letters or digits), is not one short unit tiled to its length,
+ * and holds the string the prompt planted, if it planted one. It cannot tell
+ * language from fluent word salad -- that is the judge's question, and every reply
+ * goes on to it. The rest check a reply's tool calls, where its weights sit on the
+ * GPU, its context window, and a model's launches per token against its baseline.
  */
+import { config } from './config.js';
+import type { DieUsage } from './gpu.js';
+import type { ToolResult } from './mcp.js';
+
 export interface Reply {
   /** The answer field. Empty when a thinking model spent its budget reasoning. */
   response: string;
@@ -48,4 +55,60 @@ export function check(r: Reply, expect?: string, reject: string[] = []): Verdict
     return { pass: false, reason: `expected "${expect}" is missing` };
   }
   return { pass: true, reason: expect ? `has text; contains "${expect}"` : 'has text' };
+}
+
+/** A tool call the model made: the tool's name and the arguments it passed. */
+export interface ToolCall { name: string; args: Record<string, unknown> }
+
+/**
+ * The tool calls of one conversation: a tool was called, it exists, its required
+ * arguments (per tool, from the menu) were given, and it ran without error.
+ */
+export function toolCalls(calls: ToolCall[], results: ToolResult[], required: Record<string, string[]>): Verdict {
+  const unknown = calls.filter((c) => !(c.name in required)).map((c) => c.name);
+  const missing = calls.flatMap((c) => (required[c.name] ?? []).filter((k) => !(k in c.args)).map((k) => `${c.name}.${k}`));
+  const failed = results.filter((r) => r.isError).map((r) => r.name);
+  return calls.length === 0
+    ? { pass: false, reason: 'no tool was called' }
+    : unknown.length ? { pass: false, reason: `unknown tool: ${unknown.join(', ')}` }
+    : missing.length ? { pass: false, reason: `missing required args: ${missing.join(', ')}` }
+    : failed.length ? { pass: false, reason: `tool returned an error: ${failed.join(', ')}` }
+    : { pass: true, reason: calls.map((c) => c.name).join(', ') };
+}
+
+/**
+ * Share of a die a model may fill before one more die is expected rather than
+ * wasted; 1 unless listed. ornith:35b (~22.8 GB) is ~99.5% of two dies, too tight
+ * for KV growth, so three is correct (TC-MODELS-019; run 36710119123).
+ */
+const HEADROOM: Record<string, number> = { 'ornith:35b': 0.9 };
+
+/** A model may span dies; it may not waste one. */
+export const fits = (vram: DieUsage, model: string): boolean =>
+  vram.dies <= 1 || vram.totalMib > (vram.dies - 1) * config.dieMib * (HEADROOM[model] ?? 1);
+
+/** The model's weights are resident on the GPU, on no more dies than they need. */
+export function placement(vram: DieUsage, model: string): { resident: Verdict; dies: Verdict } {
+  const reason = `${vram.totalMib} MiB across ${vram.dies} die(s)`;
+  return { resident: { pass: vram.totalMib > 0, reason }, dies: { pass: fits(vram, model), reason } };
+}
+
+/** A prompt that filled the window was cut, so prefill was timed over a prompt nobody sent. */
+export const inWindow = (inTokens: number, numCtx: number): Verdict =>
+  ({ pass: inTokens < numCtx, reason: `${inTokens} of ${numCtx} tokens` });
+
+/** A long window spilled to CPU measures the CPU, not the card: it must keep the GPU share of the default window. */
+export const onGpu = (gpu: number, bar: number): Verdict =>
+  ({ pass: gpu > 0 && gpu >= bar, reason: `${gpu}% on GPU, ${bar}% at the default window` });
+
+/** A conversation one of whose rounds filled the context window: the model was not told everything. */
+export const windowFilled = (maxPrompt: number): Verdict =>
+  ({ pass: false, reason: `a round filled the context window (max prompt ${maxPrompt})` });
+
+/** A model's launches per token against its stored baseline: more means a fusion may be off. */
+export function launches(measured: number, base: number | undefined): Verdict {
+  if (base === undefined) return { pass: false, reason: 'no baseline: run with --update' };
+  if (measured > base) return { pass: false, reason: `${measured - base} more per token than the baseline: a fusion may be off` };
+  if (measured < base) return { pass: true, reason: `${base - measured} fewer per token: run with --update to lower the baseline` };
+  return { pass: true, reason: 'matches the baseline' };
 }

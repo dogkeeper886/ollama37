@@ -3,7 +3,7 @@
  *
  *   runTest('models', body)
  *     ├─ yield GPU          cicd/scripts/gpu-yield.sh
- *     ├─ body: generate(model, name) → reply → check → recorded
+ *     ├─ body(run): generate(run, model, name) → reply → check → recorded
  *     ├─ start the judge    cicd/scripts/judge-up.sh
  *     ├─ judge every recorded reply
  *     ├─ remove the judge   cicd/scripts/judge-down.sh
@@ -13,65 +13,134 @@
  * The judge runs on its own server, the digest-pinned JUDGE_IMAGE started by
  * judge-up.sh, so no build moves it; the GPU goes back to the host's own server
  * only after the last verdict (#597). A test cannot skip it: generate() records
- * into the run, and runTest judges every record before it reports. The run fails
+ * into the run it is given, only runTest makes a run, and runTest judges every
+ * record before it reports. The run fails
  * on a failed check, a "no", an abstain, a model that errored, or a run that
  * recorded no reply at all -- "0 failed" means every reply was checked and judged.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readable, type Reply, type Verdict } from './check.js';
-import { judge, closeJudge, type Judgment } from './judge.js';
+import { check, readable, type Reply, type Verdict } from './check.js';
+import { prompt } from './prompts.js';
+import { Judge, type Judgment } from './judge.js';
+import { publish, runReport } from './report.js';
+import { errorText } from './errors.js';
 
-export interface Result {
-  model: string;
-  prompt: string;
-  judgeName: string;
+/** The checks a reply can carry: `content`, which generate() runs, and those a test adds. */
+export type CheckName = 'content' | 'toolCall' | 'resident' | 'dies' | 'window' | 'gpu';
+
+/** What a reply cost, and what else its test measured. */
+export interface Metrics {
+  inTokens: number;
+  outTokens: number;
+  prefillTps: number;
+  decodeTps: number;
+  /** converse(): its tool rounds, the largest round's prompt, and whether a round filled the window. */
+  rounds?: number;
+  maxPrompt?: number;
+  saturated?: boolean;
+  /** models.ts: whether the model was on the server or had to be pulled. */
+  model?: 'present' | 'pulled';
+  /** throughput.ts: the share of the model on the GPU, and its VRAM per die. */
+  gpuPct?: number;
+  vramMib?: string;
+}
+
+/**
+ * One recorded reply. What decides its verdict -- the reply, its prompt's judge, the
+ * checks record() ran, what a grounded judge checks it against -- is read-only; a
+ * test may add its own checks and metrics, and the run sets judge and pass.
+ */
+export interface Result<M extends Metrics = Metrics> {
+  readonly model: string;
+  readonly prompt: string;
+  readonly judgeName: string;
   /** The judge's answer that passes the reply (prompts.yaml). */
-  judgePass: 'yes' | 'no';
-  reply: Reply;
-  /** `content` is the script check generate() ran; a test may add its own (never remove). */
-  checks: Record<string, Verdict>;
-  metrics: { inTokens: number; outTokens: number; prefillTps: number; decodeTps: number } & Record<string, unknown>;
+  readonly judgePass: 'yes' | 'no';
+  readonly reply: Readonly<Reply>;
+  /** `content` and `toolCall` are the checks record() ran, and no one can replace them; a test may add its own. */
+  checks: { readonly content: Verdict; readonly toolCall?: Verdict } & { [K in Exclude<CheckName, 'content' | 'toolCall'>]?: Verdict };
+  metrics: M;
   /** What the reply must rest on, for a grounded judge: the tool result the model was given. */
-  groundedOn?: string;
+  readonly groundedOn?: string;
   /** `not-judged`: the script check already failed it, so it was never sent. Never passes. */
   judge: Judgment | { verdict: 'pending' | 'not-judged'; reason: string };
   pass: boolean;
 }
 
-type Recorded = Omit<Result, 'checks' | 'judge' | 'pass'> & { judgeTemplate: string; check: Verdict };
+/**
+ * One test run: the replies it recorded for the judge, and the models that failed.
+ * Exported as a type only: runTest makes the one run and hands it to the test's
+ * body, so a reply can only be recorded into a run that will judge it.
+ */
+class Run {
+  private readonly recorded: Result[] = [];
+  private readonly failed: { model: string; error: string }[] = [];
+  /** Each reply's judge question, and whether it checks the reply against a tool result. */
+  private readonly questions = new Map<Result, { template: string; grounded: boolean }>();
+  constructor(readonly test: string) {}
 
-interface Run { test: string; results: Result[]; templates: Map<Result, string>; errors: { model: string; error: string }[] }
-let current: Run | undefined;
+  /** The replies recorded so far: only record() adds one. */
+  get results(): readonly Result[] {
+    return this.recorded;
+  }
 
-/** Called by generate() before it asks the model: outside a run no one would judge the reply. */
-export function assertInRun(): Run {
-  if (!current) throw new Error('generate() only runs inside runTest(): outside it no reply would be judged');
-  return current;
+  /** The models that threw: only fail() adds one. */
+  get errors(): readonly { model: string; error: string }[] {
+    return this.failed;
+  }
+
+  /** The judge question a recorded reply goes to. */
+  question(r: Result): { template: string; grounded: boolean } {
+    return this.questions.get(r)!;
+  }
+
+  /**
+   * Called by generate() and converse() with the reply to the prompt called `name`.
+   * The prompt, its judge and the reply's script check come from prompts.yaml and
+   * check(), never from the caller; a conversation adds its tool-call check and the
+   * tool results a grounded judge checks the reply against.
+   */
+  record<M extends Metrics>(model: string, name: string, reply: Reply, metrics: M, more: { toolCall?: Verdict; groundedOn?: string } = {}): Result<M> {
+    const p = prompt(name);
+    const result: Result<M> = {
+      model,
+      prompt: name,
+      judgeName: p.judgeName,
+      judgePass: p.judgePass,
+      reply,
+      metrics,
+      checks: { content: check(reply, p.expect, p.reject), ...(more.toolCall ? { toolCall: more.toolCall } : {}) },
+      judge: { verdict: 'pending', reason: 'not judged yet' },
+      pass: false,
+      ...(more.groundedOn !== undefined ? { groundedOn: more.groundedOn } : {}),
+    };
+    this.recorded.push(result);
+    this.questions.set(result, { template: p.judge, grounded: p.grounded });
+    return result;
+  }
+
+  /** A model that threw: it fails the run. */
+  fail(model: string, error: string): void {
+    this.failed.push({ model, error });
+  }
 }
+export type { Run };
 
-/** Called by generate() with the reply. */
-export function record(r: Recorded): Result {
-  const run = assertInRun();
-  const { judgeTemplate, check, ...rest } = r;
-  const result: Result = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
-  run.results.push(result);
-  run.templates.set(result, judgeTemplate);
-  return result;
-}
+/** Where forEachModel reports a model that threw: a run, or a test's own rows. */
+export interface Failures { fail(model: string, error: string): void }
 
-/** Run `each` for every model, recording a model that throws as a failure rather than ending the run. */
-export async function forEachModel(models: string[], each: (model: string) => Promise<void>): Promise<void> {
+/** Run `each` for every model, reporting a model that throws to `failures` rather than ending the test. */
+export async function forEachModel(failures: Failures, models: string[], each: (model: string) => Promise<void>): Promise<void> {
   for (const model of models) {
     process.stderr.write(`--- ${model} ---\n`);
     try {
       await each(model);
     } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = errorText(e);
       process.stderr.write(`  ERROR: ${error}\n`);
-      current!.errors.push({ model, error });
+      failures.fail(model, error);
     }
   }
 }
@@ -82,120 +151,98 @@ function shell(script: string): void {
   if (r.status !== 0) throw new Error(`${script} exited ${r.status}`);
 }
 
-/** Models from --models "a b c" (or comma-separated); the fallback is the runner's list. */
-export function modelsArg(fallbackEnv: string): string[] {
-  const i = process.argv.indexOf('--models');
-  const raw = i > 0 ? process.argv[i + 1] : process.env[fallbackEnv];
-  const models = (raw ?? '').split(/[,\s]+/).filter(Boolean);
-  if (models.length === 0) throw new Error(`no models: pass --models "…" or set ${fallbackEnv}`);
-  return models;
+/** Run a script from cicd/scripts; on failure, log it under `label` and return its message. */
+function runScript(script: string, label: string): string | undefined {
+  try {
+    shell(script);
+    return undefined;
+  } catch (e) {
+    const error = errorText(e);
+    process.stderr.write(`${label}: ${error}\n`);
+    return error;
+  }
 }
 
-/** The value after --name on the command line. */
-export function arg(name: string): string | undefined {
-  const i = process.argv.indexOf(`--${name}`);
-  return i > 0 ? process.argv[i + 1] : undefined;
-}
-
-export async function runTest(test: string, body: () => Promise<void>): Promise<never> {
-  current = { test, results: [], templates: new Map(), errors: [] };
-  const run = current;
-  let bodyError: string | undefined;
-  let judgeError: string | undefined;
-  let restoreError: string | undefined;
-
-  // The yield is inside the try: it stops the host's own server before it starts
-  // the one under test, so a yield that fails halfway must still be restored --
-  // which the finally below does, after the judge.
+/**
+ * Yield the GPU and run the test's body; the message of what failed, if anything.
+ * The yield is inside the try: it stops the host's own server before it starts the
+ * one under test, so a yield that fails halfway must still be restored -- which
+ * runTest does, after the judge.
+ */
+async function runBody(body: () => Promise<void>): Promise<string | undefined> {
   try {
     shell('gpu-yield.sh');
     await body();
+    return undefined;
   } catch (e) {
-    bodyError = e instanceof Error ? e.message : String(e);
-    process.stderr.write(`RUN ERROR: ${bodyError}\n`);
+    const error = errorText(e);
+    process.stderr.write(`RUN ERROR: ${error}\n`);
+    return error;
   }
+}
 
+/**
+ * The judgment of one recorded reply. A reply the script check failed is not sent --
+ * it fails anyway, and a judge asked to quote a loop loops with it.
+ */
+async function judgment(judge: Judge, r: Result, question: { template: string; grounded: boolean }, judgeError: string | undefined): Promise<Result['judge']> {
+  if (!r.checks.content.pass) return { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
+  if (judgeError) return { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
+  if (question.grounded && !r.groundedOn) return { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
+  process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
+  return judge.ask(question.template, readable(r.reply), r.groundedOn);
+}
+
+/** Judge every reply the run recorded; a reply passes when every check passed and the judge gave the passing answer. */
+async function judgeAll(judge: Judge, run: Run, judgeError: string | undefined): Promise<void> {
+  for (const r of run.results) {
+    r.judge = await judgment(judge, r, run.question(r), judgeError);
+    r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
+  }
+}
+
+export interface Tally { models: number; judged: number; abstained: number; notJudged: number; failed: number; empty: boolean }
+
+/** The run's counts, after every reply was judged. */
+function tally(run: Run): Tally {
+  return {
+    models: new Set([...run.results.map((r) => r.model), ...run.errors.map((e) => e.model)]).size,
+    judged: run.results.filter((r) => r.judge.verdict === 'yes' || r.judge.verdict === 'no').length,
+    abstained: run.results.filter((r) => r.judge.verdict === 'abstain').length,
+    notJudged: run.results.filter((r) => r.judge.verdict === 'not-judged').length,
+    failed: run.results.filter((r) => !r.pass).length + run.errors.length,
+    empty: run.results.length === 0,
+  };
+}
+
+export interface RunErrors { bodyError?: string; judgeError?: string; restoreError?: string }
+
+/**
+ * Run a test start to finish, as the diagram above shows, and return its exit code:
+ * 1 when anything failed or nothing was recorded. The script exits with it.
+ */
+export async function runTest(test: string, body: (run: Run) => Promise<void>): Promise<number> {
+  const run = new Run(test);
+  const judge = new Judge();
+  const bodyError = await runBody(() => body(run));
+  let judgeError: string | undefined;
+  let restoreError: string | undefined;
   try {
     // A judge that will not start abstains on every reply, so the run fails at once
     // instead of waiting out a timeout per question.
-    try {
-      shell('judge-up.sh');
-    } catch (e) {
-      judgeError = e instanceof Error ? e.message : String(e);
-      process.stderr.write(`JUDGE ERROR: ${judgeError}\n`);
-    }
-
-    // Judge every reply the run recorded. A reply the script check failed is not
-    // sent -- it fails anyway, and a judge asked to quote a loop loops with it.
-    for (const r of run.results) {
-      if (!r.checks.content.pass) {
-        r.judge = { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
-      } else if (judgeError) {
-        r.judge = { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
-      } else if (r.judgeName === 'grounded' && !r.groundedOn) {
-        r.judge = { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
-      } else {
-        process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
-        r.judge = await judge(run.templates.get(r)!, readable(r.reply), r.groundedOn);
-      }
-      r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
-    }
+    judgeError = runScript('judge-up.sh', 'JUDGE ERROR');
+    await judgeAll(judge, run, judgeError);
   } finally {
-    closeJudge();
+    judge.close();
     // A failed judge-down or restore must not throw away a run's verdicts: record
     // it, report as usual, and fail the run. The workflows run both again in an
     // always() step, which also covers a job that was cancelled or timed out.
-    try {
-      shell('judge-down.sh');
-    } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
-      judgeError ??= error;
-      process.stderr.write(`JUDGE ERROR: ${error}\n`);
-    }
-    try {
-      shell('gpu-restore.sh');
-    } catch (e) {
-      restoreError = e instanceof Error ? e.message : String(e);
-      process.stderr.write(`RESTORE ERROR: ${restoreError}\n`);
-    }
+    const downError = runScript('judge-down.sh', 'JUDGE ERROR');
+    judgeError ??= downError;
+    restoreError = runScript('gpu-restore.sh', 'RESTORE ERROR');
   }
 
-  const failed = run.results.filter((r) => !r.pass).length + run.errors.length;
-  const judged = run.results.filter((r) => r.judge.verdict === 'yes' || r.judge.verdict === 'no').length;
-  const abstained = run.results.filter((r) => r.judge.verdict === 'abstain').length;
-  const notJudged = run.results.filter((r) => r.judge.verdict === 'not-judged').length;
-  const models = new Set([...run.results.map((r) => r.model), ...run.errors.map((e) => e.model)]).size;
-  const empty = run.results.length === 0;
-
-  const lines = [
-    `## ${test}`,
-    '',
-    `**${models} model(s), ${run.results.length} reply(s), ${judged} judged, ${abstained} abstained, ${notJudged} failed the check, ${failed} failed**` +
-      (empty ? ' — no reply was recorded, so nothing was tested' : ''),
-    '',
-    '| Model | Prompt | Checks | Judge | Pass | Prefill tok/s | Decode tok/s | In / out tok | More | Reply |',
-    '|---|---|---|---|---|---|---|---|---|---|',
-    ...run.results.map((r) => {
-      const checks = Object.entries(r.checks).map(([k, v]) => `${k}: ${v.pass ? 'ok' : v.reason}`).join('; ');
-      const text = readable(r.reply).replace(/\s+/g, ' ').replace(/\|/g, '\\|').slice(0, 80);
-      const { inTokens, outTokens, prefillTps, decodeTps, ...more } = r.metrics;
-      const extra = Object.entries(more).map(([k, v]) => `${k}=${v}`).join(' ');
-      return `| ${r.model} | ${r.prompt} | ${checks} | ${r.judge.reason} | ${r.pass ? 'PASS' : 'FAIL'} | ${prefillTps} | ${decodeTps} | ${inTokens} / ${outTokens} | ${extra} | ${text} |`;
-    }),
-    ...run.errors.map((e) => `| ${e.model} | — | error: ${e.error.replace(/\|/g, '\\|').slice(0, 120)} | — | FAIL | — | — | — | — | — |`),
-    ...(bodyError ? ['', `Run error: ${bodyError}`] : []),
-    ...(judgeError ? ['', `Judge server failed: ${judgeError}`] : []),
-    ...(restoreError ? ['', `GPU restore failed: ${restoreError}`] : []),
-    '',
-  ];
-  const md = lines.join('\n');
-  process.stdout.write(md + '\n');
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
-
-  const out = arg('output');
-  if (out) {
-    mkdirSync(dirname(resolve(out)), { recursive: true });
-    writeFileSync(out, JSON.stringify({ test, models, judged, abstained, notJudged, failed, results: run.results, errors: run.errors, bodyError, judgeError, restoreError }, null, 2));
-  }
-  process.exit(failed > 0 || empty || bodyError || judgeError || restoreError ? 1 : 0);
+  const report = runReport(run, tally(run), { bodyError, judgeError, restoreError });
+  publish(report);
+  return report.exitCode;
 }

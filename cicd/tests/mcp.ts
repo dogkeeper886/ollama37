@@ -16,40 +16,31 @@
  *                              join the menu as distractors (e.g. npx @playwright/mcp@latest)
  */
 import { converse, ensureModel, load, unload } from './lib/ollama.js';
-import { arg, forEachModel, modelsArg, runTest } from './lib/run.js';
-import { Menu, type ServerConfig } from './lib/mcp.js';
+import { intArg, modelsArg, sizeOptions } from './lib/args.js';
+import { forEachModel, runTest } from './lib/run.js';
+import { Menu } from './lib/mcp.js';
+import { mcpServers } from './lib/config.js';
+import { windowFilled } from './lib/check.js';
 
-const split = (s: string | undefined) => (s ?? '').split(/\s+/).filter(Boolean);
-const forward = (names: string) =>
-  Object.fromEntries(names.split(',').map((n) => n.trim()).filter((n) => process.env[n]).map((n) => [n, process.env[n]!]));
+const PROMPT = 'tool-call';
+const servers = mcpServers();
 
-const servers: ServerConfig[] = [{
-  name: 'server',
-  command: process.env.MCP_COMMAND ?? 'docker',
-  args: split(process.env.MCP_ARGS ?? 'run --rm -i -e TESTLINK_URL -e TESTLINK_API_KEY dogkeeper886/testlink-mcp:latest'),
-  env: forward(process.env.MCP_ENV ?? 'TESTLINK_URL,TESTLINK_API_KEY'),
-}];
-if (process.env.MCP_DISTRACTOR_COMMAND) {
-  servers.push({ name: 'distractor', command: process.env.MCP_DISTRACTOR_COMMAND, args: split(process.env.MCP_DISTRACTOR_ARGS) });
-}
+const numCtx = intArg('num-ctx');
+const numBatch = intArg('num-batch');
+const options = sizeOptions(numCtx, numBatch);
 
-const int = (name: string) => { const v = arg(name); if (v && !/^[1-9][0-9]*$/.test(v)) throw new Error(`--${name} must be a positive integer`); return v ? Number(v) : undefined; };
-const numCtx = int('num-ctx');
-const numBatch = int('num-batch');
-const options = { ...(numCtx ? { num_ctx: numCtx } : {}), ...(numBatch ? { num_batch: numBatch } : {}) };
-
-await runTest('mcp', async () => {
+process.exit(await runTest('mcp', async (run) => {
   const menu = await Menu.open(servers);
   process.stderr.write(`menu: ${menu.tools.length} tool(s) from ${servers.map((s) => s.name).join(' + ')}\n`);
   try {
-    await forEachModel(modelsArg('OLLAMA37_MCP_MODELS'), async (model) => {
+    await forEachModel(run, modelsArg('OLLAMA37_MCP_MODELS'), async (model) => {
       await ensureModel(model);
-      await load(model, 'tool-call', { options });
-      const r = await converse(model, 'tool-call', menu, { options });
-      if (r.metrics.saturated) r.checks.window = { pass: false, reason: `a round filled the context window (max prompt ${r.metrics.maxPrompt})` };
+      await load(model, PROMPT, { options });
+      const r = await converse(run, model, PROMPT, menu, { options });
+      if (r.metrics.saturated) r.checks.window = windowFilled(r.metrics.maxPrompt);
       await unload(model);
     });
   } finally {
     await menu.close();
   }
-});
+}));

@@ -20,7 +20,7 @@ Setup is shell, not tests: it leaves a usable image and a healthy server, or fai
 ```
 runTest('models', body)
   ├─ yield GPU          cicd/scripts/gpu-yield.sh
-  ├─ body: generate(model, name) → reply → check → recorded
+  ├─ body(run): generate(run, model, name) → reply → check → recorded
   ├─ start the judge    cicd/scripts/judge-up.sh
   ├─ judge every recorded reply
   ├─ remove the judge   cicd/scripts/judge-down.sh
@@ -28,7 +28,7 @@ runTest('models', body)
   └─ report + exit      "N models, N replies, N judged, K failed"
 ```
 
-- `lib/ollama.ts` is the only code that talks to Ollama. `generate` (and `converse`, the same with a tool menu) is the only way to get model text, and it refuses outside `runTest`.
+- `lib/ollama.ts` is the only code that talks to Ollama. `generate` (and `converse`, the same with a tool menu) is the only way to get model text, and it records into a run, which only `runTest` makes.
 - `lib/check.ts`: the reply has text, is not a loop, holds what the prompt planted, and is not a refusal.
 - `lib/judge.ts`: Claude Code on Ollama (`JUDGE_BASE_URL`, `JUDGE_MODEL`), in an empty working directory, one fresh session per question. The answer must open with yes or no; anything else is an abstain, and an abstain fails.
 - The judge has its own server, so no build moves it (#597). `judge-up.sh` runs the digest-pinned `JUDGE_IMAGE` from the `cicd-1` GitHub environment as `ollama37-judge` on `:11435`, with the host's model store mounted read-only and pruning off, and fails unless `ornith-1.5:9b` is the pinned digest. The host's own server, a systemd unit or a bare binary, never judges, and it gets the GPU back after the last verdict.

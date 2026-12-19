@@ -1,5 +1,5 @@
 /**
- * The agent judge (#542). Used only by lib/ollama.ts, through lib/run.ts.
+ * The agent judge (#542). Used only by lib/run.ts, which makes one Judge per run and closes it.
  *
  * One job: put a question from prompts.yaml to an agent and read back yes or no.
  * The agent is an ACP agent (default: the bundled Claude one) spawned over stdio,
@@ -16,7 +16,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   ClientSideConnection,
@@ -27,7 +27,9 @@ import {
   type RequestPermissionRequest,
   type RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
-import { warmupQuestion } from './prompts.js';
+import { PLACEHOLDER, warmupQuestion } from './prompts.js';
+import { config, inheritedEnv } from './config.js';
+import { errorText } from './errors.js';
 
 export interface Judgment {
   verdict: 'yes' | 'no' | 'abstain';
@@ -54,34 +56,28 @@ const REPLY_LIMIT = 1000;
  */
 const RESULT_LIMIT = 2500;
 
-/**
- * The judge's working directory: empty, outside any repository. Claude Code puts
- * the git status and recent commits of its working directory into the system
- * prompt; run inside this repo, the judge read our commits about the judge and
- * reasoned from them ("a test case for a judge ... mentioned in the git history").
- */
-const JUDGE_CWD = mkdtempSync(join(tmpdir(), 'ollama37-judge-'));
-
 /** The agent's environment: JUDGE_BASE_URL/JUDGE_MODEL become the Anthropic-compatible settings. */
 function agentEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = inheritedEnv();
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
   delete env.CLAUDE_CODE_SSE_PORT;
-  if (env.JUDGE_BASE_URL) {
+  if (config.judgeBaseUrl) {
     // The auth token has to follow the base URL; set one without the other and the
     // fallback to Claude breaks instead of degrading.
-    env.ANTHROPIC_BASE_URL = env.JUDGE_BASE_URL;
+    env.ANTHROPIC_BASE_URL = config.judgeBaseUrl;
     env.ANTHROPIC_AUTH_TOKEN = 'ollama';
-    if (env.JUDGE_MODEL) {
-      env.ANTHROPIC_MODEL = env.JUDGE_MODEL;
-      env.ANTHROPIC_DEFAULT_HAIKU_MODEL = env.JUDGE_MODEL; // Claude Code's side calls; ollama has no haiku
+    if (config.judgeModel) {
+      env.ANTHROPIC_MODEL = config.judgeModel;
+      env.ANTHROPIC_DEFAULT_HAIKU_MODEL = config.judgeModel; // Claude Code's side calls; ollama has no haiku
     }
   }
   return env;
 }
 
 class Agent {
+  constructor(private readonly cwd: string) {}
+
   private child?: ChildProcess;
   private conn?: ClientSideConnection;
   /** This turn's agent messages; a new messageId starts a new one (ACP). */
@@ -103,10 +99,10 @@ class Agent {
 
   private spawnAgent(): ChildProcess {
     const stdio: ['pipe', 'pipe', 'inherit'] = ['pipe', 'pipe', 'inherit'];
-    if (process.env.JUDGE_AGENT) return spawn(process.env.JUDGE_AGENT, { cwd: JUDGE_CWD, stdio, env: agentEnv(), shell: true });
+    if (config.judgeAgent) return spawn(config.judgeAgent, { cwd: this.cwd, stdio, env: agentEnv(), shell: true });
     const req = createRequire(import.meta.url);
     const entry = resolve(dirname(req.resolve('@agentclientprotocol/claude-agent-acp/package.json')), 'dist/index.js');
-    return spawn(process.execPath, [entry], { cwd: JUDGE_CWD, stdio, env: agentEnv() });
+    return spawn(process.execPath, [entry], { cwd: this.cwd, stdio, env: agentEnv() });
   }
 
   private async start(): Promise<void> {
@@ -174,7 +170,7 @@ class Agent {
     // none, are loaded). Without it a server added to ~/.claude.json -- playwright,
     // once -- rode along on every question and pushed it past the judge's 4k context.
     const { sessionId } = await this.within(
-      this.conn!.newSession({ cwd: JUDGE_CWD, mcpServers: [], _meta: { claudeCode: { options: { tools: [], strictMcpConfig: true } } } }),
+      this.conn!.newSession({ cwd: this.cwd, mcpServers: [], _meta: { claudeCode: { options: { tools: [], strictMcpConfig: true } } } }),
       'agent session/new',
     );
     this.messages = [];
@@ -202,47 +198,83 @@ class Agent {
   }
 }
 
-let agent: Agent | undefined;
-
 /**
- * Put `question` (a judge template from prompts.yaml) to the judge, with
- * `{reply}` and `{result}` filled in, and read its verdict: the answer must OPEN
- * with yes or no, past markdown and quotes. The reasoning streams separately (the
- * thinking), so a sound answer leads with its verdict ("**Yes** -- this is random
- * words") and the explanation after it is full of "no" that must not count.
- * Anything else -- a hedge, another language, a verdict buried mid-answer -- is
- * an abstain, which fails the reply. (?:\1)? absorbs a doubled turn ("yesyes").
+ * The judge question with the reply and the tool result in it. A cut is said out
+ * loud, so the judge does not read "absent from what it was shown" as "absent from
+ * the result".
  */
-export async function judge(template: string, reply: string, result = ''): Promise<Judgment> {
-  // A cut is said out loud, so the judge does not read "absent from what it was
-  // shown" as "absent from the result".
+function fillQuestion(template: string, reply: string, result: string): string {
   const cut = (s: string, limit: number) =>
     s.length > limit ? `${s.slice(0, limit)}... (cut here; the full text is ${s.length} characters)` : s;
-  const question = template.replaceAll('{reply}', cut(reply, REPLY_LIMIT)).replaceAll('{result}', cut(result, RESULT_LIMIT));
-  if (!agent) {
-    agent = new Agent();
-    // A throwaway turn with a long deadline, so the cold start (agent spawn, judge
-    // model load) is not charged to the first real question. Failing here still
-    // leaves the question below to abstain on its own.
-    agent.limit = WARMUP_MS;
-    await agent.ask(warmupQuestion()).catch(() => {});
-    agent.limit = TIMEOUT_MS;
-  }
-  let answer: string;
-  try {
-    answer = await agent.ask(question);
-  } catch (e) {
-    return { verdict: 'abstain', reason: `judge could not answer: ${e instanceof Error ? e.message : e}` };
-  }
-  const thinking = agent.thoughts.trim();
+  return template.replaceAll(PLACEHOLDER.reply, cut(reply, REPLY_LIMIT)).replaceAll(PLACEHOLDER.result, cut(result, RESULT_LIMIT));
+}
+
+/**
+ * The verdict in an answer: it must OPEN with yes or no, past markdown and quotes.
+ * The reasoning streams separately (the thinking), so a sound answer leads with its
+ * verdict ("**Yes** -- this is random words") and the explanation after it is full
+ * of "no" that must not count. Anything else -- a hedge, another language, a
+ * verdict buried mid-answer -- is an abstain, which fails the reply. (?:\1)?
+ * absorbs a doubled turn ("yesyes").
+ */
+function verdictOf(answer: string, thinking: string): Judgment {
   const first = answer.toLowerCase().replace(/^[\s*_`#>"'“”‘’]+/, '').match(/^(yes|no)(?:\1)?\b/);
   if (!first) return { verdict: 'abstain', reason: `no yes/no in: ${answer.slice(0, 120)}`, thinking };
   const v = first[1] as 'yes' | 'no';
   return { verdict: v, reason: `judge said ${v}`, thinking };
 }
 
-/** Stop the agent process at the end of a run. */
-export function closeJudge(): void {
-  agent?.kill();
-  agent = undefined;
+/**
+ * The judge of one run: its agent, started by the first question, and the agent's
+ * working directory -- empty, outside any repository. Claude Code puts the git
+ * status and recent commits of its working directory into the system prompt; run
+ * inside this repo, the judge read our commits about the judge and reasoned from
+ * them ("a test case for a judge ... mentioned in the git history"). The directory
+ * is made for the first question and removed by close(), so a run that judges
+ * nothing makes none and a run that does leaves none behind.
+ */
+export class Judge {
+  private agent?: Agent;
+  private cwd?: string;
+
+  /**
+   * Put `question` (a judge template from prompts.yaml) to the judge, with
+   * `{reply}` and `{result}` filled in, and read its verdict (verdictOf). An agent
+   * that cannot answer abstains, which fails the reply.
+   */
+  async ask(template: string, reply: string, result = ''): Promise<Judgment> {
+    const question = fillQuestion(template, reply, result);
+    const agent = await this.ready();
+    let answer: string;
+    try {
+      answer = await agent.ask(question);
+    } catch (e) {
+      return { verdict: 'abstain', reason: `judge could not answer: ${errorText(e)}` };
+    }
+    return verdictOf(answer, agent.thoughts.trim());
+  }
+
+  /**
+   * The agent, started on the first call. A throwaway turn with a long deadline goes
+   * first, so the cold start (agent spawn, judge model load) is not charged to the
+   * first real question. Failing it still leaves that question to abstain on its own.
+   */
+  private async ready(): Promise<Agent> {
+    if (!this.agent) {
+      this.cwd ??= mkdtempSync(join(tmpdir(), 'ollama37-judge-'));
+      this.agent = new Agent(this.cwd);
+      this.agent.limit = WARMUP_MS;
+      await this.agent.ask(warmupQuestion()).catch(() => {});
+      this.agent.limit = TIMEOUT_MS;
+    }
+    return this.agent;
+  }
+
+  /** Stop the agent at the end of the run, and remove its working directory. */
+  close(): void {
+    this.agent?.kill();
+    this.agent = undefined;
+    if (this.cwd) rmSync(this.cwd, { recursive: true, force: true });
+    this.cwd = undefined;
+  }
 }
