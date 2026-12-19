@@ -2,9 +2,13 @@
 
 ollama37 already has the core of this idea: Gemma 4's MTP drafter proposes tokens and one
 batched forward checks them ([mtp-drafting.md](../mtp-drafting.md), #461). One draft per step
-decodes 15 % faster on `gemma4:31b`; two or three drafts are slower. Strata's study points at
-three gaps that keep the gain small: each draft costs a host round trip, the check grows too fast
-with the number of tokens, and DeltaNet models cannot draft at all. All three fit in ollama37.
+decodes 15 % faster on `gemma4:31b`; two or three drafts are slower. Three gaps keep the gain
+small. The draft step costs more than its arithmetic: with drafting on, each graph is built only
+after the last one finishes, every check makes the output die re-capture the draft's CUDA graph,
+and the check itself runs without CUDA graphs. The check grows with each token although it reads
+each weight once, by inference because the K80's 1-token path is limited by arithmetic, not by
+memory. And DeltaNet models cannot draft, though the Qwen 3.5-family files on the K80 host already
+carry an MTP block that ollama37 skips. All three fit in ollama37.
 
 ## What ollama37 does today
 
@@ -13,7 +17,11 @@ with the number of tokens, and DeltaNet models cannot draft at all. All three fi
   `model/models/gemma4/model_draft.go:29-33,85-87`). No library model ships one.
 - **Draft loop.** `draft()` runs one drafter forward per draft, copies the full 262,144-word
   logits row and the hidden state to the host, and takes the argmax in a Go loop
-  (`runner/ollamarunner/runner.go:1084-1104`).
+  (`runner/ollamarunner/runner.go:1084-1104`). The next token's embedding comes from the target's
+  table (`model/models/gemma4/model_draft.go:65`), which is q6_K, 1.1 GiB, and sits on the CPU
+  with the other inputs; CUDA's `GET_ROWS` takes no q6_K (`ggml-cuda.cu:4255-4271`).
+- **Build order.** With drafting on, the runner builds each batch only after the last one
+  finishes (`docs/mtp-drafting.md:61-64`), so graph building no longer overlaps compute.
 - **Check.** The next batch is `[next, d1..dk]` in one forward; `specDecode` keeps a draft while
   the sampler's pick equals it (`runner/ollamarunner/runner.go:1006-1078`). At temperature 0 that is greedy; above 0
   it matches speculative sampling in distribution, because the drafter's pick is greedy.
@@ -23,9 +31,18 @@ with the number of tokens, and DeltaNet models cannot draft at all. All three fi
 - **Bit-exact check.** The 2–4-token K80 kernels run each column with the batch-1 arithmetic, for
   q4_K and q6_K weights (`ml/backend/ggml/ggml/src/ggml-cuda/mmvq-k80.cu:682-686,941-949`), and
   attention runs the 1-token kernel per token for 2–4 query tokens (`ggml-cuda.cu:2378-2405`).
-  Other weight types and more than 4 tokens use ggml's generic path.
+  Other weight types and more than 4 tokens use ggml's generic path. Every `gemma4:31b` layer
+  weight is q4_K or q6_K (its GGUF header), so the whole check runs on `mmvq_k80_ny`, which reads
+  each weight once for all 2–4 inputs (commit `60e8947e`); the drafter's q8_0 runs on the 1-token
+  K80 kernel (`mmvq-k80.cu:585-586`).
 - **CUDA graphs.** A batch of more than 1 token is never captured (`ggml-cuda.cu:3134-3140`), so
-  the check step and, by inference, the draft steps run without graphs.
+  every die runs the check without graphs. A 1-token draft step can be captured, but the check
+  overwrites the saved node properties the next draft is compared against
+  (`ggml-cuda.cu:3258-3269`), so the output die re-captures the draft graph on every step.
+- **MTP blocks in the Qwen files.** `qwen3.6:35b`, `ornith-1.5:35b`, `qwen4:35b-a3b` and
+  `qwen3.6:27b` each carry one (`nextn_predict_layers` = 1): `nextn.eh_proj`, `enorm`, `hnorm`
+  and a full attention layer with its MoE or FFN. ollama37 skips allocating it
+  (`ml/backend/ggml/ggml.go:200-221`, #489).
 - **Measured** (`docs/mtp-drafting.md:44-56`, `gemma4:31b`, three dies, sampled Claude Code
   sessions):
 
@@ -41,18 +58,24 @@ with the number of tokens, and DeltaNet models cannot draft at all. All three fi
 
 **Inference from those numbers.** One draft at 76 % gives 1.76 tokens per step at a cost of
 1.34–1.40×, which predicts 1.26–1.31× the speed; the sessions measured 1.15×. The gap puts the
-draft itself — the drafter forward, the 1 MB logits copy and the Go argmax — at about 13–19 % of a
-1-token step. The two measurements came from different runs, so this needs a direct measurement.
+draft itself at about 13–19 % of a 1-token step, 26–38 ms. The two measurements came from
+different runs, so this needs a direct measurement. From the code, the 1 MiB logits copy, its
+conversion and the Go argmax are about 1 ms, and the drafter's 515 MB of q8_0 weights a few ms; the
+rest would be the serialized graph builds, the per-step re-capture and the check without graphs,
+which no measurement has split yet. A 1-token step reads 17.4 GiB of weights, its layers and output head, in 200 ms, about
+93 GB/s, while one die peaks at 240 GB/s and the dies take turns, so the 1-token path is limited by
+arithmetic or latency, not memory. That fits a 2-token check costing 1.34–1.40× though it reads
+each weight once (an inference).
 
 ## Verdict per row
 
 | Strata row | ollama37 today | Verdict | Why, and what a port needs |
 |---|---|---|---|
-| `Mtp`: the model's MTP layer drafts up to 3 tokens | Gemma 4 only, a fixed number of drafts | **in ollama37** (Gemma 4); **ollama37** for DeltaNet models | Strata drafts on Qwen DeltaNet models because its check leaves the recurrent state alone and its commit replays the accepted tokens from stored inputs (`include/strata/core/verify.hpp`, the STATE paragraph). ollama37 refuses recurrent models for lack of that rollback. Porting the replay into `kvcache/recurrent_checkpoints.go`'s path would let `ornith-1.5:35b` and `qwen3.6:35b` draft, if their files carry MTP tensors (#489 stopped allocating qwen35's) |
-| Verify window: T tokens in one pass, bit for bit greedy | One batched forward; bit-exact for q4_K and q6_K at 2–4 tokens | **in ollama37**; the cost growth is **ollama37** work | Strata's window costs the dense weights read once. ollama37's 3-token step costs 2.1×, not near 1×, so the second draft cannot pay at 65 % acceptance. A per-op profile of the 3-token step would show what grows: the `mmvq-k80` FP32 arithmetic, attention per token, or launches |
+| `Mtp`: the model's MTP layer drafts up to 3 tokens | Gemma 4 only, a fixed number of drafts | **in ollama37** (Gemma 4); **ollama37** for DeltaNet models | Strata drafts on Qwen DeltaNet models because its check leaves the recurrent state alone and its commit replays the accepted tokens from stored inputs (`include/strata/core/verify.hpp`, the STATE paragraph). ollama37 refuses recurrent models for lack of that rollback. Porting the replay into `kvcache/recurrent_checkpoints.go`'s path would let `ornith-1.5:35b` and `qwen3.6:35b` draft, and their files already carry an MTP block, which ollama37 skips today (`ml/backend/ggml/ggml.go:200-221`, #489) |
+| Verify window: T tokens in one pass, bit for bit greedy | One batched forward; bit-exact for q4_K and q6_K at 2–4 tokens | **in ollama37**; the cost growth is **ollama37** work | Strata's window costs the dense weights read once. ollama37's 3-token step costs 2.1×, not near 1×, so the second draft cannot pay at 65 % acceptance. The check already reads each weight once; by inference its extra cost is the K80's arithmetic, since a 1-token step runs well under a die's memory bandwidth. A per-op profile of the check would confirm it and show attention's share |
 | Prompt lookup: up to 5 drafts copied from earlier context | Not found | **ollama37** | Pure Go in the runner: match the last tokens against the sequence's history and propose the continuation, then check it with the existing batched forward. It needs no drafter, so every model gains it. One draft pays when acceptance exceeds the step-cost excess, 34–40 % at 2 tokens. Agent sessions that re-emit code are the case Strata measured (+6–11 %). Recurrent models wait for the replay row above |
 | DFlash2: 7 drafts from one forward of a trained drafter | Not found | **skip** | It needs a drafter trained per model (`tools/dflash2_pack.py`) and pays on large Blackwell cards; on the K80 a 7-token check costs far more than 2.5× |
-| Conditional CUDA graph: the draft loop on the GPU | Each draft is a host round trip | **skip** the conditional node (CUDA 12.4); **ollama37** for the idea | ggml has `argmax` and `get_rows`, so the k draft steps can chain in one graph on the GPU and copy back only k token ids instead of k logits rows. This targets the 13–19 % draft cost inferred above |
+| Conditional CUDA graph: the draft loop on the GPU | Each draft is a host round trip | **skip** the conditional node (CUDA 12.4); **ollama37** for the idea | ggml has `argmax` and `get_rows`, so the k draft steps can chain in one graph and copy back only k token ids instead of k logits rows. Two limits: each draft still looks up its next token's embedding on the CPU, because the target's q6_K table sits there and CUDA's `GET_ROWS` takes no q6_K; and at one draft the copy it saves is about 1 ms. The larger draft-side costs, the serialized builds and the per-step re-capture, need a CUDA graph cache per key (#703's backport) and graph building ahead of compute again |
 | `spec_prob` / `coupled_draft`: more drafts accepted under sampling | Greedy draft, exact-match check | **in ollama37** for correctness; **ollama37** for coupled sampling | With a greedy drafter, ollama37's exact match already equals `min(1, p/q)` in distribution. Coupled sampling, where the drafter samples with the target's chain and the same random number, raises acceptance at temperature above 0, which Claude Code uses. It is a Go change in `sample/` and `runner/ollamarunner/runner.go`; its gain is unmeasured |
 | Bit-plane output head: a cheap bound prunes the vocabulary, then exact scores | Full logits to the host, sampling on the CPU | **skip** | It needs `sm_80` int8 tensor cores. The cheaper part, a GPU argmax that copies one id instead of 262,144 floats, folds into the draft-loop row |
 
@@ -64,6 +87,9 @@ draft itself — the drafter forward, the 1 MB logits copy and the Go argmax —
 - Read Strata's `mtp.hpp`, `verify.hpp`, `spec_prob.hpp`, `coupled_draft.hpp`, `dflash2.hpp`,
   `lookup_default.hpp` and `include/strata/kernels/vhead_bitplane.hpp` at commit `eb6613f`.
 - Derived the draft-cost estimate and the lookup break-even from the measured numbers.
+- In a second pass, read the GGUF headers of `gemma4:31b` and the Qwen 3.5-family files (file
+  reads only), traced the drafter's embedding lookup, the CUDA graph property check, CUDA's
+  `GET_ROWS` types and the K80 kernels' type gates, and read commit `60e8947e`.
 
 ## What I could not do
 
@@ -71,19 +97,20 @@ draft itself — the drafter forward, the 1 MB logits copy and the Go argmax —
   the GPU, which this study did not use.
 - Count how often agent sessions repeat earlier text, which sets prompt lookup's acceptance:
   that needs real session logs replayed through a tokenizer.
-- Check which ollama37 model files carry MTP tensors besides Gemma 4's merged drafter.
 
 ## What still needs doing
 
-1. On the K80, time one draft step against a 1-token target step on `gemma4:31b`, and split it
-   into the drafter forward, the logits copy and the Go argmax. This confirms or kills the 13–19 %
-   inference.
-2. Profile a 3-token check step per op against a 1-token step, at the context of the measured
+1. On the K80, time one drafting step on `gemma4:31b` with `OLLAMA_DEBUG=2` timestamps, split
+   into the check's build and compute and the draft's build, compute and readback, and count the
+   CUDA graph captures per step. This confirms or kills the 13–19 % inference and picks the first
+   fix.
+2. Profile a 2- and a 3-token check per op against a 1-token step, at the context of the measured
    sessions.
 3. Replay a few Claude Code sessions' token streams and count how often the last 3–4 tokens recur
    with a matching continuation: prompt lookup's acceptance.
 4. Add per-position acceptance counts (#701 proposes them), so the draft depth can be chosen from
    data.
 5. Then port in this order, benchmarking each against `main` by
-   [porting-k80.md](../porting-k80.md): the on-GPU draft loop, prompt lookup, the recurrent-state
-   replay, coupled sampling.
+   [porting-k80.md](../porting-k80.md): the per-key CUDA graph cache (shared with #703), the
+   on-GPU draft loop, prompt lookup, the recurrent-state replay with the Qwen MTP block, coupled
+   sampling.
