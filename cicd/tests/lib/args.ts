@@ -1,5 +1,6 @@
 /**
- * A test script's command line (#542): the value after a flag, and the model list.
+ * A test script's command line (#542): the value after a flag, the model list, and
+ * the Ollama options that --num-ctx and --num-batch set.
  */
 
 /** Models from --models "a b c" (or comma-separated); the fallback is the runner's list. */
@@ -24,3 +25,7 @@ export function intArg(name: string): number | undefined {
   if (!/^[1-9][0-9]*$/.test(v)) throw new Error(`--${name} must be a positive integer, got "${v}"`);
   return Number(v);
 }
+
+/** The options that size a model's window and compute graph: each only when it is set. */
+export const sizeOptions = (numCtx?: number, numBatch?: number) =>
+  ({ ...(numCtx ? { num_ctx: numCtx } : {}), ...(numBatch ? { num_batch: numBatch } : {}) });

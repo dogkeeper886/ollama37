@@ -16,7 +16,7 @@
  *                              join the menu as distractors (e.g. npx @playwright/mcp@latest)
  */
 import { converse, ensureModel, load, unload } from './lib/ollama.js';
-import { intArg, modelsArg } from './lib/args.js';
+import { intArg, modelsArg, sizeOptions } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
 import { Menu, serversFromEnv } from './lib/mcp.js';
 import { windowFilled } from './lib/check.js';
@@ -25,7 +25,7 @@ const servers = serversFromEnv();
 
 const numCtx = intArg('num-ctx');
 const numBatch = intArg('num-batch');
-const options = { ...(numCtx ? { num_ctx: numCtx } : {}), ...(numBatch ? { num_batch: numBatch } : {}) };
+const options = sizeOptions(numCtx, numBatch);
 
 await runTest('mcp', async () => {
   const menu = await Menu.open(servers);
