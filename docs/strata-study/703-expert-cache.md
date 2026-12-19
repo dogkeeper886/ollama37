@@ -150,3 +150,6 @@ persistent thread pool, and most at long context, where attention leaves the CPU
    VRAM subset would reach. Strata reached 64 % with 4,105 slots on its model.
 5. Only if step 4 shows a high hit rate, write the custom `MUL_MAT_ID` op for step 2.
 6. For qwen4, measure the KV cache's share of VRAM at long context before porting KV streaming.
+   By its GGUF header, its 10 QSA layers hold about 20 KiB of K and V a token (2 KV heads × 256,
+   f16) plus the indexer's keys: about 1.3 GiB at 64K and 5 GiB at 256K, an estimate. So streaming
+   matters only toward its 1M context, or from about 128K on one board.
