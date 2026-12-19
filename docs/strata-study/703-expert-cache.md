@@ -6,7 +6,9 @@ in VRAM, so there is nothing to cache. The idea pays where a model outgrows VRAM
 does on one K80 board (24 GB): today whole layers then fall to the CPU, attention included.
 Strata's study gives a path in three steps: move only the experts to the CPU (ollama37), keep a
 ranked subset of them in VRAM (ollama37, with a custom ggml op), and swap that subset as the
-conversation goes (strata37).
+conversation goes (strata37). Step 1's gain is what the CPU stops reading, above all attention at
+long context, and on the K80 it needs a CUDA graph cache per split and a persistent CPU thread
+pool to pay.
 
 ## What ollama37 does today
 
@@ -45,6 +47,72 @@ conversation goes (strata37).
 | KV streaming `--kv-resident` + `kv_lazy` | KV on its layer's device, f16 | **ollama37** for qwen4's QSA layers; **skip** for dense attention | QSA reads only the blocks its indexer picks, so cold blocks can wait in pinned RAM and the GPU reads them over PCIe when picked. A dense-attention model reads every cell on every token, so streaming would read the whole cache over PCIe each token. Strata's 8-bit default needs a quantized cache without flash attention, which ollama37 does not have on the K80 |
 | `PleTable`: the n-gram table on the SSD | qwen4's table in host RAM, looked up on the CPU | **in ollama37** (RAM); **skip** the SSD tier | RAM already keeps the table off the GPU. Direct SSD reads matter only on a host whose RAM cannot hold 13.4 GiB beside the weights |
 
+## Step 1, worked out
+
+Moving only the experts to the CPU is a small change in ollama37, but on the K80 it brings three
+costs, and the model files show that its gain comes from what the CPU stops reading, not from
+VRAM. The figures below are estimates from GGUF tensor sizes and an assumed CPU read rate of about
+30 GB/s; none is measured.
+
+**What the model files say.** The expert tensors (`blk.N.ffn_*_exps*`) against the rest of each
+layer, read from the GGUF headers of the models on the K80 host:
+
+| Model | Size | Experts' share | Per layer: experts / rest | Experts used per token |
+|---|--:|--:|--:|--:|
+| `qwen3.6:35b`, `ornith-1.5:35b` | 20.2 GiB | 92 % | 466 / 23 MiB | 8 of 256 |
+| `qwen4:35b-a3b` | 33.6 GiB, 13.8 GiB of it host tables | 56 % | 466 / 29 MiB | 8 of 256 |
+| `flint-1.1` | 22.5 GiB | 95 % | 445 / 17 MiB | 6 of 256 |
+| `gemma4:26b` | 15.8 GiB | 85 % | 456 / 57 MiB | 8 of 128 |
+| `gpt-oss:20b` | 12.8 GiB | 74 % | 404 / 51 MiB | 4 of 32 |
+
+- Moving a layer's experts frees nearly as much VRAM as moving the whole layer, so a 35B on one
+  board sends about the same handful of layers off the GPU either way.
+- What differs is the CPU's work per token for each such layer. A whole layer costs its 23 MiB of
+  attention and shared weights, its routed experts (8/256 of 466 MiB, about 15 MiB), and attention
+  over its KV cache: a qwen3.6 full-attention layer, every fourth layer, holds 2 KiB a token, so
+  128 MiB at 64K. Experts only cost the 15 MiB.
+- For scale: five qwen3.6 layers cost the CPU about 190 MiB a token today, plus 128–256 MiB of KV
+  at 64K, so 10–15 ms; their experts alone cost about 75 MiB, 2.5 ms. Against a 48 ms token
+  (ornith's 21 tok/s at 6K on three dies, #609), that is 18–27 % at 64K and about 8 % at a short
+  context, before the costs below.
+
+**How it fits ollama37.**
+
+- *Placement:* one new case in the tensor switch (`ml/backend/ggml/ggml.go:381-427`) sends a chosen
+  layer's `ffn_*_exps*` tensors to `cpuDeviceBufferType`. `createTensor` charges every tensor to
+  its buffer type's `Weights[N]` (`ml/backend/ggml/ggml.go:354-360`), so the memory report needs no
+  change.
+- *Request:* the chosen layers travel beside `GPULayers` in `LoadRequest` (`llm/server.go:578-595`).
+- *Planner:* `buildLayout` sums each layer's weights and cache over every device
+  (`llm/server.go:1003-1011`), and `assignLayers` places whole layers. The server can sum each
+  layer's expert bytes from the GGUF tensor table, then pick the smallest k for which every layer
+  fits with the first k layers' experts on the CPU, and fall back to today's whole layers only if
+  no k fits. A model that fits today is unchanged.
+- *Decode:* the expert `MUL_MAT_ID`s run on the CPU by their weights (`ggml-backend.cpp:852-865`),
+  and the expand passes (`ggml-backend.cpp:1006-1085`) give the ops between them to the CPU too.
+  So each such layer runs GPU → CPU → GPU, two hand-offs, the first behind a stream sync
+  (`ggml-backend.cpp:1600-1610`). This is read from the code; `GGML_SCHED_DEBUG` confirms it per
+  model.
+- *Prefill:* from 32 tokens, op offload moves each expert matmul to the first GPU holding layers
+  (`ggml-backend.cpp:854-859`) and copies its routed experts every batch; a layer on the other die
+  sends its activations there and back.
+
+**Three K80 costs.**
+
+1. *CUDA graphs.* ggml-cuda keeps one graph per die and turns graphs off for good after 4
+   consecutive re-captures (`ggml-cuda.cu:3786-3792`). The die that holds the CPU-expert layers
+   runs k + 1 GPU splits a token, so it loses its graph, which gave `qwen3.6:35b` and the ornith
+   35B models +13 % decode (#577). llama.cpp `b12973`, which upstream ollama builds, looks a graph
+   up per key (`cuda_ctx->cuda_graph(graph_key)`, in the context of
+   `llama/compat-k80/1002-kepler-cuda-graphs.patch` on `ref/upstream-k80`). Backporting that keeps
+   one graph per split.
+2. *Threads.* Each CPU split creates and frees its own thread pool (#704), so k layers start up to
+   7k threads a token. #704's persistent pool removes that.
+3. *Prefill copies* come from pageable memory (#706). Pinning the CPU-held experts speeds them.
+
+So step 1 stays **ollama37**, but it pays only together with the per-split graph cache and the
+persistent thread pool, and most at long context, where attention leaves the CPU.
+
 ## What I did
 
 - Read ollama37's placement, offload, KV and host-table code, and checked the tensor switch
@@ -55,6 +123,11 @@ conversation goes (strata37).
   commit `eb6613f`.
 - Read the earlier K80 studies #352, #609 and #628, and the tested-model list in
   [README.md](../../README.md), to find where a model outgrows VRAM.
+- In a second pass, read the GGUF headers of six MoE models on the K80 host for their expert and
+  attention sizes (file reads only), traced the planner (`llm/server.go:999-1105`), the
+  scheduler's expand passes and the CUDA graph give-up rule, and read #577 and the CUDA graph
+  patch on `ref/upstream-k80`. The host has 32 GB of RAM, enough for qwen4's 13.4 GiB table beside
+  a few GiB of CPU experts.
 
 ## What I could not do
 
@@ -62,17 +135,18 @@ conversation goes (strata37).
   keeps: that needs the K80.
 - Measure how often each expert is routed on real prompts, which sets the hit rate a VRAM subset
   would reach: that needs the model running on the GPU.
-- Read the K80 host's RAM size, which decides whether the 13.4 GiB table and a CPU expert copy fit
-  together.
+- Time today's whole-layer offload, so the estimates in "Step 1, worked out" are unchecked.
 
 ## What still needs doing
 
-1. On two dies (one board), load `qwen3.6:35b` or `qwen4:35b-a3b` with a long context, and record
-   the layers on the CPU, decode tok/s and prefill tok/s. This is the baseline every step below
-   has to beat.
-2. Add the step-1 placement (experts of chosen layers on the CPU, attention on the GPU) and
-   compare on the same setup, by [porting-k80.md](../porting-k80.md).
-3. Log each layer's routed experts over a few sessions to measure the hit rate a profile-ranked
+1. On two dies (one board), load `ornith-1.5:35b-64k` at an 8K and a 48K+ context, and record the
+   layers on the CPU, decode tok/s and prefill tok/s; run `GGML_SCHED_DEBUG` once to see the
+   splits. This is the baseline every step below has to beat.
+2. Backport llama.cpp's per-key CUDA graph cache to the vendored ggml-cuda, and check that today's
+   models keep their decode speed.
+3. Add the step-1 placement and planner with #704's persistent thread pool, and compare against
+   the baseline at both contexts, by [porting-k80.md](../porting-k80.md).
+4. Log each layer's routed experts over a few sessions to measure the hit rate a profile-ranked
    VRAM subset would reach. Strata reached 64 % with 4,105 slots on its model.
-4. Only if step 3 shows a high hit rate, write the custom `MUL_MAT_ID` op for step 2.
-5. For qwen4, measure the KV cache's share of VRAM at long context before porting KV streaming.
+5. Only if step 4 shows a high hit rate, write the custom `MUL_MAT_ID` op for step 2.
+6. For qwen4, measure the KV cache's share of VRAM at long context before porting KV streaming.
