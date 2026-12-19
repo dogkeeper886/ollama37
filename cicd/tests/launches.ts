@@ -25,6 +25,7 @@ import { countedRequest, ensureModel, unload } from './lib/ollama.js';
 import { modelsArg } from './lib/args.js';
 import { publish } from './lib/report.js';
 import { launchCount } from './lib/gpu.js';
+import { launches } from './lib/check.js';
 
 const BASELINE = resolve(dirname(fileURLToPath(import.meta.url)), 'launches.json');
 // a numbered list keeps a raw continuation going: a model that stops before SHORT tokens leaves nothing to subtract.
@@ -57,20 +58,8 @@ for (const model of modelsArg('OLLAMA37_THROUGHPUT_MODELS')) {
     await ensureModel(model);
     const measured = Math.round((await launchesPerToken(model)) * 10) / 10;
     const base = baseline[model];
-    let verdict: string;
-    let pass: boolean;
-    if (update) {
-      baseline[model] = measured;
-      [verdict, pass] = ['baseline written', true];
-    } else if (base === undefined) {
-      [verdict, pass] = ['no baseline: run with --update', false];
-    } else if (measured > base) {
-      [verdict, pass] = [`${measured - base} more per token than the baseline: a fusion may be off`, false];
-    } else if (measured < base) {
-      [verdict, pass] = [`${base - measured} fewer per token: run with --update to lower the baseline`, true];
-    } else {
-      [verdict, pass] = ['matches the baseline', true];
-    }
+    if (update) baseline[model] = measured;
+    const { pass, reason: verdict } = update ? { pass: true, reason: 'baseline written' } : launches(measured, base);
     rows.push({ model, measured, baseline: base, verdict, pass });
   } catch (e) {
     rows.push({ model, verdict: `error: ${e instanceof Error ? e.message : String(e)}`, pass: false });

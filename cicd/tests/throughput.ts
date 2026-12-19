@@ -17,6 +17,7 @@ import { arg, intArg, modelsArg } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
 import { prompt, promptNames } from './lib/prompts.js';
 import { serverVram } from './lib/gpu.js';
+import { inWindow, onGpu } from './lib/check.js';
 
 const name = arg('prompt') ?? 'speech-rewrite';
 if (!promptNames().includes(name)) throw new Error(`--prompt must be one of ${promptNames().join(', ')}, got "${name}"`);
@@ -44,14 +45,8 @@ await runTest(name === 'speech-rewrite' ? 'throughput' : `throughput (${name})`,
     const vram = serverVram();
     r.metrics.gpuPct = gpu;
     r.metrics.vramMib = `${vram.totalMib}/${vram.dies}die`;
-    if (numCtx) {
-      // A prompt that filled the window was cut, so prefill was timed over a prompt nobody sent.
-      r.checks.window = { pass: r.metrics.inTokens < numCtx, reason: `${r.metrics.inTokens} of ${numCtx} tokens` };
-    }
-    if (ownCtx) {
-      // A long window spilled to CPU measures the CPU, not the card.
-      r.checks.gpu = { pass: gpu > 0 && gpu >= bar, reason: `${gpu}% on GPU, ${bar}% at the default window` };
-    }
+    if (numCtx) r.checks.window = inWindow(r.metrics.inTokens, numCtx);
+    if (ownCtx) r.checks.gpu = onGpu(gpu, bar);
     await unload(model);
   }),
 );

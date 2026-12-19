@@ -14,18 +14,8 @@ import { prompt, promptsFor } from './lib/prompts.js';
 import { Menu } from './lib/mcp.js';
 import { modelsArg } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
-import { DIE_MIB, serverVram } from './lib/gpu.js';
-
-/**
- * Share of a die a model may fill before one more die is expected rather than
- * wasted; 1 unless listed. ornith:35b (~22.8 GB) is ~99.5% of two dies, too tight
- * for KV growth, so three is correct (TC-MODELS-019; run 36710119123).
- */
-const HEADROOM: Record<string, number> = { 'ornith:35b': 0.9 };
-
-/** A model may span dies; it may not waste one. */
-const fits = (dies: number, mib: number, model: string) =>
-  dies <= 1 || mib > (dies - 1) * DIE_MIB * (HEADROOM[model] ?? 1);
+import { serverVram } from './lib/gpu.js';
+import { fits, placement } from './lib/check.js';
 
 await runTest('models', () =>
   forEachModel(modelsArg('OLLAMA37_MODELS'), async (model) => {
@@ -34,13 +24,12 @@ await runTest('models', () =>
     let vram = serverVram();
     // Placement is not deterministic: now and then a model spills onto one die more
     // than it needs. Reload once before calling it a regression.
-    if (!fits(vram.dies, vram.totalMib, model)) {
+    if (!fits(vram, model)) {
       await unload(model);
       await load(model, 'short-answer');
       vram = serverVram();
     }
-    r.checks.resident = { pass: vram.totalMib > 0, reason: `${vram.totalMib} MiB across ${vram.dies} die(s)` };
-    r.checks.dies = { pass: fits(vram.dies, vram.totalMib, model), reason: `${vram.totalMib} MiB across ${vram.dies} die(s)` };
+    Object.assign(r.checks, placement(vram, model));
     r.metrics.model = had;
     // Model-specific paths, while the weights are resident.
     for (const name of promptsFor(model)) {

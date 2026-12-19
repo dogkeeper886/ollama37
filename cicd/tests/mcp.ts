@@ -19,6 +19,7 @@ import { converse, ensureModel, load, unload } from './lib/ollama.js';
 import { intArg, modelsArg } from './lib/args.js';
 import { forEachModel, runTest } from './lib/run.js';
 import { Menu, serversFromEnv } from './lib/mcp.js';
+import { windowFilled } from './lib/check.js';
 
 const servers = serversFromEnv();
 
@@ -34,7 +35,7 @@ await runTest('mcp', async () => {
       await ensureModel(model);
       await load(model, 'tool-call', { options });
       const r = await converse(model, 'tool-call', menu, { options });
-      if (r.metrics.saturated) r.checks.window = { pass: false, reason: `a round filled the context window (max prompt ${r.metrics.maxPrompt})` };
+      if (r.metrics.saturated) r.checks.window = windowFilled(Number(r.metrics.maxPrompt));
       await unload(model);
     });
   } finally {
