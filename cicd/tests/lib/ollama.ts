@@ -8,22 +8,25 @@
  *                    └─ recorded for the judge, who runs after the GPU is back
  *                         └─ Result { reply, check, judge, pass }
  *
- * `generate` and `converse` (the same, with a tool menu) are the only exports
- * that return model text, and they record into a run, which only runTest makes,
- * so every reply is checked and every reply is judged. The client is
- * private. The other calls here produce no model text: pull a missing model,
- * load one (an empty prompt), read its GPU share, unload one.
+ * `generate` and `converse` (the same, with a tool menu) record into a run, which
+ * only runTest makes, so every reply is checked and every reply is judged.
+ * `toolRounds` is the other export that returns model text: the evidence of a
+ * streamed tool conversation, which mcp-eval.ts saves for its graders (#707). The
+ * client is private. The other calls here produce no model text: pull a missing
+ * model, read what /api/show reports, load one (an empty prompt), read its GPU
+ * share, unload one.
  */
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { Ollama, type ChatResponse, type Fetch, type GenerateResponse, type Message } from 'ollama';
+import { Ollama, type ChatResponse, type Fetch, type GenerateResponse, type Message, type Tool } from 'ollama';
 import type { Menu, ToolResult } from './mcp.js';
 import { prompt, type Prompt } from './prompts.js';
 import { discPng } from './media.js';
 import { toolCalls, type Reply, type ToolCall } from './check.js';
 import type { Metrics, Result, Run } from './run.js';
 import { config } from './config.js';
+import { errorText } from './errors.js';
 
 /**
  * Node's global fetch caps a request at ~300s, and with `stream: false` Ollama
@@ -55,7 +58,8 @@ function nodeFetch(timeoutMs: number): Fetch {
     });
 }
 
-const client = new Ollama({ host: config.ollamaHost, fetch: nodeFetch(1_200_000) });
+const longFetch = nodeFetch(1_200_000);
+const client = new Ollama({ host: config.ollamaHost, fetch: longFetch });
 
 /**
  * Pull the model when the server does not have it. A locally created model is
@@ -173,16 +177,19 @@ type ChatMetrics = Metrics & { rounds: number; maxPrompt: number; saturated: boo
 /** What the rounds of a tool conversation used; `saturated` when a round reached the context window. */
 interface Usage { inTokens: number; outTokens: number; evalNs: number; maxPrompt: number; rounds: number; saturated: boolean }
 
+/** A tool call's arguments as an object; a string is parsed, and one that is not JSON is left empty for the checks to fail. */
+function argsOf(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string') return (raw ?? {}) as Record<string, unknown>;
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+
 /** Run each tool call the model asked for: the calls as made, their results, and the messages that carry the results back. */
 async function runTools(menu: Menu, asked: NonNullable<Message['tool_calls']>): Promise<{ calls: ToolCall[]; results: ToolResult[]; messages: Message[] }> {
   const calls: ToolCall[] = [];
   const results: ToolResult[] = [];
   const messages: Message[] = [];
   for (const tc of asked) {
-    const raw = tc.function.arguments as unknown;
-    let args: Record<string, unknown> = {};
-    if (typeof raw === 'string') { try { args = JSON.parse(raw); } catch { /* left empty: the args check fails it */ } }
-    else args = (raw ?? {}) as Record<string, unknown>;
+    const args = argsOf(tc.function.arguments);
     calls.push({ name: tc.function.name, args });
     const r = await menu.call(tc.function.name, args);
     results.push(r);
@@ -247,4 +254,213 @@ export async function converse(run: Run, model: string, name: string, menu: Menu
     toolCall: toolCalls(calls, results, menu.required),
     groundedOn: results.map((x) => `${x.name}: ${x.content}`).join('\n'),
   });
+}
+
+// ---------------------------------------------------------------------------
+// The evidence of a streamed tool conversation, for mcp-eval.ts's graders (#707).
+
+/** The endpoints a tool conversation can take: Ollama's own, and the Anthropic one Claude Code calls. */
+const ENDPOINTS = ['/api/chat', '/v1/messages'] as const;
+export type Endpoint = (typeof ENDPOINTS)[number];
+export const isEndpoint = (v: unknown): v is Endpoint => ENDPOINTS.includes(v as Endpoint);
+
+/** What /api/show reports about how the server builds the model's prompt. */
+export interface ModelShow { capabilities: string[]; renderer: string; parser: string; templateHasTools: boolean }
+
+export async function showModel(model: string): Promise<ModelShow> {
+  const s = (await client.show({ model })) as Awaited<ReturnType<typeof client.show>> & { renderer?: string; parser?: string };
+  return { capabilities: s.capabilities ?? [], renderer: s.renderer ?? '', parser: s.parser ?? '', templateHasTools: /\.Tools\b/.test(s.template ?? '') };
+}
+
+/** A tool call as the model asked for it. */
+export interface AskedCall { id: string; name: string; arguments: Record<string, unknown> }
+
+/** One round: what the server prefilled and decoded, why it stopped, and what came back. */
+export interface Round {
+  round: number;
+  /** Which user message this round answers: 1 for the prompt, 2 for the follow-up. */
+  userTurn: number;
+  /** The whole prompt, cached or not (#466): prompt_eval_count, or input_tokens on /v1/messages. */
+  promptTokens: number;
+  outputTokens: number;
+  doneReason: string;
+  content: string;
+  thinking: string;
+  toolCalls: AskedCall[];
+  /** The request failed: no reply came back this round. */
+  error?: string;
+}
+
+/** A call as it ran on the tool menu. */
+export interface CalledTool extends AskedCall { round: number; result: ToolResult }
+
+/** A whole conversation: its rounds, the calls they ran, and the raw stream, one event per line. */
+export interface Transcript { rounds: Round[]; calls: CalledTool[]; stream: string[] }
+
+export interface RoundOptions {
+  /** Ollama options; /v1/messages carries only the temperature. */
+  options: Record<string, unknown>;
+  think: boolean;
+  maxRounds: number;
+  /** Cap each round's output (num_predict / max_tokens). */
+  maxTokens?: number;
+}
+
+/** One endpoint's side of a conversation: ask with the history so far, then add the turn and its tool results, or a new user message. */
+interface Talk {
+  ask(): Promise<{ round: Omit<Round, 'round' | 'userTurn'>; lines: string[] }>;
+  reply(results: { call: AskedCall; result: ToolResult }[]): void;
+  say(text: string): void;
+}
+
+/**
+ * Ask `texts[0]` on `endpoint`, streamed, and run each tool call on `menu` until the
+ * model answers without one; then ask the next text, until none is left or `maxRounds`
+ * pass. With no menu, one round with no tools. A failed request ends the conversation
+ * as a round with `error`; nothing here throws for what the server did.
+ */
+export async function toolRounds(model: string, endpoint: Endpoint, texts: string[], menu: Menu | undefined, o: RoundOptions): Promise<Transcript> {
+  const talk = endpoint === '/v1/messages' ? messagesTalk(model, texts[0], menu?.tools, o) : chatTalk(model, texts[0], menu?.tools, o);
+  const t: Transcript = { rounds: [], calls: [], stream: [] };
+  let userTurn = 1;
+  for (let round = 1; round <= o.maxRounds; round++) {
+    let asked: Awaited<ReturnType<Talk['ask']>>;
+    try {
+      asked = await talk.ask();
+    } catch (e) {
+      t.rounds.push({ round, userTurn, promptTokens: 0, outputTokens: 0, doneReason: '', content: '', thinking: '', toolCalls: [], error: errorText(e) });
+      break;
+    }
+    t.rounds.push({ round, userTurn, ...asked.round });
+    t.stream.push(...asked.lines);
+    if (!menu) break;
+    if (asked.round.toolCalls.length === 0) {
+      if (userTurn >= texts.length) break;
+      talk.say(texts[userTurn++]);
+      continue;
+    }
+    const results: { call: AskedCall; result: ToolResult }[] = [];
+    for (const call of asked.round.toolCalls) {
+      const result = await menu.call(call.name, call.arguments);
+      t.calls.push({ round, ...call, result });
+      results.push({ call, result });
+    }
+    talk.reply(results);
+  }
+  return t;
+}
+
+/** Ollama's chat endpoint, streamed: each chunk is a line of the stream. */
+function chatTalk(model: string, text: string, tools: Tool[] | undefined, o: RoundOptions): Talk {
+  const messages: Message[] = [{ role: 'user', content: text }];
+  let turn: Message = { role: 'assistant', content: '' };
+  const options = o.maxTokens ? { ...o.options, num_predict: o.maxTokens } : o.options;
+  return {
+    async ask() {
+      const lines: string[] = [];
+      const toolCalls: AskedCall[] = [];
+      let content = '', thinking = '', end: ChatResponse | undefined;
+      const stream = await withLoadRetry(() =>
+        client.chat({ model, messages, ...(tools ? { tools } : {}), stream: true, options, ...(o.think ? { think: true } : {}) }),
+      );
+      for await (const part of stream) {
+        lines.push(JSON.stringify(part));
+        content += part.message.content ?? '';
+        thinking += part.message.thinking ?? '';
+        for (const c of part.message.tool_calls ?? []) toolCalls.push({ id: `call_${toolCalls.length}`, name: c.function.name, arguments: argsOf(c.function.arguments) });
+        if (part.done) end = part;
+      }
+      // The turn goes back as a client sends it: its thinking too, so the renderer decides what to keep.
+      turn = { role: 'assistant', content, thinking, tool_calls: toolCalls.map((c) => ({ function: { name: c.name, arguments: c.arguments } })) };
+      const doneReason = end ? end.done_reason ?? '' : 'the stream ended without a done chunk';
+      return { lines, round: { promptTokens: end?.prompt_eval_count ?? 0, outputTokens: end?.eval_count ?? 0, doneReason, content, thinking, toolCalls } };
+    },
+    reply(results) {
+      messages.push(turn, ...results.map(({ result }): Message => ({ role: 'tool', content: result.content, tool_name: result.name })));
+    },
+    say(text) {
+      messages.push(turn, { role: 'user', content: text });
+    },
+  };
+}
+
+/** A content block as the stream builds it: thinking, text or tool_use. */
+interface Block { index: number; type: string; text: string; thinking: string; signature: string; id: string; name: string; input: string }
+
+/** The Anthropic endpoint Claude Code calls, streamed as server-sent events: each event's data is a line of the stream. */
+function messagesTalk(model: string, text: string, tools: Tool[] | undefined, o: RoundOptions): Talk {
+  const messages: unknown[] = [{ role: 'user', content: text }];
+  const anthropicTools = tools?.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }));
+  let blocks: Block[] = [];
+  const inputOf = (b: Block): Record<string, unknown> => argsOf(b.input || '{}');
+  /** The last turn as a client sends it back: its thinking, text and calls. */
+  const assistant = () => ({
+    role: 'assistant',
+    content: blocks.flatMap((b): object[] =>
+      b.type === 'thinking' ? [{ type: 'thinking', thinking: b.thinking, signature: b.signature }]
+      : b.type === 'text' ? (b.text ? [{ type: 'text', text: b.text }] : [])
+      : b.type === 'tool_use' ? [{ type: 'tool_use', id: b.id, name: b.name, input: inputOf(b) }]
+      : [],
+    ),
+  });
+  return {
+    async ask() {
+      const body = JSON.stringify({
+        model,
+        max_tokens: o.maxTokens ?? 4096,
+        stream: true,
+        messages,
+        ...(o.options.temperature !== undefined ? { temperature: o.options.temperature } : {}),
+        ...(anthropicTools ? { tools: anthropicTools } : {}),
+        ...(o.think ? { thinking: { type: 'enabled', budget_tokens: 1024 } } : {}),
+      });
+      const raw = await withLoadRetry(async () => {
+        const res = await longFetch(`${config.ollamaHost}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+        const out = await res.text();
+        if (!res.ok) throw new Error(`/v1/messages answered ${res.status}: ${out.slice(0, 300)}`);
+        return out;
+      });
+      const lines = raw.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
+      blocks = [];
+      let promptTokens = 0, outputTokens = 0, doneReason = '';
+      for (const line of lines) {
+        const e = JSON.parse(line);
+        if (e.type === 'error') throw new Error(`/v1/messages stream error: ${e.error?.message ?? line}`);
+        if (e.type === 'content_block_start') {
+          const cb = e.content_block ?? {};
+          blocks.push({ index: e.index, type: cb.type, text: '', thinking: '', signature: '', id: cb.id ?? '', name: cb.name ?? '', input: '' });
+        } else if (e.type === 'content_block_delta') {
+          // The last block opened at this index: a block left open (#605) is not mixed into the next one.
+          const b = [...blocks].reverse().find((x) => x.index === e.index);
+          const d = e.delta ?? {};
+          if (!b) continue;
+          if (d.type === 'text_delta') b.text += d.text ?? '';
+          else if (d.type === 'thinking_delta') b.thinking += d.thinking ?? '';
+          else if (d.type === 'signature_delta') b.signature += d.signature ?? '';
+          else if (d.type === 'input_json_delta') b.input += d.partial_json ?? '';
+        } else if (e.type === 'message_delta') {
+          promptTokens = e.usage?.input_tokens ?? 0;
+          outputTokens = e.usage?.output_tokens ?? 0;
+          doneReason = e.delta?.stop_reason ?? '';
+        }
+      }
+      const of = (type: string) => blocks.filter((b) => b.type === type);
+      return {
+        lines,
+        round: {
+          promptTokens, outputTokens, doneReason,
+          content: of('text').map((b) => b.text).join(''),
+          thinking: of('thinking').map((b) => b.thinking).join(''),
+          toolCalls: of('tool_use').map((b) => ({ id: b.id, name: b.name, arguments: inputOf(b) })),
+        },
+      };
+    },
+    reply(results) {
+      messages.push(assistant());
+      messages.push({ role: 'user', content: results.map(({ call, result }) => ({ type: 'tool_result', tool_use_id: call.id, content: result.content, ...(result.isError ? { is_error: true } : {}) })) });
+    },
+    say(text) {
+      messages.push(assistant(), { role: 'user', content: text });
+    },
+  };
 }

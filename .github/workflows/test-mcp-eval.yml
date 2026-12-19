@@ -1,0 +1,64 @@
+name: MCP eval
+
+# Does the server carry a ported model's tool call through its whole path (#707)?
+# Wiring only: the test is cicd/tests/mcp-eval.ts, which checks TestLink first, yields
+# the GPU, runs the eval cases in cicd/tests/evals/, gives the GPU back and fails on
+# any failed grader. No judge runs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Space-separated models (empty = the runner's .env list)"
+        required: false
+        type: string
+      num_ctx:
+        description: "Context window for /api/chat (empty = the case's, 8192)"
+        required: false
+        type: string
+      runner_label:
+        description: "Which GPU testbed. sm37 = Tesla K80 (reference). sm61 = GTX 1080 Ti, sm86 = RTX 3060 (one card each)."
+        required: false
+        default: "sm37"
+        type: choice
+        options: ["sm37", "sm61", "sm86"]
+  workflow_call:
+    inputs:
+      models: { required: false, type: string }
+      num_ctx: { required: false, type: string }
+      runner_label:
+        required: false
+        default: "sm37"
+        type: string
+
+jobs:
+  mcp-eval:
+    runs-on: [self-hosted, "${{ inputs.runner_label || 'sm37' }}"]
+    environment: cicd-1
+    timeout-minutes: 660
+    env:
+      OLLAMA37_ROOT: ${{ github.workspace }}
+      MODELS: ${{ inputs.models }}
+      NUM_CTX: ${{ inputs.num_ctx }}
+      TESTLINK_URL: ${{ secrets.TESTLINK_URL }}
+      TESTLINK_API_KEY: ${{ secrets.TESTLINK_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/identify-host
+      - uses: ./.github/actions/setup-tests
+      - name: Run
+        working-directory: cicd/tests
+        run: npx tsx mcp-eval.ts ${MODELS:+--models "$MODELS"} ${NUM_CTX:+--num-ctx "$NUM_CTX"} --output results/mcp-eval.json
+      # mcp-eval.ts restores the GPU itself, but a cancelled or timed-out job kills it first.
+      - name: Restore GPU
+        if: always()
+        run: cicd/scripts/gpu-restore.sh
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-eval-report
+          path: |
+            cicd/tests/results/mcp-eval.json
+            cicd/tests/results/mcp-eval/
+          if-no-files-found: warn

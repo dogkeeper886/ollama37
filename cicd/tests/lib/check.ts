@@ -112,3 +112,60 @@ export function launches(measured: number, base: number | undefined): Verdict {
   if (measured < base) return { pass: true, reason: `${base - measured} fewer per token: run with --update to lower the baseline` };
   return { pass: true, reason: 'matches the baseline' };
 }
+
+/** A JSON Schema type as the tool's inputSchema names it. */
+type SchemaProperty = { type?: string | string[] };
+
+/** The JSON type of a value, as JSON Schema names it. */
+const jsonType = (v: unknown): string =>
+  v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v === 'number' ? 'number' : typeof v;
+
+/**
+ * Where a call's arguments break the tool's schema (#707): each required argument
+ * missing, and each typed argument of another JSON type (an integer counts as a
+ * number). An argument the schema does not type is not compared.
+ */
+export function schemaErrors(args: Record<string, unknown>, schema: { properties?: Record<string, SchemaProperty>; required?: string[] }): string[] {
+  const errors = (schema.required ?? []).filter((k) => !(k in args)).map((k) => `${k}: missing`);
+  for (const [k, v] of Object.entries(args)) {
+    const want = schema.properties?.[k]?.type;
+    if (want === undefined) continue;
+    const wanted = Array.isArray(want) ? want : [want];
+    const got = jsonType(v);
+    if (!wanted.includes(got) && !(got === 'integer' && wanted.includes('number'))) errors.push(`${k}: ${got}, the schema says ${wanted.join(' or ')}`);
+  }
+  return errors;
+}
+
+/**
+ * The tool menu reached the prompt (#707): round 1 prefilled at least 10 tokens per
+ * tool more than the question alone did. Null when either count is missing.
+ */
+export const toolsInPrompt = (withTools: number | undefined, without: number | undefined, tools: number): boolean | null =>
+  withTools && without ? withTools - without >= 10 * tools : null;
+
+/** Tokens a request may re-read at the end of the last prompt: its generation prompt can render differently once answered. */
+const RERENDER_SLACK = 16;
+
+/** A request's reuse: the whole prompt, what the server prefilled of it, and the most it may prefill. */
+export interface Reuse { round: number; promptTokens: number; prefilled?: number; limit?: number }
+
+/**
+ * Each request after the first prefilled only what is new (#707): its prompt beyond
+ * the previous request's, or, at a new user message, beyond the request that carried
+ * the previous one, because a template may drop that exchange's thinking (#624,
+ * docs/server-log-metrics.md). `prefilled` is the server's own count, from its log:
+ * the API counts the whole prompt, cached or not (#466). Not measured (null) with no
+ * second request or a missing count.
+ */
+export function newTurnOnly(rounds: { round: number; userTurn: number; promptTokens: number; prefilled?: number }[]): { pass: boolean | null; reuse: Reuse[] } {
+  const reuse: Reuse[] = rounds.map((r, i) => {
+    if (i === 0) return { round: r.round, promptTokens: r.promptTokens, prefilled: r.prefilled };
+    const prev = rounds[i - 1];
+    const base = r.userTurn === prev.userTurn ? prev : rounds.find((x) => x.userTurn === prev.userTurn)!;
+    return { round: r.round, promptTokens: r.promptTokens, prefilled: r.prefilled, limit: r.promptTokens - base.promptTokens + RERENDER_SLACK };
+  });
+  const later = reuse.slice(1);
+  const pass = later.length === 0 || later.some((r) => r.prefilled === undefined) ? null : later.every((r) => r.prefilled! <= r.limit!);
+  return { pass, reuse };
+}

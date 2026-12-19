@@ -82,6 +82,26 @@ export class Menu {
     }
   }
 
+  /**
+   * The same servers offering only the named tools (an eval case's `allowed_tools`, #707):
+   * a call to any other tool is refused as unknown. Closing it closes nothing; the
+   * menu it came from owns the servers.
+   */
+  only(names: string[]): Menu {
+    const missing = names.filter((n) => !(n in this.required));
+    if (missing.length) throw new Error(`allowed_tools names tools no server offers: ${missing.join(', ')}`);
+    const menu = new Menu();
+    menu.tools = this.tools.filter((t) => names.includes(t.function.name ?? ''));
+    for (const n of names) {
+      menu.required[n] = this.required[n];
+      const owner = this.owner.get(n);
+      if (owner) menu.owner.set(n, owner);
+      const fixed = this.fixed.get(n);
+      if (fixed !== undefined) menu.fixed.set(n, fixed);
+    }
+    return menu;
+  }
+
   /** A menu of in-process tools, each answering a fixed result (prompts.yaml `tools`). */
   static local(tools: { name: string; description: string; result: string }[]): Menu {
     const menu = new Menu();
