@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { readable, type Reply, type Verdict } from './check.js';
 import { Judge, type Judgment } from './judge.js';
 import { publish, runReport } from './report.js';
+import { errorText } from './errors.js';
 
 /** The checks a reply can carry: `content`, which generate() runs, and those a test adds. */
 export type CheckName = 'content' | 'toolCall' | 'resident' | 'dies' | 'window' | 'gpu';
@@ -117,7 +118,7 @@ export async function forEachModel(failures: Failures, models: string[], each: (
     try {
       await each(model);
     } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = errorText(e);
       process.stderr.write(`  ERROR: ${error}\n`);
       failures.fail(model, error);
     }
@@ -130,15 +131,13 @@ function shell(script: string): void {
   if (r.status !== 0) throw new Error(`${script} exited ${r.status}`);
 }
 
-const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
 /** Run a script from cicd/scripts; on failure, log it under `label` and return its message. */
 function runScript(script: string, label: string): string | undefined {
   try {
     shell(script);
     return undefined;
   } catch (e) {
-    const error = message(e);
+    const error = errorText(e);
     process.stderr.write(`${label}: ${error}\n`);
     return error;
   }
@@ -156,7 +155,7 @@ async function runBody(body: () => Promise<void>): Promise<string | undefined> {
     await body();
     return undefined;
   } catch (e) {
-    const error = message(e);
+    const error = errorText(e);
     process.stderr.write(`RUN ERROR: ${error}\n`);
     return error;
   }

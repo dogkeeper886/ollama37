@@ -201,7 +201,7 @@ async function runTools(menu: Menu, asked: NonNullable<Message['tool_calls']>): 
  * Chat with the menu until the model answers without a tool call or `maxRounds` pass:
  * the answer, when one came, every call and its result, and what the rounds used.
  */
-async function toolLoop(model: string, text: string, menu: Menu, options: Record<string, unknown>, maxRounds = 5) {
+async function toolLoop(model: string, text: string, menu: Menu, options: Record<string, unknown>, maxRounds: number) {
   const numCtx = Number(options.num_ctx ?? 0);
   const messages: Message[] = [{ role: 'user', content: text }];
   const calls: ToolCall[] = [];
@@ -240,12 +240,13 @@ async function toolLoop(model: string, text: string, menu: Menu, options: Record
 export async function converse(run: Run, model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result<ChatMetrics>> {
   const p = prompt(name);
   const options = { ...p.options, ...(opts.options ?? {}) };
-  const { answer, calls, results, usage } = await toolLoop(model, p.text, menu, options, opts.maxRounds);
+  const maxRounds = opts.maxRounds ?? 5;
+  const { answer, calls, results, usage } = await toolLoop(model, p.text, menu, options, maxRounds);
   const { inTokens, outTokens, evalNs, maxPrompt, rounds, saturated } = usage;
   const reply: Reply = {
     response: answer?.message.content ?? '',
     thinking: answer?.message.thinking ?? '',
-    doneReason: answer ? answer.done_reason ?? '' : `no answer in ${opts.maxRounds ?? 5} rounds`,
+    doneReason: answer ? answer.done_reason ?? '' : `no answer in ${maxRounds} rounds`,
     evalCount: outTokens,
   };
   const r = run.record({

@@ -29,6 +29,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import { warmupQuestion } from './prompts.js';
 import { config, inheritedEnv } from './config.js';
+import { errorText } from './errors.js';
 
 export interface Judgment {
   verdict: 'yes' | 'no' | 'abstain';
@@ -240,7 +241,7 @@ export class Judge {
     try {
       answer = await agent.ask(question);
     } catch (e) {
-      return { verdict: 'abstain', reason: `judge could not answer: ${e instanceof Error ? e.message : e}` };
+      return { verdict: 'abstain', reason: `judge could not answer: ${errorText(e)}` };
     }
     const thinking = agent.thoughts.trim();
     const first = answer.toLowerCase().replace(/^[\s*_`#>"'“”‘’]+/, '').match(/^(yes|no)(?:\1)?\b/);
