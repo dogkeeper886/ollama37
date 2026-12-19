@@ -21,6 +21,7 @@ import { forEachModel, runTest } from './lib/run.js';
 import { Menu, serversFromEnv } from './lib/mcp.js';
 import { windowFilled } from './lib/check.js';
 
+const PROMPT = 'tool-call';
 const servers = serversFromEnv();
 
 const numCtx = intArg('num-ctx');
@@ -33,8 +34,8 @@ await runTest('mcp', async (run) => {
   try {
     await forEachModel(run, modelsArg('OLLAMA37_MCP_MODELS'), async (model) => {
       await ensureModel(model);
-      await load(model, 'tool-call', { options });
-      const r = await converse(run, model, 'tool-call', menu, { options });
+      await load(model, PROMPT, { options });
+      const r = await converse(run, model, PROMPT, menu, { options });
       if (r.metrics.saturated) r.checks.window = windowFilled(Number(r.metrics.maxPrompt));
       await unload(model);
     });

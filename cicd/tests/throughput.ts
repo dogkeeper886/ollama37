@@ -19,7 +19,8 @@ import { prompt, promptNames } from './lib/prompts.js';
 import { serverVram } from './lib/gpu.js';
 import { inWindow, onGpu } from './lib/check.js';
 
-const name = arg('prompt') ?? 'speech-rewrite';
+const DEFAULT_PROMPT = 'speech-rewrite';
+const name = arg('prompt') ?? DEFAULT_PROMPT;
 if (!promptNames().includes(name)) throw new Error(`--prompt must be one of ${promptNames().join(', ')}, got "${name}"`);
 const numBatch = intArg('num-batch');
 // A prompt that sets its own window is a long context; --num-ctx overrides it.
@@ -27,7 +28,7 @@ const ownCtx = Number(prompt(name).options.num_ctx ?? 0) || undefined;
 const numCtx = intArg('num-ctx') ?? ownCtx;
 const options = sizeOptions(numCtx, numBatch);
 
-await runTest(name === 'speech-rewrite' ? 'throughput' : `throughput (${name})`, (run) =>
+await runTest(name === DEFAULT_PROMPT ? 'throughput' : `throughput (${name})`, (run) =>
   forEachModel(run, modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
     await ensureModel(model);
     // A model may keep weights in host RAM by design, as qwen4 keeps its n-gram table (#646), so the GPU share

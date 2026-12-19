@@ -17,16 +17,19 @@ import { forEachModel, runTest } from './lib/run.js';
 import { serverVram } from './lib/gpu.js';
 import { fits, placement } from './lib/check.js';
 
+/** The prompt every model answers; a reload loads the model for it again. */
+const PROMPT = 'short-answer';
+
 await runTest('models', (run) =>
   forEachModel(run, modelsArg('OLLAMA37_MODELS'), async (model) => {
     const had = await ensureModel(model);
-    const r = await generate(run, model, 'short-answer');
+    const r = await generate(run, model, PROMPT);
     let vram = serverVram();
     // Placement is not deterministic: now and then a model spills onto one die more
     // than it needs. Reload once before calling it a regression.
     if (!fits(vram, model)) {
       await unload(model);
-      await load(model, 'short-answer');
+      await load(model, PROMPT);
       vram = serverVram();
     }
     Object.assign(r.checks, placement(vram, model));

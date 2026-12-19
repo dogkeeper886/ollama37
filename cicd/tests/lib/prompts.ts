@@ -43,7 +43,7 @@ interface Entry {
   options?: Record<string, unknown>; judge?: string;
 }
 interface Judge { pass: 'yes' | 'no'; question: string }
-interface File { prompts: Record<string, Entry>; judges: Record<string, Judge>; warmup: string }
+interface File { prompts: Record<string, Entry>; judges: Record<string, Judge>; warmup: string; launches?: string }
 
 const FILE = process.env.OLLAMA37_PROMPTS
   ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'prompts.yaml');
@@ -75,6 +75,12 @@ const config = load();
 
 /** The judge's throwaway first question. */
 export const warmupQuestion = (): string => config.warmup;
+
+/** The raw text launches.ts continues; only that test needs it, so only it fails without it. */
+export function launchesText(): string {
+  if (typeof config.launches !== 'string' || !config.launches) throw new Error(`${FILE}: needs \`launches\`, the text launches.ts continues`);
+  return config.launches;
+}
 
 /** All prompt names, for a script's --help and for validating its choice. */
 export const promptNames = (): string[] => Object.keys(config.prompts);

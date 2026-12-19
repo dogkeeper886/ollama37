@@ -94,6 +94,11 @@ prompts:
 # first real one, so a cold start is not charged to a reply.
 warmup: "Reply with exactly: ok"
 
+# The raw text launches.ts continues to count GPU launches per decoded token; never
+# judged. A numbered list keeps a raw continuation going: a model that stops before
+# launches.ts's short request ends leaves nothing to subtract.
+launches: "One hundred facts about lighthouses, numbered:\n\n1."
+
 judges:
   # Every judge question names the answer that passes, so a question can be asked
   # either way round without the code guessing.

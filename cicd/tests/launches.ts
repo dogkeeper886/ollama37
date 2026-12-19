@@ -26,12 +26,13 @@ import { modelsArg } from './lib/args.js';
 import { publish } from './lib/report.js';
 import { launchCount } from './lib/gpu.js';
 import { launches } from './lib/check.js';
+import { launchesText } from './lib/prompts.js';
 
 const BASELINE = resolve(dirname(fileURLToPath(import.meta.url)), 'launches.json');
-// a numbered list keeps a raw continuation going: a model that stops before SHORT tokens leaves nothing to subtract.
+// The prompt (prompts.yaml) is a numbered list, which keeps a raw continuation going past SHORT tokens.
 // LONG stays at 30 because the server cuts a reply that repeats one token more than 30 times in a row
 // (llm/server.go), and a model that repeats one token, as gemma4:31b does on this prompt, would return no token count.
-const PROMPT = 'One hundred facts about lighthouses, numbered:\n\n1.';
+const PROMPT = launchesText();
 const SHORT = 8;
 const LONG = 30;
 
