@@ -24,7 +24,7 @@ import { discPng } from './media.js';
 import { check, toolCalls, type Reply, type ToolCall } from './check.js';
 import { assertInRun, record, type Result } from './run.js';
 
-export const HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434';
+const HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434';
 
 /**
  * Node's global fetch caps a request at ~300s, and with `stream: false` Ollama
