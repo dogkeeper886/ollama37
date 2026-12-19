@@ -199,6 +199,32 @@ class Agent {
 }
 
 /**
+ * The judge question with the reply and the tool result in it. A cut is said out
+ * loud, so the judge does not read "absent from what it was shown" as "absent from
+ * the result".
+ */
+function fillQuestion(template: string, reply: string, result: string): string {
+  const cut = (s: string, limit: number) =>
+    s.length > limit ? `${s.slice(0, limit)}... (cut here; the full text is ${s.length} characters)` : s;
+  return template.replaceAll(PLACEHOLDER.reply, cut(reply, REPLY_LIMIT)).replaceAll(PLACEHOLDER.result, cut(result, RESULT_LIMIT));
+}
+
+/**
+ * The verdict in an answer: it must OPEN with yes or no, past markdown and quotes.
+ * The reasoning streams separately (the thinking), so a sound answer leads with its
+ * verdict ("**Yes** -- this is random words") and the explanation after it is full
+ * of "no" that must not count. Anything else -- a hedge, another language, a
+ * verdict buried mid-answer -- is an abstain, which fails the reply. (?:\1)?
+ * absorbs a doubled turn ("yesyes").
+ */
+function verdictOf(answer: string, thinking: string): Judgment {
+  const first = answer.toLowerCase().replace(/^[\s*_`#>"'“”‘’]+/, '').match(/^(yes|no)(?:\1)?\b/);
+  if (!first) return { verdict: 'abstain', reason: `no yes/no in: ${answer.slice(0, 120)}`, thinking };
+  const v = first[1] as 'yes' | 'no';
+  return { verdict: v, reason: `judge said ${v}`, thinking };
+}
+
+/**
  * The judge of one run: its agent, started by the first question, and the agent's
  * working directory -- empty, outside any repository. Claude Code puts the git
  * status and recent commits of its working directory into the system prompt; run
@@ -213,41 +239,35 @@ export class Judge {
 
   /**
    * Put `question` (a judge template from prompts.yaml) to the judge, with
-   * `{reply}` and `{result}` filled in, and read its verdict: the answer must OPEN
-   * with yes or no, past markdown and quotes. The reasoning streams separately (the
-   * thinking), so a sound answer leads with its verdict ("**Yes** -- this is random
-   * words") and the explanation after it is full of "no" that must not count.
-   * Anything else -- a hedge, another language, a verdict buried mid-answer -- is
-   * an abstain, which fails the reply. (?:\1)? absorbs a doubled turn ("yesyes").
+   * `{reply}` and `{result}` filled in, and read its verdict (verdictOf). An agent
+   * that cannot answer abstains, which fails the reply.
    */
   async ask(template: string, reply: string, result = ''): Promise<Judgment> {
-    // A cut is said out loud, so the judge does not read "absent from what it was
-    // shown" as "absent from the result".
-    const cut = (s: string, limit: number) =>
-      s.length > limit ? `${s.slice(0, limit)}... (cut here; the full text is ${s.length} characters)` : s;
-    const question = template.replaceAll(PLACEHOLDER.reply, cut(reply, REPLY_LIMIT)).replaceAll(PLACEHOLDER.result, cut(result, RESULT_LIMIT));
-    if (!this.agent) {
-      this.cwd ??= mkdtempSync(join(tmpdir(), 'ollama37-judge-'));
-      this.agent = new Agent(this.cwd);
-      // A throwaway turn with a long deadline, so the cold start (agent spawn, judge
-      // model load) is not charged to the first real question. Failing here still
-      // leaves the question below to abstain on its own.
-      this.agent.limit = WARMUP_MS;
-      await this.agent.ask(warmupQuestion()).catch(() => {});
-      this.agent.limit = TIMEOUT_MS;
-    }
-    const agent = this.agent;
+    const question = fillQuestion(template, reply, result);
+    const agent = await this.ready();
     let answer: string;
     try {
       answer = await agent.ask(question);
     } catch (e) {
       return { verdict: 'abstain', reason: `judge could not answer: ${errorText(e)}` };
     }
-    const thinking = agent.thoughts.trim();
-    const first = answer.toLowerCase().replace(/^[\s*_`#>"'“”‘’]+/, '').match(/^(yes|no)(?:\1)?\b/);
-    if (!first) return { verdict: 'abstain', reason: `no yes/no in: ${answer.slice(0, 120)}`, thinking };
-    const v = first[1] as 'yes' | 'no';
-    return { verdict: v, reason: `judge said ${v}`, thinking };
+    return verdictOf(answer, agent.thoughts.trim());
+  }
+
+  /**
+   * The agent, started on the first call. A throwaway turn with a long deadline goes
+   * first, so the cold start (agent spawn, judge model load) is not charged to the
+   * first real question. Failing it still leaves that question to abstain on its own.
+   */
+  private async ready(): Promise<Agent> {
+    if (!this.agent) {
+      this.cwd ??= mkdtempSync(join(tmpdir(), 'ollama37-judge-'));
+      this.agent = new Agent(this.cwd);
+      this.agent.limit = WARMUP_MS;
+      await this.agent.ask(warmupQuestion()).catch(() => {});
+      this.agent.limit = TIMEOUT_MS;
+    }
+    return this.agent;
   }
 
   /** Stop the agent at the end of the run, and remove its working directory. */
