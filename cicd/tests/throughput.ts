@@ -27,8 +27,8 @@ const ownCtx = Number(prompt(name).options.num_ctx ?? 0) || undefined;
 const numCtx = intArg('num-ctx') ?? ownCtx;
 const options = sizeOptions(numCtx, numBatch);
 
-await runTest(name === 'speech-rewrite' ? 'throughput' : `throughput (${name})`, () =>
-  forEachModel(modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
+await runTest(name === 'speech-rewrite' ? 'throughput' : `throughput (${name})`, (run) =>
+  forEachModel(run, modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
     await ensureModel(model);
     // A model may keep weights in host RAM by design, as qwen4 keeps its n-gram table (#646), so the GPU share
     // it holds at the server's default window is the bar a long window must keep (#663).
@@ -40,7 +40,7 @@ await runTest(name === 'speech-rewrite' ? 'throughput' : `throughput (${name})`,
     // The request that loads a model reserves its compute graph, so the options
     // that size it go on the load, not only on the timed request.
     await load(model, name, { options });
-    const r = await generate(model, name, { options });
+    const r = await generate(run, model, name, { options });
     const gpu = await offload(model);
     const vram = serverVram();
     r.metrics.gpuPct = gpu;

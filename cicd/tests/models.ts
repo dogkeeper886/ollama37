@@ -17,10 +17,10 @@ import { forEachModel, runTest } from './lib/run.js';
 import { serverVram } from './lib/gpu.js';
 import { fits, placement } from './lib/check.js';
 
-await runTest('models', () =>
-  forEachModel(modelsArg('OLLAMA37_MODELS'), async (model) => {
+await runTest('models', (run) =>
+  forEachModel(run, modelsArg('OLLAMA37_MODELS'), async (model) => {
     const had = await ensureModel(model);
-    const r = await generate(model, 'short-answer');
+    const r = await generate(run, model, 'short-answer');
     let vram = serverVram();
     // Placement is not deterministic: now and then a model spills onto one die more
     // than it needs. Reload once before calling it a regression.
@@ -34,8 +34,8 @@ await runTest('models', () =>
     // Model-specific paths, while the weights are resident.
     for (const name of promptsFor(model)) {
       const p = prompt(name);
-      if (p.tools.length) await converse(model, name, Menu.local(p.tools));
-      else await generate(model, name);
+      if (p.tools.length) await converse(run, model, name, Menu.local(p.tools));
+      else await generate(run, model, name);
     }
     await unload(model);
   }),

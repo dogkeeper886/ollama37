@@ -27,14 +27,14 @@ const numCtx = intArg('num-ctx');
 const numBatch = intArg('num-batch');
 const options = sizeOptions(numCtx, numBatch);
 
-await runTest('mcp', async () => {
+await runTest('mcp', async (run) => {
   const menu = await Menu.open(servers);
   process.stderr.write(`menu: ${menu.tools.length} tool(s) from ${servers.map((s) => s.name).join(' + ')}\n`);
   try {
-    await forEachModel(modelsArg('OLLAMA37_MCP_MODELS'), async (model) => {
+    await forEachModel(run, modelsArg('OLLAMA37_MCP_MODELS'), async (model) => {
       await ensureModel(model);
       await load(model, 'tool-call', { options });
-      const r = await converse(model, 'tool-call', menu, { options });
+      const r = await converse(run, model, 'tool-call', menu, { options });
       if (r.metrics.saturated) r.checks.window = windowFilled(Number(r.metrics.maxPrompt));
       await unload(model);
     });

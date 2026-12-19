@@ -1,7 +1,7 @@
 /**
  * The only code that talks to the model under test (#542).
  *
- *   generate(model, 'short-answer')
+ *   generate(run, model, 'short-answer')
  *     └─ prompts.yaml['short-answer'] → text, options, judge question
  *          └─ ollama generate → reply
  *               └─ check(reply)
@@ -9,8 +9,8 @@
  *                         └─ Result { reply, check, judge, pass }
  *
  * `generate` and `converse` (the same, with a tool menu) are the only exports
- * that return model text, and they only run inside runTest, so every reply is
- * checked and every reply is judged. The client is
+ * that return model text, and they record into a run, which only runTest makes,
+ * so every reply is checked and every reply is judged. The client is
  * private. The other calls here produce no model text: pull a missing model,
  * load one (an empty prompt), read its GPU share, unload one.
  */
@@ -22,7 +22,7 @@ import type { Menu, ToolResult } from './mcp.js';
 import { prompt, type Prompt } from './prompts.js';
 import { discPng } from './media.js';
 import { check, toolCalls, type Reply, type ToolCall } from './check.js';
-import { assertInRun, record, type Result } from './run.js';
+import type { Result, Run } from './run.js';
 
 const HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434';
 
@@ -142,9 +142,8 @@ async function media(p: Prompt): Promise<string[] | undefined> {
   return [p.media.kind === 'disc' ? discPng() : (await readFile(p.media.file)).toString('base64')];
 }
 
-/** Send the named prompt to `model`, check the reply, and record it for the judge. */
-export async function generate(model: string, name: string, opts: GenerateOptions = {}): Promise<Result> {
-  assertInRun();
+/** Send the named prompt to `model`, check the reply, and record it in `run` for the judge. */
+export async function generate(run: Run, model: string, name: string, opts: GenerateOptions = {}): Promise<Result> {
   const p = prompt(name);
   const options = { ...p.options, ...(opts.options ?? {}) };
   const images = await media(p);
@@ -157,7 +156,7 @@ export async function generate(model: string, name: string, opts: GenerateOption
     doneReason: res.done_reason ?? '',
     evalCount: res.eval_count ?? 0,
   };
-  return record({
+  return run.record({
     model,
     prompt: name,
     judgeName: p.judgeName,
@@ -183,8 +182,7 @@ export async function generate(model: string, name: string, opts: GenerateOption
  * arguments were given, and it ran without error. A model whose template cannot do tools throws, and the run
  * records the model as failed.
  */
-export async function converse(model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result> {
-  assertInRun();
+export async function converse(run: Run, model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result> {
   const p = prompt(name);
   const options = { ...p.options, ...(opts.options ?? {}) };
   const numCtx = Number(options.num_ctx ?? 0);
@@ -223,7 +221,7 @@ export async function converse(model: string, name: string, menu: Menu, opts: Ge
     doneReason: answer ? answer.done_reason ?? '' : `no answer in ${opts.maxRounds ?? 5} rounds`,
     evalCount: outTokens,
   };
-  const r = record({
+  const r = run.record({
     model,
     prompt: name,
     judgeName: p.judgeName,

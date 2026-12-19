@@ -3,7 +3,7 @@
  *
  *   runTest('models', body)
  *     ├─ yield GPU          cicd/scripts/gpu-yield.sh
- *     ├─ body: generate(model, name) → reply → check → recorded
+ *     ├─ body(run): generate(run, model, name) → reply → check → recorded
  *     ├─ start the judge    cicd/scripts/judge-up.sh
  *     ├─ judge every recorded reply
  *     ├─ remove the judge   cicd/scripts/judge-down.sh
@@ -13,7 +13,8 @@
  * The judge runs on its own server, the digest-pinned JUDGE_IMAGE started by
  * judge-up.sh, so no build moves it; the GPU goes back to the host's own server
  * only after the last verdict (#597). A test cannot skip it: generate() records
- * into the run, and runTest judges every record before it reports. The run fails
+ * into the run it is given, only runTest makes a run, and runTest judges every
+ * record before it reports. The run fails
  * on a failed check, a "no", an abstain, a model that errored, or a run that
  * recorded no reply at all -- "0 failed" means every reply was checked and judged.
  */
@@ -43,27 +44,30 @@ export interface Result {
 
 type Recorded = Omit<Result, 'checks' | 'judge' | 'pass'> & { judgeTemplate: string; check: Verdict };
 
-interface Run { test: string; results: Result[]; templates: Map<Result, string>; errors: { model: string; error: string }[] }
-let current: Run | undefined;
+/**
+ * One test run: the replies it recorded for the judge, and the models that failed.
+ * Exported as a type only: runTest makes the one run and hands it to the test's
+ * body, so a reply can only be recorded into a run that will judge it.
+ */
+class Run {
+  readonly results: Result[] = [];
+  readonly templates = new Map<Result, string>();
+  readonly errors: { model: string; error: string }[] = [];
+  constructor(readonly test: string) {}
 
-/** Called by generate() before it asks the model: outside a run no one would judge the reply. */
-export function assertInRun(): Run {
-  if (!current) throw new Error('generate() only runs inside runTest(): outside it no reply would be judged');
-  return current;
+  /** Called by generate() and converse() with the reply. */
+  record(r: Recorded): Result {
+    const { judgeTemplate, check, ...rest } = r;
+    const result: Result = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
+    this.results.push(result);
+    this.templates.set(result, judgeTemplate);
+    return result;
+  }
 }
-
-/** Called by generate() with the reply. */
-export function record(r: Recorded): Result {
-  const run = assertInRun();
-  const { judgeTemplate, check, ...rest } = r;
-  const result: Result = { ...rest, checks: { content: check }, judge: { verdict: 'pending', reason: 'not judged yet' }, pass: false };
-  run.results.push(result);
-  run.templates.set(result, judgeTemplate);
-  return result;
-}
+export type { Run };
 
 /** Run `each` for every model, recording a model that throws as a failure rather than ending the run. */
-export async function forEachModel(models: string[], each: (model: string) => Promise<void>): Promise<void> {
+export async function forEachModel(run: Run, models: string[], each: (model: string) => Promise<void>): Promise<void> {
   for (const model of models) {
     process.stderr.write(`--- ${model} ---\n`);
     try {
@@ -71,7 +75,7 @@ export async function forEachModel(models: string[], each: (model: string) => Pr
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       process.stderr.write(`  ERROR: ${error}\n`);
-      current!.errors.push({ model, error });
+      run.errors.push({ model, error });
     }
   }
 }
@@ -175,10 +179,9 @@ function render(run: Run, t: Tally, { bodyError, judgeError, restoreError }: Run
   ].join('\n');
 }
 
-export async function runTest(test: string, body: () => Promise<void>): Promise<never> {
-  current = { test, results: [], templates: new Map(), errors: [] };
-  const run = current;
-  const bodyError = await runBody(body);
+export async function runTest(test: string, body: (run: Run) => Promise<void>): Promise<never> {
+  const run = new Run(test);
+  const bodyError = await runBody(() => body(run));
   let judgeError: string | undefined;
   let restoreError: string | undefined;
   try {
