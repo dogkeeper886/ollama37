@@ -27,6 +27,7 @@ import { publish } from './lib/report.js';
 import { launchCount } from './lib/gpu.js';
 import { launches } from './lib/check.js';
 import { launchesText } from './lib/prompts.js';
+import { forEachModel } from './lib/run.js';
 
 const BASELINE = resolve(dirname(fileURLToPath(import.meta.url)), 'launches.json');
 // The prompt (prompts.yaml) is a numbered list, which keeps a raw continuation going past SHORT tokens.
@@ -49,38 +50,49 @@ async function launchesPerToken(model: string): Promise<number> {
   return ((c2 - c1) - (c1 - c0)) / (n1 - n0);
 }
 
-const baseline: Record<string, number> = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')) : {};
-const update = process.argv.includes('--update');
-const rows: { model: string; measured?: number; baseline?: number; verdict: string; pass: boolean }[] = [];
+interface Row { model: string; measured?: number; baseline?: number; verdict: string; pass: boolean }
 
-for (const model of modelsArg('OLLAMA37_THROUGHPUT_MODELS')) {
-  process.stderr.write(`--- ${model} ---\n`);
-  try {
-    await ensureModel(model);
-    const measured = Math.round((await launchesPerToken(model)) * 10) / 10;
-    const base = baseline[model];
-    if (update) baseline[model] = measured;
-    const { pass, reason: verdict } = update ? { pass: true, reason: 'baseline written' } : launches(measured, base);
-    rows.push({ model, measured, baseline: base, verdict, pass });
-  } catch (e) {
-    rows.push({ model, verdict: `error: ${e instanceof Error ? e.message : String(e)}`, pass: false });
-  } finally {
-    await unload(model);
-  }
+/** One model's row: its launches per token against `base`, or, with --update, the baseline it writes. */
+async function measure(model: string, base: number | undefined, update: boolean): Promise<Row> {
+  await ensureModel(model);
+  const measured = Math.round((await launchesPerToken(model)) * 10) / 10;
+  const { pass, reason: verdict } = update ? { pass: true, reason: 'baseline written' } : launches(measured, base);
+  return { model, measured, baseline: base, verdict, pass };
 }
 
-if (update) writeFileSync(BASELINE, JSON.stringify(Object.fromEntries(Object.entries(baseline).sort()), null, 2) + '\n');
+/** The markdown report: the counts, then one row per model. */
+function render(rows: Row[], failed: number): string {
+  return [
+    '## launches',
+    '',
+    `**${rows.length} model(s), ${failed} failed**`,
+    '',
+    '| Model | Launches per token | Baseline | Verdict |',
+    '|---|---|---|---|',
+    ...rows.map((r) => `| ${r.model} | ${r.measured ?? '—'} | ${r.baseline ?? '—'} | ${r.verdict.replace(/\|/g, '\\|')} |`),
+    '',
+  ].join('\n');
+}
 
-const failed = rows.filter((r) => !r.pass).length;
-const md = [
-  '## launches',
-  '',
-  `**${rows.length} model(s), ${failed} failed**`,
-  '',
-  '| Model | Launches per token | Baseline | Verdict |',
-  '|---|---|---|---|',
-  ...rows.map((r) => `| ${r.model} | ${r.measured ?? '—'} | ${r.baseline ?? '—'} | ${r.verdict.replace(/\|/g, '\\|')} |`),
-  '',
-].join('\n');
-publish(md, { test: 'launches', failed, results: rows });
-process.exit(failed > 0 || rows.length === 0 ? 1 : 0);
+/** Measure every model, write the baselines with --update, report; the exit code. */
+async function main(): Promise<number> {
+  const baseline: Record<string, number> = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')) : {};
+  const update = process.argv.includes('--update');
+  const rows: Row[] = [];
+  const failures = { fail: (model: string, error: string) => rows.push({ model, verdict: `error: ${error}`, pass: false }) };
+  await forEachModel(failures, modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
+    try {
+      const row = await measure(model, baseline[model], update);
+      if (update) baseline[model] = row.measured!;
+      rows.push(row);
+    } finally {
+      await unload(model);
+    }
+  });
+  if (update) writeFileSync(BASELINE, JSON.stringify(Object.fromEntries(Object.entries(baseline).sort()), null, 2) + '\n');
+  const failed = rows.filter((r) => !r.pass).length;
+  publish(render(rows, failed), { test: 'launches', failed, results: rows });
+  return failed > 0 || rows.length === 0 ? 1 : 0;
+}
+
+process.exit(await main());

@@ -173,6 +173,58 @@ export async function generate(run: Run, model: string, name: string, opts: Gene
   });
 }
 
+/** What the rounds of a tool conversation used; `saturated` when a round reached the context window. */
+interface Usage { inTokens: number; outTokens: number; evalNs: number; maxPrompt: number; rounds: number; saturated: boolean }
+
+/** Run each tool call the model asked for: the calls as made, their results, and the messages that carry the results back. */
+async function runTools(menu: Menu, asked: NonNullable<Message['tool_calls']>): Promise<{ calls: ToolCall[]; results: ToolResult[]; messages: Message[] }> {
+  const calls: ToolCall[] = [];
+  const results: ToolResult[] = [];
+  const messages: Message[] = [];
+  for (const tc of asked) {
+    const raw = tc.function.arguments as unknown;
+    let args: Record<string, unknown> = {};
+    if (typeof raw === 'string') { try { args = JSON.parse(raw); } catch { /* left empty: the args check fails it */ } }
+    else args = (raw ?? {}) as Record<string, unknown>;
+    calls.push({ name: tc.function.name, args });
+    const r = await menu.call(tc.function.name, args);
+    results.push(r);
+    messages.push({ role: 'tool', content: r.content, tool_name: r.name });
+  }
+  return { calls, results, messages };
+}
+
+/**
+ * Chat with the menu until the model answers without a tool call or `maxRounds` pass:
+ * the answer, when one came, every call and its result, and what the rounds used.
+ */
+async function toolLoop(model: string, text: string, menu: Menu, options: Record<string, unknown>, maxRounds = 5) {
+  const numCtx = Number(options.num_ctx ?? 0);
+  const messages: Message[] = [{ role: 'user', content: text }];
+  const calls: ToolCall[] = [];
+  const results: ToolResult[] = [];
+  const usage: Usage = { inTokens: 0, outTokens: 0, evalNs: 0, maxPrompt: 0, rounds: 0, saturated: false };
+  let answer: ChatResponse | undefined;
+  for (let round = 0; round < maxRounds && !answer; round++) {
+    const res: ChatResponse = await withLoadRetry(() =>
+      client.chat({ model, messages, tools: menu.tools, stream: false, options }),
+    );
+    usage.rounds++;
+    const pe = res.prompt_eval_count ?? 0, ev = res.eval_count ?? 0;
+    usage.inTokens += pe; usage.outTokens += ev; usage.evalNs += res.eval_duration ?? 0; usage.maxPrompt = Math.max(usage.maxPrompt, pe);
+    // The round's prompt plus its output reached the window: the KV cache filled.
+    if (numCtx && pe + ev >= numCtx) usage.saturated = true;
+    const asked = res.message.tool_calls ?? [];
+    if (asked.length === 0) { answer = res; break; }
+    messages.push({ role: 'assistant', content: res.message.content, tool_calls: asked });
+    const ran = await runTools(menu, asked);
+    calls.push(...ran.calls);
+    results.push(...ran.results);
+    messages.push(...ran.messages);
+  }
+  return { answer, calls, results, usage };
+}
+
 /**
  * The named prompt with a tool menu: chat, run each tool call against the real
  * server, feed the results back, until the model answers or `maxRounds` pass.
@@ -185,36 +237,8 @@ export async function generate(run: Run, model: string, name: string, opts: Gene
 export async function converse(run: Run, model: string, name: string, menu: Menu, opts: GenerateOptions & { maxRounds?: number } = {}): Promise<Result> {
   const p = prompt(name);
   const options = { ...p.options, ...(opts.options ?? {}) };
-  const numCtx = Number(options.num_ctx ?? 0);
-  const messages: Message[] = [{ role: 'user', content: p.text }];
-  const calls: ToolCall[] = [];
-  const results: ToolResult[] = [];
-  let inTokens = 0, outTokens = 0, evalNs = 0, maxPrompt = 0, rounds = 0, saturated = false, answer: ChatResponse | undefined;
-
-  for (let round = 0; round < (opts.maxRounds ?? 5) && !answer; round++) {
-    const res: ChatResponse = await withLoadRetry(() =>
-      client.chat({ model, messages, tools: menu.tools, stream: false, options }),
-    );
-    rounds++;
-    const pe = res.prompt_eval_count ?? 0, ev = res.eval_count ?? 0;
-    inTokens += pe; outTokens += ev; evalNs += res.eval_duration ?? 0; maxPrompt = Math.max(maxPrompt, pe);
-    // The round's prompt plus its output reached the window: the KV cache filled.
-    if (numCtx && pe + ev >= numCtx) saturated = true;
-    const toolCalls = res.message.tool_calls ?? [];
-    if (toolCalls.length === 0) { answer = res; break; }
-    messages.push({ role: 'assistant', content: res.message.content, tool_calls: toolCalls });
-    for (const tc of toolCalls) {
-      const raw = tc.function.arguments as unknown;
-      let args: Record<string, unknown> = {};
-      if (typeof raw === 'string') { try { args = JSON.parse(raw); } catch { /* left empty: the args check fails it */ } }
-      else args = (raw ?? {}) as Record<string, unknown>;
-      calls.push({ name: tc.function.name, args });
-      const r = await menu.call(tc.function.name, args);
-      results.push(r);
-      messages.push({ role: 'tool', content: r.content, tool_name: r.name });
-    }
-  }
-
+  const { answer, calls, results, usage } = await toolLoop(model, p.text, menu, options, opts.maxRounds);
+  const { inTokens, outTokens, evalNs, maxPrompt, rounds, saturated } = usage;
   const reply: Reply = {
     response: answer?.message.content ?? '',
     thinking: answer?.message.thinking ?? '',

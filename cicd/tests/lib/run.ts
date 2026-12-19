@@ -63,11 +63,19 @@ class Run {
     this.templates.set(result, judgeTemplate);
     return result;
   }
+
+  /** A model that threw: it fails the run. */
+  fail(model: string, error: string): void {
+    this.errors.push({ model, error });
+  }
 }
 export type { Run };
 
-/** Run `each` for every model, recording a model that throws as a failure rather than ending the run. */
-export async function forEachModel(run: Run, models: string[], each: (model: string) => Promise<void>): Promise<void> {
+/** Where forEachModel reports a model that threw: a run, or a test's own rows. */
+export interface Failures { fail(model: string, error: string): void }
+
+/** Run `each` for every model, reporting a model that throws to `failures` rather than ending the test. */
+export async function forEachModel(failures: Failures, models: string[], each: (model: string) => Promise<void>): Promise<void> {
   for (const model of models) {
     process.stderr.write(`--- ${model} ---\n`);
     try {
@@ -75,7 +83,7 @@ export async function forEachModel(run: Run, models: string[], each: (model: str
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       process.stderr.write(`  ERROR: ${error}\n`);
-      run.errors.push({ model, error });
+      failures.fail(model, error);
     }
   }
 }
@@ -119,21 +127,21 @@ async function runBody(body: () => Promise<void>): Promise<string | undefined> {
 }
 
 /**
- * Judge every reply the run recorded and set its pass. A reply the script check
- * failed is not sent -- it fails anyway, and a judge asked to quote a loop loops with it.
+ * The judgment of one recorded reply. A reply the script check failed is not sent --
+ * it fails anyway, and a judge asked to quote a loop loops with it.
  */
+async function judgment(r: Result, template: string, judgeError: string | undefined): Promise<Result['judge']> {
+  if (!r.checks.content.pass) return { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
+  if (judgeError) return { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
+  if (r.judgeName === 'grounded' && !r.groundedOn) return { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
+  process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
+  return judge(template, readable(r.reply), r.groundedOn);
+}
+
+/** Judge every reply the run recorded; a reply passes when every check passed and the judge gave the passing answer. */
 async function judgeAll(run: Run, judgeError: string | undefined): Promise<void> {
   for (const r of run.results) {
-    if (!r.checks.content.pass) {
-      r.judge = { verdict: 'not-judged', reason: `not judged: ${r.checks.content.reason}` };
-    } else if (judgeError) {
-      r.judge = { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
-    } else if (r.judgeName === 'grounded' && !r.groundedOn) {
-      r.judge = { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
-    } else {
-      process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
-      r.judge = await judge(run.templates.get(r)!, readable(r.reply), r.groundedOn);
-    }
+    r.judge = await judgment(r, run.templates.get(r)!, judgeError);
     r.pass = Object.values(r.checks).every((c) => c.pass) && r.judge.verdict === r.judgePass;
   }
 }
