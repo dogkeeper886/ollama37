@@ -14,7 +14,7 @@ Drafting runs only when all three gates pass. Otherwise the runner works as it d
 |---|---|
 | `OLLAMA_DRAFTS` is above 0: the drafts per decode step | 0, off |
 | The model type has drafter code | `gemma4` only |
-| The model file carries a drafter: `gemma4.draft.*` settings and `draft.*` tensors | no library model does; build one below |
+| The model file carries a drafter: `gemma4.draft.*` settings and `draft.*` tensors | no library model does: `gemma4:26b` carries its drafter as a separate `draft` layer, which ollama37 does not read; build one below |
 
 ![Loading: which model gets an MTP drafter](diagrams/png/mtp-load.png)
 
@@ -26,12 +26,15 @@ GGUF copies of it. The measurements used a Q8_0 copy (515 MB), whose weights the
 ```bash
 TARGET=$(ollama show --modelfile gemma4:31b | awk '/^FROM /{print $2; exit}')
 go run ./cmd/mergedraft "$TARGET" gemma-4-31B-it-assistant.Q8_0.gguf gemma4-31b-mtp.gguf
-ollama show --modelfile gemma4:31b | sed "s|^FROM .*|FROM $PWD/gemma4-31b-mtp.gguf|" > Modelfile.mtp
+ollama show --modelfile gemma4:31b | sed "0,/^FROM /s|^FROM .*|FROM $PWD/gemma4-31b-mtp.gguf|" > Modelfile.mtp
 ollama create gemma4:31b-mtp -f Modelfile.mtp
 ```
 
 The merged file holds both models, about 20.4 GB, and `ollama create` copies it into the model store. The
-generated Modelfile keeps `gemma4:31b`'s renderer, parser and sampling parameters.
+generated Modelfile keeps `gemma4:31b`'s renderer, parser and sampling parameters. The `sed` replaces only the
+first `FROM` line, the model's, so a model with a vision projector, such as `gemma4:26b`, keeps its second one.
+For `gemma4:26b`, the drafter is the blob of the `application/vnd.ollama.image.draft` layer in the model's
+manifest, and its Modelfile's `PARAMETER draft_num_predict 3`, which ollama37 does not read, can go.
 
 ## Turn it on
 
@@ -55,6 +58,12 @@ completes, so the time it spends drafting counts. Claude Code samples its replie
 path (8 to 16 requests), and only the rates compare. The model accepts each extra draft less often, and
 checking 3 or 4 tokens costs 2.1× and 2.5× a 1-token step, so 1 draft per step is the setting that pays.
 
+On the MoE `gemma4:26b`, drafting runs but does not pay (#717). On three dies at 64K context, six prompts at
+the model's own sampling settings accepted 75.6 % of drafts (63–96 % by prompt), yet decoded 0.84–1.00× as
+fast as without drafting, because a 1-draft step costs about 1.95× a 1-token step: ggml's generic loop runs
+the check's experts one at a time, and the dense weights, all q8_0, miss the 2–4-token K80 kernel, which takes
+only q4_K and q6_K.
+
 ## How a decode step works
 
 The model checks the last token and its drafts in one batch, keeping the logits at every position. The runner
@@ -73,7 +82,8 @@ layers from the target's second-to-last layer and the full layer from its last.
 
 ## Limits
 
-- Only Gemma 4 has drafter code. The 26B MoE drafter awaits its own test.
+- Only Gemma 4 has drafter code. The MoE `gemma4:26b` drafts slower than it decodes until the check has K80
+  kernels for 2–4 tokens of its experts and its q8_0 weights (#717).
 - Models with recurrent layers, such as Qwen 3.5's DeltaNet, need their state rolled back on a rejected
   draft, and this loop rolls back only the KV cache.
 - `OLLAMA_DRAFTS` applies to every drafter-carrying model the server loads; only the server's environment sets
