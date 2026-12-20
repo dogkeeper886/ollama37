@@ -91,3 +91,33 @@ func TestWriteGGUF(t *testing.T) {
 		})
 	}
 }
+
+// A GGUF can hold a single int32 setting, as Unsloth's gemma4:26b does for general.sampling.top_k (#717).
+func TestWriteGGUFInt32(t *testing.T) {
+	w, err := os.CreateTemp(t.TempDir(), "*.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	if err := WriteGGUF(w, KV{
+		"general.architecture":   "test",
+		"general.sampling.top_k": int32(64),
+	}, []*Tensor{{Name: "output.weight", Shape: []uint64{2, 3}, WriterTo: bytes.NewBuffer(make([]byte, 2*3))}}); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := os.Open(w.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	ff, err := Decode(r, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ff.KV()["general.sampling.top_k"]; got != int32(64) {
+		t.Errorf("general.sampling.top_k = %v (%T), want int32(64)", got, got)
+	}
+}
