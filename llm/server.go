@@ -129,6 +129,7 @@ type ollamaServer struct {
 	llmServer
 
 	mem *ml.BackendMemory
+	moe bool // the model has experts, so assignLayers keeps its output layer on the GPU
 }
 
 // LoadModel will load a model from disk. The model must be in the GGML format.
@@ -419,7 +420,7 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 	}()
 
 	if textProcessor != nil {
-		return &ollamaServer{llmServer: s}, nil
+		return &ollamaServer{llmServer: s, moe: f.KV().Uint("expert_count") > 0}, nil
 	} else {
 		return &llamaServer{llmServer: s, ggml: f}, nil
 	}
@@ -1090,7 +1091,7 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 			"last_used_gpu", lastUsedGPU,
 			"n_gpus_in_library", len(gl))
 
-		libraryGpuLayers := assignLayers(layers, gl, requireFull, s.options.NumGPU, lastUsedGPU)
+		libraryGpuLayers := assignLayers(layers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe)
 		if libraryGpuLayers.Sum() > gpuLayers.Sum() {
 			gpuLayers = libraryGpuLayers
 		}
@@ -1164,9 +1165,10 @@ nextLayer:
 }
 
 // assignLayers packs the maximum number of layers onto the smallest set of GPUs and comes up with a layer assignment
-func assignLayers(layers []uint64, gpus []ml.DeviceInfo, requireFull bool, requestedLayers int, lastUsedGPU int) (gpuLayers ml.GPULayersList) {
+func assignLayers(layers []uint64, gpus []ml.DeviceInfo, requireFull bool, requestedLayers int, lastUsedGPU int, moe bool) (gpuLayers ml.GPULayersList) {
 	// If we can't fit everything then prefer offloading layers other than the output layer
-	for range 2 {
+	var withOutput ml.GPULayersList
+	for try := range 2 {
 		// requestedLayers may be -1 if nothing was requested
 		requestedLayers = min(len(layers), requestedLayers)
 
@@ -1195,9 +1197,23 @@ func assignLayers(layers []uint64, gpus []ml.DeviceInfo, requireFull bool, reque
 			return gpuLayers
 		}
 
+		// ollama37: on the CPU the output layer is read whole for every token, while an MoE layer
+		// reads only its active experts, so an MoE model keeps the output layer on the GPU even
+		// when that pushes repeating layers to the CPU.
+		if moe && requestedLayers < 0 && gpuLayers.Sum() > 0 {
+			return gpuLayers
+		}
+
+		if try == 0 {
+			withOutput = gpuLayers
+		}
 		layers = layers[:len(layers)-1]
 	}
 
+	// ollama37: any model keeps the output layer on the GPU when dropping it moves no other layer there.
+	if withOutput.Sum() > gpuLayers.Sum() {
+		return withOutput
+	}
 	return gpuLayers
 }
 
