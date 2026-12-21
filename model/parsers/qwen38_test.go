@@ -68,11 +68,17 @@ Montréal
 		if got, want := calls[0].Function.Name, "get_weather"; got != want {
 			t.Fatalf("first tool name = %q, want %q", got, want)
 		}
+		if got, want := calls[0].Function.Index, 0; got != want {
+			t.Fatalf("first tool index = %d, want %d", got, want)
+		}
 		if got, ok := calls[0].Function.Arguments["city"]; !ok || got != "Montréal" {
 			t.Fatalf("city argument = %#v, %v; want %q, true", got, ok, "Montréal")
 		}
 		if got, want := calls[1].Function.Name, "set_uv_threshold"; got != want {
 			t.Fatalf("second tool name = %q, want %q", got, want)
+		}
+		if got, want := calls[1].Function.Index, 1; got != want {
+			t.Fatalf("second tool index = %d, want %d", got, want)
 		}
 		if got, ok := calls[1].Function.Arguments["index"]; !ok || got != 5 {
 			t.Fatalf("index argument = %#v, %v; want 5, true", got, ok)

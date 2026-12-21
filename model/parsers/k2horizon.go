@@ -38,6 +38,7 @@ type K2HorizonParser struct {
 	tools      []api.Tool
 	buf        strings.Builder
 	trimLeadNL bool
+	callIndex  int
 }
 
 func (p *K2HorizonParser) SetThinkValue(think *api.ThinkValue) {
@@ -51,6 +52,7 @@ func (p *K2HorizonParser) Init(tools []api.Tool, lastMessage *api.Message) []api
 	p.tools = tools
 	p.buf.Reset()
 	p.trimLeadNL = false
+	p.callIndex = 0
 
 	p.state = k2StateThinking
 	if p.think != nil && !p.think.IsString() && !p.think.Bool() {
@@ -147,7 +149,7 @@ func (p *K2HorizonParser) Add(s string, done bool) (content string, thinking str
 		case k2StateToolCalls:
 			if idx := strings.Index(cur, k2ToolCallsClose); idx >= 0 {
 				block := cur[:idx]
-				callsOut = append(callsOut, p.parseToolCallsBlock(block)...)
+				callsOut = append(callsOut, p.indexToolCalls(p.parseToolCallsBlock(block))...)
 				rest := cur[idx+len(k2ToolCallsClose):]
 				p.buf.Reset()
 				p.buf.WriteString(rest)
@@ -156,7 +158,7 @@ func (p *K2HorizonParser) Add(s string, done bool) (content string, thinking str
 				continue
 			}
 			if done {
-				callsOut = append(callsOut, p.parseToolCallsBlock(cur)...)
+				callsOut = append(callsOut, p.indexToolCalls(p.parseToolCallsBlock(cur))...)
 				p.buf.Reset()
 				break
 			}
@@ -165,6 +167,14 @@ func (p *K2HorizonParser) Add(s string, done bool) (content string, thinking str
 	}
 
 	return contentOut.String(), thinkingOut.String(), callsOut, nil
+}
+
+func (p *K2HorizonParser) indexToolCalls(calls []api.ToolCall) []api.ToolCall {
+	for i := range calls {
+		calls[i].Function.Index = p.callIndex
+		p.callIndex++
+	}
+	return calls
 }
 
 func (p *K2HorizonParser) parseToolCallsBlock(block string) []api.ToolCall {
