@@ -1,0 +1,54 @@
+name: Release
+
+# Full release gate (#729): build the image, deploy and health-check it, then run
+# the full catalog verification matrix (canary + 25 infer + 8 short throughput +
+# 3 core 8k throughput + 12 mcp-eval + 25 K80 launches) and produce the
+# Schema.org JSON-LD release report artifact for cicd/reports/releases/.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag for the Schema.org report (e.g. v2.4.0)"
+        required: true
+        type: string
+      build_image:
+        description: "Compile the runtime image from source (about 25 minutes on sm37) and retag it"
+        required: false
+        default: true
+        type: boolean
+      restart:
+        description: "Recreate the container on the image before the health checks"
+        required: false
+        default: true
+        type: boolean
+      runner_label:
+        description: "Which GPU testbed. sm37 = Tesla K80 (full validation including launches)."
+        required: false
+        default: "sm37"
+        type: choice
+        options: ["sm37", "sm61", "sm86"]
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      build_image: ${{ inputs.build_image }}
+      runner_label: ${{ inputs.runner_label }}
+  deploy:
+    needs: build
+    uses: ./.github/workflows/deploy.yml
+    with:
+      restart: ${{ inputs.restart }}
+      runner_label: ${{ inputs.runner_label }}
+  verify:
+    needs: deploy
+    uses: ./.github/workflows/verify.yml
+    secrets: inherit
+    with:
+      scope: active
+      checks: auto
+      include_core_8k: true
+      include_launches: true
+      release_tag: ${{ inputs.release_tag }}
+      runner_label: ${{ inputs.runner_label }}

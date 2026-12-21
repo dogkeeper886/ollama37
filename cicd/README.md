@@ -84,14 +84,11 @@ In CI:
 
 | Workflow | What it runs |
 |---|---|
-| `pipeline.yml` (Build + Test Pipeline) | build → deploy → canary → models, each only after the one before passed |
+| `release.yml` (Release) | full release gate: `build` → `deploy` → `verify` (full active set: canary, 25 infer, 8 short throughput, 3 core 8k throughput, 12 mcp-eval, K80 launches) → release `.jsonld` report (#729) |
+| `verify.yml` (Verify) | standalone & reusable scope-graded verification (`canary` → `pipeline.ts` → optional isolated K80 `launches` → `report-ingest` + `report-diff` summary) without rebuilding (#729) |
 | `build.yml` (Build) | toolchain check; with `build_image`, compile, retag, and remove the build cache it wrote and the image it replaced |
 | `deploy.yml` (Deploy) | GPU hand-over, container up, health checks, GPU back |
-| `test-canary.yml` (Canary) | the judge still catches garbage |
-| `test-models.yml` (Models) | every model; one model is an inference test |
-| `test-launches.yml` (Launches) | GPU launches per decoded token against `launches.json`, on the K80 only |
-| `test-mcp-eval.yml` (MCP eval) | the eval cases above, per model |
-| `test-throughput.yml`, `test-mcp-eval.yml`, `test-launches.yml` | run on their own, outside the pipeline |
+| `pipeline.yml`, `test-{canary,models,throughput,launches,mcp-eval}.yml` | legacy single-suite workflows kept until `verify.yml` and `release.yml` pass live K80 validation |
 
 ## The host decides the server under test
 
