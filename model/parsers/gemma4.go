@@ -41,6 +41,7 @@ type Gemma4Parser struct {
 	hasThinkingSupport    bool
 	thinkingEnabled       bool // true when both model supports and user requested thinking
 	needsChannelNameStrip bool // true when we just entered thinking and need to strip "thought\n"
+	callIndex             int
 }
 
 func (p *Gemma4Parser) HasToolSupport() bool {
@@ -53,6 +54,7 @@ func (p *Gemma4Parser) HasThinkingSupport() bool {
 
 func (p *Gemma4Parser) Init(tools []api.Tool, lastMessage *api.Message) []api.Tool {
 	p.tools = tools
+	p.callIndex = 0
 
 	prefill := lastMessage != nil && lastMessage.Role == "assistant"
 
@@ -105,7 +107,10 @@ func (p *Gemma4Parser) Add(s string, done bool) (content string, thinking string
 	for _, event := range events {
 		switch event := event.(type) {
 		case gemma4EventToolCall:
-			toolCalls = append(toolCalls, event.toolCall)
+			call := event.toolCall
+			call.Function.Index = p.callIndex
+			p.callIndex++
+			toolCalls = append(toolCalls, call)
 		case gemma4EventThinkingContent:
 			if p.thinkingEnabled {
 				thinkingSb.WriteString(event.content)

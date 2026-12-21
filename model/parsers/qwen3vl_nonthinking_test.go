@@ -839,3 +839,31 @@ func TestQwen3VLNonThinkingToolCallWhitespaceHandling(t *testing.T) {
 		})
 	}
 }
+
+func TestQwen3VLNonThinkingMultipleToolCallIndices(t *testing.T) {
+	parser := Qwen3VLParser{hasThinkingSupport: false}
+	parser.Init([]api.Tool{}, nil)
+
+	in := "<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Tokyo\"}}</tool_call>" +
+		"<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}</tool_call>"
+
+	content, thinking, calls, err := parser.Add(in, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content != "" || thinking != "" {
+		t.Fatalf("content = %q, thinking = %q; want both empty", content, thinking)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("tool calls = %d, want 2", len(calls))
+	}
+	if calls[0].Function.Index != 0 || calls[1].Function.Index != 1 {
+		t.Fatalf("indices = %d, %d; want 0, 1", calls[0].Function.Index, calls[1].Function.Index)
+	}
+	if got := calls[0].Function.Arguments["city"]; got != "Tokyo" {
+		t.Fatalf("first city = %#v, want %q", got, "Tokyo")
+	}
+	if got := calls[1].Function.Arguments["city"]; got != "Paris" {
+		t.Fatalf("second city = %#v, want %q", got, "Paris")
+	}
+}

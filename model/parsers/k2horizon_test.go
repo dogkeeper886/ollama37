@@ -64,7 +64,7 @@ func TestK2HorizonParserToolCalls(t *testing.T) {
 	p.SetThinkValue(&api.ThinkValue{Value: false})
 	p.Init(tools, nil)
 
-	in := "Checking now.\n<ifm|tool_calls>\n<ifm|tool_call>get_weather\n<ifm|arg_key>city</ifm|arg_key>\n<ifm|arg_value>Tokyo</ifm|arg_value>\n<ifm|arg_key>days</ifm|arg_key>\n<ifm|arg_value>3</ifm|arg_value>\n</ifm|tool_call>\n</ifm|tool_calls>"
+	in := "Checking now.\n<ifm|tool_calls>\n<ifm|tool_call>get_weather\n<ifm|arg_key>city</ifm|arg_key>\n<ifm|arg_value>Tokyo</ifm|arg_value>\n<ifm|arg_key>days</ifm|arg_key>\n<ifm|arg_value>3</ifm|arg_value>\n</ifm|tool_call>\n<ifm|tool_call>get_weather\n<ifm|arg_key>city</ifm|arg_key>\n<ifm|arg_value>Paris</ifm|arg_value>\n</ifm|tool_call>\n</ifm|tool_calls>"
 	c, th, calls, err := p.Add(in, true)
 	if err != nil {
 		t.Fatal(err)
@@ -75,12 +75,18 @@ func TestK2HorizonParserToolCalls(t *testing.T) {
 	if c != "Checking now." {
 		t.Fatalf("content = %q, want %q", c, "Checking now.")
 	}
-	if len(calls) != 1 || calls[0].Function.Name != "get_weather" {
+	if len(calls) != 2 || calls[0].Function.Name != "get_weather" || calls[1].Function.Name != "get_weather" {
 		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].Function.Index != 0 || calls[1].Function.Index != 1 {
+		t.Fatalf("indices = %d, %d; want 0, 1", calls[0].Function.Index, calls[1].Function.Index)
 	}
 	city := calls[0].Function.Arguments["city"]
 	days := calls[0].Function.Arguments["days"]
 	if city != "Tokyo" || days != float64(3) {
 		t.Fatalf("args = city:%#v days:%#v", city, days)
+	}
+	if got := calls[1].Function.Arguments["city"]; got != "Paris" {
+		t.Fatalf("second city = %#v, want %q", got, "Paris")
 	}
 }
