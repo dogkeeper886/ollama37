@@ -10,7 +10,7 @@ description: >-
 ---
 
 Select models under test:
-1. Read `cicd/model-selection.md`, the active CI model lists (runner `.env`, `cicd/tests/launches.json`, `cicd/tests/prompts.yaml`, or the model catalog once present), `ml/backend/ggml/README.md`, `model/parsers/parsers.go` and `fs/ggml/ggml.go` (`OllamaEngineRequired`).
+1. Read `cicd/model-selection.md`, `cicd/models.jsonld`, any runner `.env` overrides, `cicd/tests/launches.json`, `cicd/tests/prompts.yaml`, `ml/backend/ggml/README.md`, `model/parsers/parsers.go` and `fs/ggml/ggml.go` (`OllamaEngineRequired`).
 2. Query `/api/tags` and `/api/show` on the local Ollama server to collect each installed model's size, engine, architecture, FFN type, quantization, renderer, parser, modalities and GPU die count.
 3. Map every installed and CI-listed model onto its equivalence partitions and key pairwise interactions.
 4. Mark `core` models (daily drivers and the pinned CI judge in `cicd/README.md`) as protected from retirement.

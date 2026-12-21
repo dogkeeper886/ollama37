@@ -1,0 +1,772 @@
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@id": "#tags",
+      "@type": "DefinedTermSet",
+      "name": "ollama37 model-under-test code-path tags",
+      "description": "Controlled vocabulary for filtering models by engine, architecture, FFN type, quantization, parser, custom K80 kernel, modality, and GPU placement."
+    },
+
+    { "@id": "#tag/engine:go", "@type": "DefinedTerm", "termCode": "engine:go", "name": "Go Ollama engine", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/engine:llamacpp", "@type": "DefinedTerm", "termCode": "engine:llamacpp", "name": "llama.cpp compatibility engine", "inDefinedTermSet": { "@id": "#tags" } },
+
+    { "@id": "#tag/arch:flint", "@type": "DefinedTerm", "termCode": "arch:flint", "name": "flint architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:gemma3", "@type": "DefinedTerm", "termCode": "arch:gemma3", "name": "gemma3 architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:gemma3n", "@type": "DefinedTerm", "termCode": "arch:gemma3n", "name": "gemma3n architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:gemma4", "@type": "DefinedTerm", "termCode": "arch:gemma4", "name": "gemma4 architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:gptoss", "@type": "DefinedTerm", "termCode": "arch:gptoss", "name": "gptoss architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:inkling2_loop", "@type": "DefinedTerm", "termCode": "arch:inkling2_loop", "name": "inkling2_loop architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:k2-horizon", "@type": "DefinedTerm", "termCode": "arch:k2-horizon", "name": "k2-horizon architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:lfm2", "@type": "DefinedTerm", "termCode": "arch:lfm2", "name": "lfm2 architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:lfm2moe", "@type": "DefinedTerm", "termCode": "arch:lfm2moe", "name": "lfm2moe architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:llama", "@type": "DefinedTerm", "termCode": "arch:llama", "name": "llama architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:mistral3", "@type": "DefinedTerm", "termCode": "arch:mistral3", "name": "mistral3 architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:muse-glimmer", "@type": "DefinedTerm", "termCode": "arch:muse-glimmer", "name": "muse-glimmer architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:qwen2", "@type": "DefinedTerm", "termCode": "arch:qwen2", "name": "qwen2 architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:qwen3", "@type": "DefinedTerm", "termCode": "arch:qwen3", "name": "qwen3 architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:qwen35", "@type": "DefinedTerm", "termCode": "arch:qwen35", "name": "qwen35 architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:qwen35moe", "@type": "DefinedTerm", "termCode": "arch:qwen35moe", "name": "qwen35moe architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:qwen3vl", "@type": "DefinedTerm", "termCode": "arch:qwen3vl", "name": "qwen3vl architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:qwen3vlmoe", "@type": "DefinedTerm", "termCode": "arch:qwen3vlmoe", "name": "qwen3vlmoe architecture", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/arch:qwen4exp", "@type": "DefinedTerm", "termCode": "arch:qwen4exp", "name": "qwen4exp architecture", "inDefinedTermSet": { "@id": "#tags" } },
+
+    { "@id": "#tag/ffn:dense", "@type": "DefinedTerm", "termCode": "ffn:dense", "name": "Dense FFN", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/ffn:moe", "@type": "DefinedTerm", "termCode": "ffn:moe", "name": "Mixture-of-Experts FFN", "inDefinedTermSet": { "@id": "#tags" } },
+
+    { "@id": "#tag/quant:q4_k_m", "@type": "DefinedTerm", "termCode": "quant:q4_k_m", "name": "Q4_K_M quantization", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/quant:q8_0", "@type": "DefinedTerm", "termCode": "quant:q8_0", "name": "Q8_0 quantization", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/quant:q2_0", "@type": "DefinedTerm", "termCode": "quant:q2_0", "name": "Q2_0 ternary/2-bit quantization", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/quant:iq4_nl", "@type": "DefinedTerm", "termCode": "quant:iq4_nl", "name": "IQ4_NL quantization", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/quant:mxfp4", "@type": "DefinedTerm", "termCode": "quant:mxfp4", "name": "MXFP4 quantization", "inDefinedTermSet": { "@id": "#tags" } },
+
+    { "@id": "#tag/parser:flint", "@type": "DefinedTerm", "termCode": "parser:flint", "name": "flint native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:gemma4", "@type": "DefinedTerm", "termCode": "parser:gemma4", "name": "gemma4 native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:glimmer", "@type": "DefinedTerm", "termCode": "parser:glimmer", "name": "glimmer (ATEM) native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:inkling2", "@type": "DefinedTerm", "termCode": "parser:inkling2", "name": "inkling2 native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:k2-horizon", "@type": "DefinedTerm", "termCode": "parser:k2-horizon", "name": "k2-horizon native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:lfm2-thinking", "@type": "DefinedTerm", "termCode": "parser:lfm2-thinking", "name": "lfm2-thinking native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:ministral", "@type": "DefinedTerm", "termCode": "parser:ministral", "name": "ministral native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:ornith", "@type": "DefinedTerm", "termCode": "parser:ornith", "name": "ornith (Qwen35Parser) native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:qwen3-vl-thinking", "@type": "DefinedTerm", "termCode": "parser:qwen3-vl-thinking", "name": "qwen3-vl-thinking native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:qwen3.5", "@type": "DefinedTerm", "termCode": "parser:qwen3.5", "name": "qwen3.5 native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:qwen3.8", "@type": "DefinedTerm", "termCode": "parser:qwen3.8", "name": "qwen3.8 (honorThink) native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:qwen4", "@type": "DefinedTerm", "termCode": "parser:qwen4", "name": "qwen4 (closedThinkPrefill) native parser", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/parser:tmpl", "@type": "DefinedTerm", "termCode": "parser:tmpl", "name": "Go template parser", "inDefinedTermSet": { "@id": "#tags" } },
+
+    { "@id": "#tag/kernel:deltanet", "@type": "DefinedTerm", "termCode": "kernel:deltanet", "name": "K80 gated-delta.cu DeltaNet kernel", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/kernel:fwht", "@type": "DefinedTerm", "termCode": "kernel:fwht", "name": "K80 fwht.cu Hadamard transform kernel", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/kernel:hc-mix", "@type": "DefinedTerm", "termCode": "kernel:hc-mix", "name": "K80 hc-combine/hc-mix hyper-connection kernels", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/kernel:inkling2", "@type": "DefinedTerm", "termCode": "kernel:inkling2", "name": "K80 inkling2.cu looped MoE kernel", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/kernel:ple", "@type": "DefinedTerm", "termCode": "kernel:ple", "name": "CPU-pinned per-layer embeddings (PLE)", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/kernel:swa", "@type": "DefinedTerm", "termCode": "kernel:swa", "name": "Sliding-window attention (SWA)", "inDefinedTermSet": { "@id": "#tags" } },
+
+    { "@id": "#tag/modality:vision", "@type": "DefinedTerm", "termCode": "modality:vision", "name": "Built-in GGUF vision encoder", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/modality:split-vision", "@type": "DefinedTerm", "termCode": "modality:split-vision", "name": "Split multimodal vision projector", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/modality:audio", "@type": "DefinedTerm", "termCode": "modality:audio", "name": "Audio input modality", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/modality:tools", "@type": "DefinedTerm", "termCode": "modality:tools", "name": "Tool-calling capability", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/modality:thinking", "@type": "DefinedTerm", "termCode": "modality:thinking", "name": "Thinking/reasoning capability", "inDefinedTermSet": { "@id": "#tags" } },
+
+    { "@id": "#tag/placement:1-die", "@type": "DefinedTerm", "termCode": "placement:1-die", "name": "Fits on one 12 GiB K80 die", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/placement:multi-die", "@type": "DefinedTerm", "termCode": "placement:multi-die", "name": "Spans multiple K80 dies (>11 GiB)", "inDefinedTermSet": { "@id": "#tags" } },
+
+    {
+      "@id": "#models",
+      "@type": "ItemList",
+      "name": "ollama37 model inventory",
+      "itemListElement": [
+        {
+          "@id": "#model/bonsai-2-9b",
+          "@type": "SoftwareApplication",
+          "identifier": "bonsai-2:9b",
+          "name": "bonsai-2:9b",
+          "fileSize": "3.0 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole Q2_0 and prism.hadamard (fwht.cu) coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q2_0" },
+            { "@id": "#tag/parser:qwen3.5" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/kernel:fwht" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/deepseek-r1-1.5b",
+          "@type": "SoftwareApplication",
+          "identifier": "deepseek-r1:1.5b",
+          "name": "deepseek-r1:1.5b",
+          "fileSize": "1.0 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole qwen2 (llama.cpp compat) and template thinking coverage model.",
+          "about": [
+            { "@id": "#tag/engine:llamacpp" },
+            { "@id": "#tag/arch:qwen2" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/deepseek-r1-8b",
+          "@type": "SoftwareApplication",
+          "identifier": "deepseek-r1:8b",
+          "name": "deepseek-r1:8b",
+          "fileSize": "4.9 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole qwen3 (Go engine) coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen3" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/flint-1.1",
+          "@type": "SoftwareApplication",
+          "identifier": "flint-1.1",
+          "name": "flint-1.1",
+          "fileSize": "22.5 GiB",
+          "memoryRequirements": "36 GiB",
+          "description": "Sole flint architecture and flint parser coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:flint" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:flint" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma3-270m",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma3:270m",
+          "name": "gemma3:270m",
+          "fileSize": "0.3 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole Q8_0 quant and fastest 1-die gemma3 smoke check.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma3" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q8_0" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma3-4b",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma3:4b",
+          "name": "gemma3:4b",
+          "fileSize": "3.1 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Smallest gemma3 Q4_K_M with built-in vision and SWA.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma3" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma3-27b",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma3:27b",
+          "name": "gemma3:27b",
+          "fileSize": "16.2 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Retired: gemma3 Q4_K_M/vision/SWA covered by gemma3:4b; multi-die SWA by gemma4:26b; multi-die dense by qwen3.8:27b.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma3" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma3n-e2b",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma3n:e2b",
+          "name": "gemma3n:e2b",
+          "fileSize": "5.2 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole gemma3n (AltUp/PLE) coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma3n" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/kernel:ple" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma4-e2b",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma4:e2b",
+          "name": "gemma4:e2b",
+          "fileSize": "6.7 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole gemma4 with PLE, shared KV layers, and built-in GGUF vision/audio; smallest gemma4 parser.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma4" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:gemma4" },
+            { "@id": "#tag/kernel:ple" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/modality:audio" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma4-12b",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma4:12b",
+          "name": "gemma4:12b",
+          "fileSize": "7.0 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole gemma4uv split projector and CI audio check; 1-die dense gemma4 without PLE.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma4" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:gemma4" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:audio" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma4-26b",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma4:26b",
+          "name": "gemma4:26b",
+          "fileSize": "17.3 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Sole gemma4 MoE(128) and multi-die gemma4 coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma4" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:gemma4" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/gemma4-31b",
+          "@type": "SoftwareApplication",
+          "identifier": "gemma4:31b",
+          "name": "gemma4:31b",
+          "fileSize": "18.5 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Retired: covered by gemma4:12b (dense no-PLE), gemma4:e2b (built-in vision), and gemma4:26b (multi-die gemma4).",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gemma4" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:gemma4" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/gpt-oss-20b",
+          "@type": "SoftwareApplication",
+          "identifier": "gpt-oss:20b",
+          "name": "gpt-oss:20b",
+          "fileSize": "12.8 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Sole gptoss architecture and MXFP4 quant coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:gptoss" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:mxfp4" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/ifm-k2-horizon-7b",
+          "@type": "SoftwareApplication",
+          "identifier": "ifm/k2-horizon:7b",
+          "name": "ifm/k2-horizon:7b",
+          "fileSize": "5.2 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole k2-horizon architecture and k2-horizon parser coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:k2-horizon" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:k2-horizon" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/inkling-2-mini",
+          "@type": "SoftwareApplication",
+          "identifier": "inkling-2-mini",
+          "name": "inkling-2-mini",
+          "fileSize": "17.7 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Sole inkling2_loop architecture, IQ4_NL quant, inkling2.cu kernel, and inkling2 parser.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:inkling2_loop" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:iq4_nl" },
+            { "@id": "#tag/parser:inkling2" },
+            { "@id": "#tag/kernel:inkling2" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/lfm2.5-thinking-1.2b",
+          "@type": "SoftwareApplication",
+          "identifier": "lfm2.5-thinking:1.2b",
+          "name": "lfm2.5-thinking:1.2b",
+          "fileSize": "0.7 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole lfm2 dense (llama.cpp) and lfm2-thinking parser coverage model.",
+          "about": [
+            { "@id": "#tag/engine:llamacpp" },
+            { "@id": "#tag/arch:lfm2" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:lfm2-thinking" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/lfm2.5-8b",
+          "@type": "SoftwareApplication",
+          "identifier": "lfm2.5:8b",
+          "name": "lfm2.5:8b",
+          "fileSize": "4.8 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole lfm2moe (llama.cpp MoE) coverage model.",
+          "about": [
+            { "@id": "#tag/engine:llamacpp" },
+            { "@id": "#tag/arch:lfm2moe" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:lfm2-thinking" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/llama3.1-8b",
+          "@type": "SoftwareApplication",
+          "identifier": "llama3.1:8b",
+          "name": "llama3.1:8b",
+          "fileSize": "4.6 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole llama (llama.cpp compat) and template tool-calling coverage model.",
+          "about": [
+            { "@id": "#tag/engine:llamacpp" },
+            { "@id": "#tag/arch:llama" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:tmpl" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/ministral-3-3b",
+          "@type": "SoftwareApplication",
+          "identifier": "ministral-3:3b",
+          "name": "ministral-3:3b",
+          "fileSize": "2.8 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole mistral3 architecture and ministral parser coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:mistral3" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:ministral" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/muse-glimmer-30b",
+          "@type": "SoftwareApplication",
+          "identifier": "muse-glimmer:30b",
+          "name": "muse-glimmer:30b",
+          "fileSize": "16.9 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Sole muse-glimmer architecture and glimmer (ATEM) parser; multi-die dense with split vision.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:muse-glimmer" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:glimmer" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/ornith-35b",
+          "@type": "SoftwareApplication",
+          "identifier": "ornith:35b",
+          "name": "ornith:35b",
+          "fileSize": "19.7 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Retired: superseded by ornith-1.5:35b (qwen35moe, ornith parser, split vision).",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35moe" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:ornith" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/ornith-1.5-9b",
+          "@type": "SoftwareApplication",
+          "identifier": "ornith-1.5:9b",
+          "name": "ornith-1.5:9b",
+          "fileSize": "6.1 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Core: pinned CI judge; 1-die qwen35 dense with ornith parser and split vision.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:ornith" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/ornith-1.5-35b",
+          "@type": "SoftwareApplication",
+          "identifier": "ornith-1.5:35b",
+          "name": "ornith-1.5:35b",
+          "fileSize": "21.1 GiB",
+          "memoryRequirements": "36 GiB",
+          "description": "Sole active qwen35moe (DeltaNet x MoE-256 x multi-die x split vision) coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35moe" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:ornith" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/qwen3-vl-2b",
+          "@type": "SoftwareApplication",
+          "identifier": "qwen3-vl:2b",
+          "name": "qwen3-vl:2b",
+          "fileSize": "1.8 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole qwen3vl dense architecture and smallest qwen3-vl-thinking parser.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen3vl" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:qwen3-vl-thinking" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/qwen3-vl-30b",
+          "@type": "SoftwareApplication",
+          "identifier": "qwen3-vl:30b",
+          "name": "qwen3-vl:30b",
+          "fileSize": "18.2 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Sole qwen3vlmoe (multi-die VL MoE-128) coverage model.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen3vlmoe" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:qwen3-vl-thinking" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/qwen3.5-9b",
+          "@type": "SoftwareApplication",
+          "identifier": "qwen3.5:9b",
+          "name": "qwen3.5:9b",
+          "fileSize": "6.1 GiB",
+          "memoryRequirements": "12 GiB",
+          "description": "Sole qwen35 with built-in GGUF vision and qwen3.5 parser on Q4_K_M.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:qwen3.5" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/modality:vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:1-die" }
+          ]
+        },
+        {
+          "@id": "#model/qwen3.6-27b",
+          "@type": "SoftwareApplication",
+          "identifier": "qwen3.6:27b",
+          "name": "qwen3.6:27b",
+          "fileSize": "16.5 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Retired: qwen35 multi-die dense/split-vision covered by qwen3.8:27b; qwen3.5 parser by qwen3.5:9b and bonsai-2:9b.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:qwen3.5" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/qwen3.6-35b",
+          "@type": "SoftwareApplication",
+          "identifier": "qwen3.6:35b",
+          "name": "qwen3.6:35b",
+          "fileSize": "21.1 GiB",
+          "memoryRequirements": "36 GiB",
+          "description": "Retired: qwen35moe multi-die/split-vision covered by ornith-1.5:35b; qwen3.5 parser by qwen3.5:9b and bonsai-2:9b.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35moe" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:qwen3.5" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/qwen3.8-27b",
+          "@type": "SoftwareApplication",
+          "identifier": "qwen3.8:27b",
+          "name": "qwen3.8:27b",
+          "fileSize": "16.5 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Core: primary mcp-eval target; multi-die qwen35 dense and sole qwen3.8 parser.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen35" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:qwen3.8" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
+          "@id": "#model/qwen4-35b-a3b-q4_K_M",
+          "@type": "SoftwareApplication",
+          "identifier": "qwen4:35b-a3b-q4_K_M",
+          "name": "qwen4:35b-a3b-q4_K_M",
+          "fileSize": "34.4 GiB",
+          "memoryRequirements": "48 GiB",
+          "description": "Core: daily driver; sole qwen4exp (QSA, PLE, hc-mix/hc-combine, MoE-256) and qwen4 parser.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:qwen4exp" },
+            { "@id": "#tag/ffn:moe" },
+            { "@id": "#tag/quant:q4_k_m" },
+            { "@id": "#tag/parser:qwen4" },
+            { "@id": "#tag/kernel:deltanet" },
+            { "@id": "#tag/kernel:hc-mix" },
+            { "@id": "#tag/kernel:ple" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        }
+      ]
+    },
+
+    {
+      "@id": "#set/core",
+      "@type": "ItemList",
+      "name": "core",
+      "description": "Daily-driver models and the pinned CI judge, protected from retirement.",
+      "itemListElement": [
+        { "@id": "#model/ornith-1.5-9b" },
+        { "@id": "#model/qwen3.8-27b" },
+        { "@id": "#model/qwen4-35b-a3b-q4_K_M" }
+      ]
+    },
+    {
+      "@id": "#set/coverage",
+      "@type": "ItemList",
+      "name": "coverage",
+      "description": "Smallest models owning at least one unique architecture, quantization, parser, modality, or K80 kernel.",
+      "itemListElement": [
+        { "@id": "#model/bonsai-2-9b" },
+        { "@id": "#model/deepseek-r1-1.5b" },
+        { "@id": "#model/deepseek-r1-8b" },
+        { "@id": "#model/flint-1.1" },
+        { "@id": "#model/gemma3-270m" },
+        { "@id": "#model/gemma3-4b" },
+        { "@id": "#model/gemma3n-e2b" },
+        { "@id": "#model/gemma4-e2b" },
+        { "@id": "#model/gemma4-12b" },
+        { "@id": "#model/gemma4-26b" },
+        { "@id": "#model/gpt-oss-20b" },
+        { "@id": "#model/ifm-k2-horizon-7b" },
+        { "@id": "#model/inkling-2-mini" },
+        { "@id": "#model/lfm2.5-thinking-1.2b" },
+        { "@id": "#model/lfm2.5-8b" },
+        { "@id": "#model/llama3.1-8b" },
+        { "@id": "#model/ministral-3-3b" },
+        { "@id": "#model/muse-glimmer-30b" },
+        { "@id": "#model/ornith-1.5-35b" },
+        { "@id": "#model/qwen3-vl-2b" },
+        { "@id": "#model/qwen3-vl-30b" },
+        { "@id": "#model/qwen3.5-9b" }
+      ]
+    },
+    {
+      "@id": "#set/throughput",
+      "@type": "ItemList",
+      "name": "throughput",
+      "description": "Core daily drivers plus key boundary shapes tracked for short and 8k prefill/decode speed.",
+      "itemListElement": [
+        { "@id": "#model/bonsai-2-9b" },
+        { "@id": "#model/gemma4-12b" },
+        { "@id": "#model/gemma4-26b" },
+        { "@id": "#model/llama3.1-8b" },
+        { "@id": "#model/ornith-1.5-9b" },
+        { "@id": "#model/ornith-1.5-35b" },
+        { "@id": "#model/qwen3.8-27b" },
+        { "@id": "#model/qwen4-35b-a3b-q4_K_M" }
+      ]
+    },
+    {
+      "@id": "#set/mcp",
+      "@type": "ItemList",
+      "name": "mcp",
+      "description": "One small representative per native tool-calling parser family plus template tools and core models.",
+      "itemListElement": [
+        { "@id": "#model/flint-1.1" },
+        { "@id": "#model/gemma4-e2b" },
+        { "@id": "#model/ifm-k2-horizon-7b" },
+        { "@id": "#model/inkling-2-mini" },
+        { "@id": "#model/lfm2.5-thinking-1.2b" },
+        { "@id": "#model/llama3.1-8b" },
+        { "@id": "#model/ministral-3-3b" },
+        { "@id": "#model/muse-glimmer-30b" },
+        { "@id": "#model/ornith-1.5-9b" },
+        { "@id": "#model/qwen3-vl-2b" },
+        { "@id": "#model/qwen3.8-27b" },
+        { "@id": "#model/qwen4-35b-a3b-q4_K_M" }
+      ]
+    },
+    {
+      "@id": "#set/retired",
+      "@type": "ItemList",
+      "name": "retired",
+      "description": "Superseded or redundant models retired from recurring CI.",
+      "itemListElement": [
+        { "@id": "#model/gemma3-27b" },
+        { "@id": "#model/gemma4-31b" },
+        { "@id": "#model/ornith-35b" },
+        { "@id": "#model/qwen3.6-27b" },
+        { "@id": "#model/qwen3.6-35b" }
+      ]
+    }
+  ]
+}

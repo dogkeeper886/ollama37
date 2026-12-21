@@ -22,6 +22,10 @@ export const config = {
   dieMib: Number(env.OLLAMA37_DIE_MIB ?? 11441),
   /** The prompts and judge questions; another file runs an experiment. */
   promptsFile: env.OLLAMA37_PROMPTS ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'prompts.yaml'),
+  /** The Schema.org JSON-LD model catalog (#723). */
+  catalogFile: env.OLLAMA37_CATALOG ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'models.jsonld'),
+  /** Runner VRAM ceiling in GiB for catalog filtering; unset = no ceiling. */
+  maxVramGib: env.OLLAMA37_MAX_VRAM_GIB ? Number(env.OLLAMA37_MAX_VRAM_GIB) : undefined,
   /** GitHub's job summary, which the report is appended to. */
   stepSummary: env.GITHUB_STEP_SUMMARY,
   /** A command to run as the judge agent instead of the bundled Claude one. */

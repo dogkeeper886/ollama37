@@ -3,14 +3,23 @@
  * the Ollama options that --num-ctx and --num-batch set.
  */
 import { config } from './config.js';
+import { modelIdentifiers, type CatalogSetName } from './catalog.js';
 
-/** Models from --models "a b c" (or comma-separated); the fallback is the runner's list. */
+const ENV_SET: Record<keyof typeof config.modelLists, CatalogSetName | 'active'> = {
+  OLLAMA37_MODELS: 'active',
+  OLLAMA37_THROUGHPUT_MODELS: 'throughput',
+  OLLAMA37_MCP_MODELS: 'mcp',
+};
+
+/** Models from --models "a b c", the runner's .env list, or the JSON-LD catalog. */
 export function modelsArg(fallbackEnv: keyof typeof config.modelLists): string[] {
   const i = process.argv.indexOf('--models');
   const raw = i > 0 ? process.argv[i + 1] : config.modelLists[fallbackEnv];
   const models = (raw ?? '').split(/[,\s]+/).filter(Boolean);
-  if (models.length === 0) throw new Error(`no models: pass --models "…" or set ${fallbackEnv}`);
-  return models;
+  if (models.length > 0) return models;
+  const fromCatalog = modelIdentifiers({ set: ENV_SET[fallbackEnv] });
+  if (fromCatalog.length === 0) throw new Error(`no models: pass --models "…", set ${fallbackEnv}, or check ${config.catalogFile}`);
+  return fromCatalog;
 }
 
 /** The value after --name on the command line. */

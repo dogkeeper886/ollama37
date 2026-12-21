@@ -32,11 +32,22 @@
     - cicd/tests
     - cicd/runner.env.example
     - cicd/model-selection.md
+    - cicd/models.jsonld
+- path: cicd/models.jsonld
+  - purpose: Single source-of-truth Schema.org JSON-LD catalog of models under test, controlled code-path tags, and named test sets
+  - stale when: CI stops reading models from a catalog
+  - drifts when these change:
+    - cicd/model-selection.md
+    - cicd/tests/launches.json
+    - cicd/tests/prompts.yaml
+    - cicd/tests/lib/catalog.ts
+    - cicd/scripts/check-structure.sh
 - path: cicd/model-selection.md
   - purpose: State the ISTQB/NIST rules for selecting, scope-grading and retiring models under test
   - stale when: CI stops selecting models from a matrix
   - drifts when these change:
     - cicd/README.md
+    - cicd/models.jsonld
     - cicd/tests/launches.json
     - cicd/tests/prompts.yaml
     - ml/backend/ggml/README.md
@@ -119,6 +130,7 @@
   - stale when: CI stops selecting models from a matrix
   - drifts when these change:
     - cicd/model-selection.md
+    - cicd/models.jsonld
     - cicd/README.md
     - ml/backend/ggml/README.md
     - model/parsers/parsers.go
