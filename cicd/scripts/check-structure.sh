@@ -27,7 +27,7 @@ fi
 # instruction like "Reply with ..." -- means
 # text escaped prompts.yaml. `??` and `?.` are operators, removed from each line
 # before the search so a prompt sharing a line with one is still found.
-offenders=$(grep -nE '.' models.ts throughput.ts mcp-eval.ts lib/*.ts \
+offenders=$(grep -nE '.' models.ts throughput.ts launches.ts mcp-eval.ts pipeline.ts lib/*.ts \
   | grep -v '^lib/prompts.ts:' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*|/\*)' \
   | sed -E 's/\?\?|\?\././g' \
   | grep -E "[[:alnum:]]\?([[:space:]]|['\"\`])|yes or no|['\"\`](Reply|Answer|Respond) with" )

@@ -8,7 +8,7 @@ import { dirname, resolve } from 'node:path';
 import { arg } from './args.js';
 import { config } from './config.js';
 import { readable } from './check.js';
-import type { Run, RunErrors, Tally } from './run.js';
+import type { PipelineExtras, Run, RunErrors, Tally } from './run.js';
 import type { Grading } from './graders.js';
 
 /** One model's run of one eval case (#707): its grading, or the error that stopped it. */
@@ -112,5 +112,80 @@ export function evalReport(rows: EvalRow[], { precondition, bodyError, restoreEr
     md,
     json: { test: 'mcp-eval', failed, results: rows, precondition, bodyError, restoreError },
     exitCode: exitCode(failed, rows.length, precondition, bodyError, restoreError),
+  };
+}
+
+/**
+ * Combined report for the model-first pipeline (#721): renders whichever stage
+ * tables ran and emits a #726-ready per-model JSON structure alongside raw rows.
+ */
+export function pipelineReport(run: Run, t: Tally, extras: PipelineExtras, errors: RunErrors): Report {
+  const sections: string[] = [];
+  const hasJudged = run.results.length > 0 || run.errors.length > 0;
+  const hasLaunches = extras.launchRows.length > 0;
+  const hasEval = extras.evalRows.length > 0 || Boolean(extras.mcpPrecondition);
+
+  if (hasJudged) sections.push(runReport(run, t, errors).md);
+  if (hasLaunches) sections.push(launchesReport(extras.launchRows).md);
+  if (hasEval) sections.push(evalReport(extras.evalRows, { precondition: extras.mcpPrecondition }).md);
+
+  const launchFailed = extras.launchRows.filter((r) => !r.pass).length;
+  const evalFailed = extras.evalRows.filter((r) => r.error || !r.grading || r.grading.summary.pass_rate < 1).length;
+  const totalFailed = t.failed + launchFailed + evalFailed;
+  const totalRan = run.results.length + extras.launchRows.length + extras.evalRows.length;
+
+  const modelNames = Array.from(new Set([
+    ...run.results.map((r) => r.model),
+    ...run.errors.map((e) => e.model),
+    ...extras.launchRows.map((r) => r.model),
+    ...extras.evalRows.map((r) => r.model),
+  ]));
+
+  const byModel = Object.fromEntries(modelNames.map((model) => {
+    const replies = run.results.filter((r) => r.model === model);
+    const shortTp = replies.find((r) => r.prompt === 'speech-rewrite');
+    const longTp = replies.find((r) => r.prompt === 'farewell-summary');
+    const inferReplies = replies.filter((r) => r.prompt !== 'speech-rewrite' && r.prompt !== 'farewell-summary');
+    const launch = extras.launchRows.find((r) => r.model === model);
+    const evals = extras.evalRows.filter((r) => r.model === model);
+    const modelErrors = run.errors.filter((e) => e.model === model).map((e) => e.error);
+    return [model, {
+      ...(inferReplies.length ? { infer: { pass: inferReplies.every((r) => r.pass), replies: inferReplies } } : {}),
+      ...(launch ? { launches: launch } : {}),
+      ...(shortTp || longTp ? { throughput: { ...(shortTp ? { short: shortTp } : {}), ...(longTp ? { long8k: longTp } : {}) } } : {}),
+      ...(evals.length ? { mcp: { pass: evals.every((r) => !r.error && r.grading?.summary.pass_rate === 1), cases: evals } } : {}),
+      ...(modelErrors.length ? { errors: modelErrors } : {}),
+    }];
+  }));
+
+  const header = [
+    `# ${run.test}`,
+    '',
+    `**scope=${extras.scope}${extras.tags.length ? ` tag=${extras.tags.join(',')}` : ''} checks=${extras.checks.join(',')} — ${modelNames.length} model(s), ${totalFailed} failed**`,
+    '',
+  ].join('\n');
+
+  const md = header + (sections.length ? sections.join('\n') : '_No checks ran._\n');
+  return {
+    md,
+    json: {
+      test: run.test,
+      scope: extras.scope,
+      tags: extras.tags,
+      checks: extras.checks,
+      models: modelNames.length,
+      failed: totalFailed,
+      judged: t.judged,
+      abstained: t.abstained,
+      notJudged: t.notJudged,
+      byModel,
+      results: run.results,
+      launches: extras.launchRows,
+      mcp: extras.evalRows,
+      errors: run.errors,
+      mcpPrecondition: extras.mcpPrecondition,
+      ...errors,
+    },
+    exitCode: exitCode(totalFailed, totalRan, extras.mcpPrecondition, errors.bodyError, errors.judgeError, errors.restoreError),
   };
 }

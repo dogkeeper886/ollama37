@@ -69,6 +69,8 @@ npx tsx models.ts --models "gemma3:4b"                  # one model = an inferen
 npx tsx throughput.ts --models "gemma3:4b" [--prompt farewell-summary]
 npx tsx mcp-eval.ts --models "gemma4:26b"              # TestLink must answer; no judge
 npx tsx launches.ts --models "gemma3:4b" [--update]       # needs ../scripts/launch-count.sh on; no judge
+npx tsx pipeline.ts --scope core --checks infer,throughput [--dry-run]  # model-first, 1 load per model (#721)
+npx tsx pipeline.ts --tag kernel:fwht --checks infer,throughput,throughput-8k  # RTS tag-scoped run
 ../scripts/canary.sh                                    # the judge still catches garbage
 ../scripts/check-structure.sh                           # the structure still holds
 ```
