@@ -5,7 +5,7 @@
  *   npx tsx launches.ts [--models "a b"] [--update] [--output results/launches.json]
  */
 import { ensureModel, unload } from './lib/ollama.js';
-import { flag, modelsArg } from './lib/args.js';
+import { arg, flag, modelsArg, resolvePipelinePlan } from './lib/args.js';
 import { launchesReport, publish, type LaunchRow } from './lib/report.js';
 import { forEachModel } from './lib/run.js';
 import { readBaselines, writeBaselines } from './lib/baselines.js';
@@ -16,7 +16,8 @@ async function main(): Promise<number> {
   const update = flag('update');
   const rows: LaunchRow[] = [];
   const failures = { fail: (model: string, error: string) => rows.push({ model, verdict: `error: ${error}`, pass: false }) };
-  await forEachModel(failures, modelsArg('OLLAMA37_THROUGHPUT_MODELS'), async (model) => {
+  const models = arg('scope') || arg('tag') ? resolvePipelinePlan().steps.map((s) => s.model) : modelsArg('OLLAMA37_THROUGHPUT_MODELS');
+  await forEachModel(failures, models, async (model) => {
     try {
       await ensureModel(model);
       const row = await runLaunchesStage(model, baseline[model], update);

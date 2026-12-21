@@ -1,0 +1,226 @@
+name: Verify
+
+# Scope-graded, model-first verification on the deployed server (#729).
+# Preserves every test objective, prompt, grader, baseline, pinned judge, and
+# always() GPU/judge cleanup from test-{canary,models,throughput,launches,mcp-eval}.yml,
+# while running infer, throughput, throughput-8k, and mcp in one pipeline.ts pass
+# (1 load per model) and posting a release diff to the Job Summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "Catalog scope when models is empty (active = core + coverage)"
+        required: false
+        default: "active"
+        type: choice
+        options: ["active", "core", "coverage", "throughput", "mcp", "all"]
+      tag:
+        description: "Optional comma-separated catalog tag filter (e.g. kernel:fwht or parser:qwen3.8,parser:qwen4)"
+        required: false
+        type: string
+      models:
+        description: "Optional space-separated model override (ignores scope and tag)"
+        required: false
+        type: string
+      checks:
+        description: "Comma-separated stages: infer,throughput,throughput-8k,mcp | auto | all"
+        required: false
+        default: "auto"
+        type: string
+      include_launches:
+        description: "Also run isolated K80 (sm37) launch-count check with launch-count.sh on/off"
+        required: false
+        default: false
+        type: boolean
+      include_core_8k:
+        description: "Also run 8k farewell-summary throughput on #set/core models"
+        required: false
+        default: false
+        type: boolean
+      num_ctx:
+        description: "Optional context window override"
+        required: false
+        type: string
+      release_tag:
+        description: "Optional release version label for the ingested .jsonld report (e.g. v2.4.0)"
+        required: false
+        type: string
+      runner_label:
+        description: "Which GPU testbed. sm37 = Tesla K80 (reference). sm61 = GTX 1080 Ti, sm86 = RTX 3060."
+        required: false
+        default: "sm37"
+        type: choice
+        options: ["sm37", "sm61", "sm86"]
+  workflow_call:
+    inputs:
+      scope: { required: false, default: "active", type: string }
+      tag: { required: false, type: string }
+      models: { required: false, type: string }
+      checks: { required: false, default: "auto", type: string }
+      include_launches: { required: false, default: false, type: boolean }
+      include_core_8k: { required: false, default: false, type: boolean }
+      num_ctx: { required: false, type: string }
+      release_tag: { required: false, type: string }
+      runner_label: { required: false, default: "sm37", type: string }
+
+jobs:
+  verify:
+    runs-on: [self-hosted, "${{ inputs.runner_label || 'sm37' }}"]
+    environment: cicd-1
+    timeout-minutes: 660
+    env:
+      OLLAMA37_ROOT: ${{ github.workspace }}
+      SCOPE: ${{ inputs.scope || 'active' }}
+      TAG: ${{ inputs.tag }}
+      MODELS: ${{ inputs.models }}
+      CHECKS: ${{ inputs.checks || 'auto' }}
+      INCLUDE_LAUNCHES: ${{ inputs.include_launches }}
+      INCLUDE_CORE_8K: ${{ inputs.include_core_8k }}
+      NUM_CTX: ${{ inputs.num_ctx }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      RUNNER_LABEL: ${{ inputs.runner_label || 'sm37' }}
+      # The judge: the digest-pinned server cicd/scripts/judge-up.sh starts (#597).
+      JUDGE_IMAGE: ${{ vars.JUDGE_IMAGE }}
+      JUDGE_BASE_URL: http://localhost:11435
+      JUDGE_MODEL: ornith-1.5:9b
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      TESTLINK_URL: ${{ secrets.TESTLINK_URL }}
+      TESTLINK_API_KEY: ${{ secrets.TESTLINK_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/identify-host
+      - uses: ./.github/actions/setup-tests
+
+      - name: Plan stages
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep launches isolated from throughput timing (launch-count.sh restarts the container).
+          want_launches="false"
+          if [ "$INCLUDE_LAUNCHES" = "true" ] || [[ ",$CHECKS," == *",launches,"* ]] || [ "$CHECKS" = "all" ]; then
+            want_launches="true"
+          fi
+
+          if [ "$CHECKS" = "all" ]; then
+            pipe_checks="infer,throughput,throughput-8k,mcp"
+          elif [ "$CHECKS" = "auto" ]; then
+            pipe_checks="auto"
+          else
+            pipe_checks=$(echo "$CHECKS" | tr ',' '\n' | { grep -v '^launches$' || true; } | paste -sd, -)
+          fi
+
+          need_canary="false"
+          if [ "$INCLUDE_CORE_8K" = "true" ] || [ "$pipe_checks" = "auto" ] \
+             || [[ ",$pipe_checks," == *",infer,"* ]] || [[ ",$pipe_checks," == *",throughput,"* ]] \
+             || [[ ",$pipe_checks," == *",throughput-8k,"* ]]; then
+            need_canary="true"
+          fi
+
+          echo "pipe_checks=$pipe_checks" >> "$GITHUB_OUTPUT"
+          echo "need_canary=$need_canary" >> "$GITHUB_OUTPUT"
+          echo "want_launches=$want_launches" >> "$GITHUB_OUTPUT"
+
+      - name: Canary (judge sanity gate)
+        if: steps.plan.outputs.need_canary == 'true'
+        run: |
+          cicd/scripts/canary.sh
+          echo "CANARY_STATUS=pass" >> "$GITHUB_ENV"
+
+      - name: Run model-first pipeline
+        if: steps.plan.outputs.pipe_checks != ''
+        working-directory: cicd/tests
+        env:
+          PIPE_CHECKS: ${{ steps.plan.outputs.pipe_checks }}
+        run: |
+          set -euo pipefail
+          args=(--checks "$PIPE_CHECKS" --output results/pipeline.json)
+          if [ -n "$MODELS" ]; then
+            args+=(--models "$MODELS")
+          else
+            args+=(--scope "$SCOPE")
+            [ -z "$TAG" ] || args+=(--tag "$TAG")
+          fi
+          [ -z "$NUM_CTX" ] || args+=(--num-ctx "$NUM_CTX")
+          npx tsx pipeline.ts "${args[@]}"
+
+      - name: Run core 8k throughput
+        if: inputs.include_core_8k
+        working-directory: cicd/tests
+        run: npx tsx pipeline.ts --scope core --checks throughput-8k ${NUM_CTX:+--num-ctx "$NUM_CTX"} --output results/core-8k.json
+
+      - name: Yield GPU for launches
+        if: steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37'
+        run: cicd/scripts/gpu-yield.sh
+
+      - name: Count launches (on)
+        id: launch_on
+        if: steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37'
+        run: cicd/scripts/launch-count.sh on
+
+      - name: Run launches
+        if: steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37'
+        working-directory: cicd/tests
+        run: |
+          set -euo pipefail
+          args=(--output results/launches.json)
+          if [ -n "$MODELS" ]; then
+            args+=(--models "$MODELS")
+          else
+            args+=(--scope "$SCOPE")
+            [ -z "$TAG" ] || args+=(--tag "$TAG")
+          fi
+          npx tsx launches.ts "${args[@]}"
+
+      - name: Stop counting launches
+        if: always() && steps.launch_on.outcome != ''
+        run: cicd/scripts/launch-count.sh off
+
+      # Each test cleans up its own judge and GPU, but a cancelled or timed-out
+      # step kills it first; these two restore the host cleanly in every case.
+      - name: Stop judge
+        if: always()
+        run: cicd/scripts/judge-down.sh
+
+      - name: Restore GPU
+        if: always()
+        run: cicd/scripts/gpu-restore.sh
+
+      - name: Ingest release report and diff summary
+        if: always()
+        working-directory: cicd/tests
+        run: |
+          set -euo pipefail
+          inputs=()
+          for f in results/pipeline.json results/core-8k.json results/launches.json; do
+            [ -f "$f" ] && inputs+=("$f")
+          done
+          [ "${#inputs[@]}" -gt 0 ] || exit 0
+          input_csv=$(IFS=,; echo "${inputs[*]}")
+          label="${RELEASE_TAG:-candidate}"
+          out="results/${label}-${RUNNER_LABEL}.jsonld"
+          ingest_args=(--release "$label" --runner "$RUNNER_LABEL" --input "$input_csv" --output "$out")
+          [ -z "${CANARY_STATUS:-}" ] || ingest_args+=(--canary "$CANARY_STATUS")
+          npx tsx report-ingest.ts "${ingest_args[@]}"
+
+          prev=$(ls -1 "../reports/releases/"*"-${RUNNER_LABEL}.jsonld" 2>/dev/null | sort | tail -n 1 || true)
+          if [ -n "$prev" ]; then
+            npx tsx report-render.ts --release "$out" --vs "$prev" --output results/report.md
+            { echo ""; npx tsx report-diff.ts "$prev" "$out"; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            npx tsx report-render.ts --release "$out" --output results/report.md
+            { echo ""; cat results/report.md; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload reports and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-report-${{ inputs.release_tag || 'run' }}-${{ inputs.runner_label || 'sm37' }}
+          path: |
+            cicd/tests/results/*.json
+            cicd/tests/results/*.jsonld
+            cicd/tests/results/report.md
+            cicd/tests/results/mcp-eval/
+          if-no-files-found: warn
