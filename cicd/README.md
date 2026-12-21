@@ -102,5 +102,7 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 | `OLLAMA37_DIE_MIB` (default 11441) | `models.ts`: one die's memory, for the VRAM check |
 | `OLLAMA37_MODELS_DIR` | the model store the CI container and the judge mount |
 | `OLLAMA_HOST` (default `http://localhost:11434`) | everything |
-| `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | the model list when `--models` is not given (selection and retirement rules: [`model-selection.md`](model-selection.md)) |
+| `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | optional host overrides when `--models` is not given; unset falls back to the active, `throughput`, and `mcp` sets in [`models.jsonld`](models.jsonld) (rules: [`model-selection.md`](model-selection.md)) |
+| `OLLAMA37_CATALOG` | path to the Schema.org JSON-LD model catalog (default `cicd/models.jsonld`) |
+| `OLLAMA37_MAX_VRAM_GIB` | optional runner VRAM ceiling in GiB when resolving models from [`models.jsonld`](models.jsonld) (e.g., `12` on a single-card host) |
 | `MCP_COMMAND`, `MCP_ARGS`, `MCP_ENV` | the MCP server under test (default testlink-mcp) |
