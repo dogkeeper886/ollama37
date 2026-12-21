@@ -31,6 +31,18 @@
     - cicd/scripts
     - cicd/tests
     - cicd/runner.env.example
+    - cicd/model-selection.md
+- path: cicd/model-selection.md
+  - purpose: State the ISTQB/NIST rules for selecting, scope-grading and retiring models under test
+  - stale when: CI stops selecting models from a matrix
+  - drifts when these change:
+    - cicd/README.md
+    - cicd/tests/launches.json
+    - cicd/tests/prompts.yaml
+    - ml/backend/ggml/README.md
+    - model/parsers/parsers.go
+    - fs/ggml/ggml.go
+    - .agents/skills/test-model-select/SKILL.md
 - path: docker/README.md
   - purpose: Explain how the images are built, configured and repaired
   - stale when: never
@@ -102,6 +114,15 @@
     - .agents/skills/product-verify/SKILL.md
     - docs/porting-k80.md
     - cicd/tests/prompts.yaml
+- path: .agents/skills/test-model-select/SKILL.md
+  - purpose: Guide an agent to audit, scope-select and retire CI test models from real code paths and /api/show metadata
+  - stale when: CI stops selecting models from a matrix
+  - drifts when these change:
+    - cicd/model-selection.md
+    - cicd/README.md
+    - ml/backend/ggml/README.md
+    - model/parsers/parsers.go
+    - fs/ggml/ggml.go
 - path: cicd/tests/evals/cache-reuse-messages/graders/01-request-accepted.md
   - purpose: Fail the MCP eval when a tool-conversation request errors, as typed tool parameters did (#382)
   - stale when: the MCP eval drops this check
