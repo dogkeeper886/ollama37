@@ -102,5 +102,5 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 | `OLLAMA37_DIE_MIB` (default 11441) | `models.ts`: one die's memory, for the VRAM check |
 | `OLLAMA37_MODELS_DIR` | the model store the CI container and the judge mount |
 | `OLLAMA_HOST` (default `http://localhost:11434`) | everything |
-| `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | the model list when `--models` is not given |
+| `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | the model list when `--models` is not given (selection and retirement rules: [`model-selection.md`](model-selection.md)) |
 | `MCP_COMMAND`, `MCP_ARGS`, `MCP_ENV` | the MCP server under test (default testlink-mcp) |
