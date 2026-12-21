@@ -10,7 +10,10 @@
     "throughput": "tsx throughput.ts",
     "launches": "tsx launches.ts",
     "mcp-eval": "tsx mcp-eval.ts",
-    "pipeline": "tsx pipeline.ts"
+    "pipeline": "tsx pipeline.ts",
+    "report:ingest": "tsx report-ingest.ts",
+    "report:diff": "tsx report-diff.ts",
+    "report:render": "tsx report-render.ts"
   },
   "engines": {
     "node": ">=20"

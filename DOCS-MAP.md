@@ -41,6 +41,7 @@
     - cicd/tests/launches.json
     - cicd/tests/prompts.yaml
     - cicd/tests/lib/catalog.ts
+    - cicd/tests/lib/release-report.ts
     - cicd/scripts/check-structure.sh
 - path: cicd/model-selection.md
   - purpose: State the ISTQB/NIST rules for selecting, scope-grading and retiring models under test
