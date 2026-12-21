@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { check, readable, type Reply, type Verdict } from './check.js';
 import { prompt } from './prompts.js';
 import { Judge, type Judgment } from './judge.js';
-import { publish, runReport } from './report.js';
+import { publish, pipelineReport, runReport, type EvalRow, type LaunchRow } from './report.js';
 import { errorText } from './errors.js';
 
 /** The checks a reply can carry: `content`, which generate() runs, and those a test adds. */
@@ -253,6 +253,54 @@ export async function runTest(test: string, body: (run: Run) => Promise<void>): 
   }
 
   const report = runReport(run, tally(run), { bodyError, judgeError, restoreError });
+  publish(report);
+  return report.exitCode;
+}
+
+export interface PipelineExtras {
+  scope: string;
+  tags: string[];
+  checks: string[];
+  launchRows: LaunchRow[];
+  evalRows: EvalRow[];
+  mcpPrecondition?: string;
+}
+
+/**
+ * Run a composite model-first pipeline (#721): yields the GPU once, runs every
+ * model's checks in `body`, starts the judge once only when replies were recorded,
+ * restores the GPU, and publishes one combined report.
+ */
+export async function runPipeline(
+  test: string,
+  meta: { scope: string; tags: string[]; checks: string[]; skipGpu?: boolean },
+  body: (run: Run, extras: PipelineExtras) => Promise<void>,
+): Promise<number> {
+  const run = new Run(test);
+  const extras: PipelineExtras = { scope: meta.scope, tags: meta.tags, checks: meta.checks, launchRows: [], evalRows: [] };
+  const bodyError = meta.skipGpu ? undefined : await runBody(() => body(run, extras));
+  let judgeError: string | undefined;
+  let restoreError: string | undefined;
+  if (!meta.skipGpu) {
+    if (run.results.length > 0) {
+      const judge = new Judge();
+      try {
+        judgeError = runScript('judge-up.sh', 'JUDGE ERROR');
+        await judgeAll(judge, run, judgeError);
+      } finally {
+        judge.close();
+        const downError = runScript('judge-down.sh', 'JUDGE ERROR');
+        judgeError ??= downError;
+        restoreError = runScript('gpu-restore.sh', 'RESTORE ERROR');
+      }
+    } else {
+      restoreError = runScript('gpu-restore.sh', 'RESTORE ERROR');
+    }
+  } else {
+    await body(run, extras);
+  }
+
+  const report = pipelineReport(run, tally(run), extras, { bodyError, judgeError, restoreError });
   publish(report);
   return report.exitCode;
 }

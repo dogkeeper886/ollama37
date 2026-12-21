@@ -9,7 +9,8 @@
     "models": "tsx models.ts",
     "throughput": "tsx throughput.ts",
     "launches": "tsx launches.ts",
-    "mcp-eval": "tsx mcp-eval.ts"
+    "mcp-eval": "tsx mcp-eval.ts",
+    "pipeline": "tsx pipeline.ts"
   },
   "engines": {
     "node": ">=20"
