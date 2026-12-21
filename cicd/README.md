@@ -71,6 +71,9 @@ npx tsx mcp-eval.ts --models "gemma4:26b"              # TestLink must answer; n
 npx tsx launches.ts --models "gemma3:4b" [--update]       # needs ../scripts/launch-count.sh on; no judge
 npx tsx pipeline.ts --scope core --checks infer,throughput [--dry-run]  # model-first, 1 load per model (#721)
 npx tsx pipeline.ts --tag kernel:fwht --checks infer,throughput,throughput-8k  # RTS tag-scoped run
+npx tsx report-ingest.ts --release v2.4.0 --dir results/                        # convert CI JSON -> cicd/reports/releases/ (#726)
+npx tsx report-diff.ts v2.3.9-sm37 v2.4.0-sm37                                  # diff two releases
+npx tsx report-render.ts --release v2.4.0-sm37 [--vs v2.3.9-sm37] [--model M]   # layered report or model trend
 ../scripts/canary.sh                                    # the judge still catches garbage
 ../scripts/check-structure.sh                           # the structure still holds
 ```

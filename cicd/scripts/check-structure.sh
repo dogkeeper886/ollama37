@@ -5,6 +5,8 @@
 #   2. No test script holds prompt or judge text: they live in prompts.yaml.
 #   3. cicd/models.jsonld is a valid Schema.org JSON-LD catalog whose model IDs,
 #      tags, and sets are consistent and cover launches.json and prompts.yaml (#723).
+#   4. Every release report in cicd/reports/releases/*.jsonld is valid Schema.org
+#      JSON-LD linking every Observation back to cicd/models.jsonld (#726).
 # Exit 1 with each offender named.
 set -uo pipefail
 cd "$(dirname "$0")/../tests"
@@ -27,7 +29,7 @@ fi
 # instruction like "Reply with ..." -- means
 # text escaped prompts.yaml. `??` and `?.` are operators, removed from each line
 # before the search so a prompt sharing a line with one is still found.
-offenders=$(grep -nE '.' models.ts throughput.ts launches.ts mcp-eval.ts pipeline.ts lib/*.ts \
+offenders=$(grep -nE '.' models.ts throughput.ts launches.ts mcp-eval.ts pipeline.ts report-ingest.ts report-diff.ts report-render.ts lib/*.ts \
   | grep -v '^lib/prompts.ts:' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*|/\*)' \
   | sed -E 's/\?\?|\?\././g' \
   | grep -E "[[:alnum:]]\?([[:space:]]|['\"\`])|yes or no|['\"\`](Reply|Answer|Respond) with" )
@@ -173,6 +175,93 @@ then
   echo "ok    models.jsonld catalog is valid and matches launches.json and prompts.yaml"
 else
   echo "FAIL  models.jsonld catalog check failed"
+  failed=1
+fi
+
+if python3 - <<'PY'
+import glob, json, os, sys
+
+with open("../models.jsonld", "r", encoding="utf-8") as f:
+    cat = json.load(f)
+model_ids = set()
+for node in cat.get("@graph", []):
+    if node.get("@id") == "#models":
+        for m in node.get("itemListElement", []):
+            if isinstance(m, dict) and m.get("@id"):
+                model_ids.add(m["@id"])
+
+valid_tech = {
+    "models",
+    "launches",
+    "throughput:speech-rewrite",
+    "throughput:farewell-summary",
+    "mcp-eval",
+}
+prefix = "../../models.jsonld"
+files = sorted(glob.glob("../reports/releases/*.jsonld"))
+errors = []
+
+for path in files:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+    except Exception as e:
+        errors.append("%s: invalid JSON (%s)" % (path, e))
+        continue
+    if doc.get("@context") != "https://schema.org" or not isinstance(doc.get("@graph"), list):
+        errors.append("%s: must have @context 'https://schema.org' and @graph list" % path)
+        continue
+    report = None
+    obs_list = None
+    for node in doc["@graph"]:
+        if isinstance(node, dict) and node.get("@id") == "#report" and node.get("@type") == "Report":
+            report = node
+        elif isinstance(node, dict) and node.get("@id") == "#observations" and node.get("@type") == "ItemList":
+            obs_list = node.get("itemListElement")
+    if not report:
+        errors.append("%s: missing #report Report node" % path)
+    else:
+        for req in ("reportNumber", "datePublished"):
+            if not report.get(req):
+                errors.append("%s: #report missing %s" % (path, req))
+        about = report.get("about")
+        if not isinstance(about, dict) or not about.get("softwareVersion"):
+            errors.append("%s: #report.about missing softwareVersion" % path)
+        me = report.get("mainEntity")
+        if not isinstance(me, dict) or me.get("@id") != "#observations":
+            errors.append("%s: #report.mainEntity must reference #observations" % path)
+    if not isinstance(obs_list, list):
+        errors.append("%s: missing #observations ItemList" % path)
+        continue
+    seen = set()
+    for obs in obs_list:
+        if not isinstance(obs, dict) or obs.get("@type") != "Observation":
+            errors.append("%s: non-Observation entry in #observations" % path)
+            continue
+        oid = obs.get("@id")
+        if not oid or oid in seen:
+            errors.append("%s: missing or duplicate Observation @id %r" % (path, oid))
+        seen.add(oid)
+        if obs.get("measurementTechnique") not in valid_tech:
+            errors.append("%s: %s has invalid measurementTechnique %r" % (path, oid, obs.get("measurementTechnique")))
+        if not obs.get("observationDate"):
+            errors.append("%s: %s missing observationDate" % (path, oid))
+        oa = obs.get("observationAbout")
+        ref = oa.get("@id") if isinstance(oa, dict) else None
+        if not isinstance(ref, str) or not ref.startswith(prefix):
+            errors.append("%s: %s observationAbout must start with %s (got %r)" % (path, oid, prefix, ref))
+        elif ref[len(prefix):] not in model_ids:
+            errors.append("%s: %s references unknown catalog model %r" % (path, oid, ref))
+
+if errors:
+    for e in errors:
+        print("        " + e)
+    sys.exit(1)
+PY
+then
+  echo "ok    release reports in cicd/reports/releases/*.jsonld are valid Schema.org JSON-LD"
+else
+  echo "FAIL  release reports check failed"
   failed=1
 fi
 exit $failed
