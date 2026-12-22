@@ -90,7 +90,7 @@ func TestPlanCheckpointsCheckpointNext(t *testing.T) {
 // #608: prompt-end checkpoints reuse their own entries, so a run of requests
 // leaves the interval checkpoints that reach further back.
 func TestSlotCheckpointStoreRecordTail(t *testing.T) {
-	store := newSlotCheckpointStore(8)
+	store := newSlotCheckpointStore(2 + maxTailCheckpoints + 2)
 	store.record(1000)
 	store.record(2664)
 	for pos := int32(3000); pos < 3100; pos += 10 {

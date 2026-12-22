@@ -471,10 +471,13 @@ func (s *Server) removeSequence(seqIndex int, reason llm.DoneReason) {
 
 // promptTail is how many inputs before a prompt's end a recurrent cache also
 // takes a checkpoint, as llama-server does, for a request that prefills at
-// least promptTailMinPrefill inputs.
+// least promptTailMinPrefill inputs. 960 skips the short speech-rewrite
+// throughput prompt (879-891 tokens across recurrent models) while catching
+// tool-calling prompts (~980+ tokens) whose next user turn strips earlier
+// thinking (#734).
 const (
 	promptTail           = 4
-	promptTailMinPrefill = 4096
+	promptTailMinPrefill = 960
 )
 
 // keepFinishedInputs records on seq's slot the inputs this batch processes for
