@@ -49,8 +49,7 @@ func ParserForName(name string) Parser {
 		parser := &Qwen3VLParser{hasThinkingSupport: true}
 		return parser
 	case "qwen3.5":
-		parser := &Qwen3VLParser{hasThinkingSupport: true}
-		return parser
+		return &Qwen35Parser{honorThink: true}
 	case "functiongemma":
 		return &FunctionGemmaParser{}
 	case "gemma4":

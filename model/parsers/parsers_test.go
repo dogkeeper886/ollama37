@@ -95,3 +95,31 @@ func TestUnknownParserReturnsNil(t *testing.T) {
 		t.Error("expected nil for unknown parser")
 	}
 }
+
+func TestQwen35ParserParsesXMLToolCall(t *testing.T) {
+	parser := ParserForName("qwen3.5")
+	if parser == nil {
+		t.Fatal("expected qwen3.5 parser")
+	}
+	tools := []api.Tool{{
+		Type: "function",
+		Function: api.ToolFunction{
+			Name: "list_projects",
+		},
+	}}
+	parser.Init(tools, nil)
+
+	content, thinking, calls, err := parser.Add("Need projects</think>\n<tool_call>\n<function=list_projects>\n</function>\n</tool_call>", true)
+	if err != nil {
+		t.Fatalf("unexpected error parsing XML tool call: %v", err)
+	}
+	if thinking != "Need projects" {
+		t.Errorf("thinking = %q, want %q", thinking, "Need projects")
+	}
+	if content != "" {
+		t.Errorf("content = %q, want empty", content)
+	}
+	if len(calls) != 1 || calls[0].Function.Name != "list_projects" {
+		t.Fatalf("calls = %+v, want single list_projects call", calls)
+	}
+}
