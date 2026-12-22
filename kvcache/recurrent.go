@@ -15,10 +15,11 @@ const (
 	DefaultCheckpointCount    = 24
 	DefaultCheckpointMinPos   = int32(16)
 	DefaultCheckpointInterval = int32(1664)
-	// maxTailCheckpoints is how many prompt-end checkpoints a slot keeps, two
-	// per prompt for its last two prompts; they reuse their own entries, so the
-	// interval checkpoints keep their reach.
-	maxTailCheckpoints = 4
+	// maxTailCheckpoints is how many prompt-end checkpoints a slot keeps,
+	// enough to retain the turn's first prompt-tail checkpoint across several
+	// sequential tool rounds before the next user message (#734). They reuse
+	// their own entries, so the interval checkpoints keep their reach.
+	maxTailCheckpoints = 8
 )
 
 var ErrInvalidRecurrentShape = errors.New("kvcache: invalid recurrent state shape")

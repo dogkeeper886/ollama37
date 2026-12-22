@@ -551,6 +551,7 @@ func (s *Server) processBatch(tokenBatch *llama.Batch, embedBatch *llama.Batch) 
 			if numPending > 0 {
 				seq.numPrefilled += numPending
 				seq.progress.Prefill(i, seq.numPrefilled, len(seq.inputs), seq.processingDuration)
+				s.cache.SaveCheckpoint(seq.cache, false)
 			}
 			continue
 		}
@@ -564,6 +565,7 @@ func (s *Server) processBatch(tokenBatch *llama.Batch, embedBatch *llama.Batch) 
 			// are prefill even though this pass goes on to sample
 			seq.numPrefilled += numPending
 			seq.progress.PrefillDone(i, seq.numPrefilled, seq.processingDuration)
+			s.cache.SaveCheckpoint(seq.cache, true)
 		}
 
 		// if done processing the prompt, generate an embedding and return

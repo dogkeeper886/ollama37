@@ -264,6 +264,29 @@ func (c *Context) KvCacheCanShift() bool {
 	return bool(C.llama_memory_can_shift(C.llama_get_memory(c.c)))
 }
 
+// StateSeqGetPartial copies only the non-KV (recurrent/SWA) state of seqId.
+func (c *Context) StateSeqGetPartial(seqId int) []byte {
+	size := C.llama_state_seq_get_size_ext(c.c, C.int(seqId), C.LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)
+	if size == 0 {
+		return nil
+	}
+	buf := make([]byte, int(size))
+	written := C.llama_state_seq_get_data_ext(c.c, (*C.uint8_t)(unsafe.Pointer(&buf[0])), size, C.int(seqId), C.LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)
+	if written == 0 {
+		return nil
+	}
+	return buf[:written]
+}
+
+// StateSeqSetPartial restores only the non-KV (recurrent/SWA) state of seqId.
+func (c *Context) StateSeqSetPartial(seqId int, data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	read := C.llama_state_seq_set_data_ext(c.c, (*C.uint8_t)(unsafe.Pointer(&data[0])), C.size_t(len(data)), C.int(seqId), C.LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)
+	return read > 0
+}
+
 // Get the embeddings for a sequence id
 func (c *Context) GetEmbeddingsSeq(seqId int) []float32 {
 	e := unsafe.Pointer(C.llama_get_embeddings_seq(c.c, C.int(seqId)))
@@ -405,6 +428,14 @@ func NewContextWithModel(model *Model, params ContextParams) (*Context, error) {
 	}
 
 	return &c, nil
+}
+
+func (m *Model) IsRecurrent() bool {
+	return bool(C.llama_model_is_recurrent(m.c))
+}
+
+func (m *Model) IsHybrid() bool {
+	return bool(C.llama_model_is_hybrid(m.c))
 }
 
 func (m *Model) NumVocab() int {
