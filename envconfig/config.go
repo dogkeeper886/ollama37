@@ -203,7 +203,7 @@ var (
 	// Enable the new Ollama engine
 	NewEngine = Bool("OLLAMA_NEW_ENGINE")
 	// ContextLength sets the default context length
-	ContextLength = Uint("OLLAMA_CONTEXT_LENGTH", 4096)
+	ContextLength = Uint("OLLAMA_CONTEXT_LENGTH", 8192)
 	// VisionMaxPixels sets the max image dimension for vision model reservation.
 	// Default 0 means auto-detect: 2048 with flash attention, 512 without.
 	// On non-flash GPUs (e.g. K80 compute 3.7), large images create impractical
@@ -306,7 +306,7 @@ func AsMap() map[string]EnvVar {
 		"OLLAMA_MULTIUSER_CACHE":   {"OLLAMA_MULTIUSER_CACHE", MultiUserCache(), "Optimize prompt caching for multi-user scenarios"},
 		"OLLAMA_CACHE_RAM":         {"OLLAMA_CACHE_RAM", CacheRAM(), "Host memory in MiB per model for saved prompt caches; 0 turns them off (default: 4096)"},
 		"OLLAMA_DRAFTS":            {"OLLAMA_DRAFTS", Drafts(), "MTP drafts per decode step, for a model file that carries a drafter; 0 turns drafting off (default: 0)"},
-		"OLLAMA_CONTEXT_LENGTH":    {"OLLAMA_CONTEXT_LENGTH", ContextLength(), "Context length to use unless otherwise specified (default: 4096)"},
+		"OLLAMA_CONTEXT_LENGTH":    {"OLLAMA_CONTEXT_LENGTH", ContextLength(), "Context length to use unless otherwise specified (default: 8192)"},
 		"OLLAMA_VISION_MAX_PIXELS": {"OLLAMA_VISION_MAX_PIXELS", VisionMaxPixels(), "Max image dimension for vision reservation (default: auto, 2048 with flash, 512 without)"},
 		"OLLAMA_NEW_ENGINE":        {"OLLAMA_NEW_ENGINE", NewEngine(), "Enable the new Ollama engine"},
 		"OLLAMA_REMOTES":           {"OLLAMA_REMOTES", Remotes(), "Allowed hosts for remote models (default \"ollama.com\")"},
