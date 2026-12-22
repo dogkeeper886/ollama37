@@ -1,0 +1,5400 @@
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@id": "#report",
+      "@type": "Report",
+      "reportNumber": "v2.3.9-sm37",
+      "name": "ollama37 v2.3.9 (sm37) test report",
+      "datePublished": "2026-12-22T01:58:45.310Z",
+      "about": {
+        "@type": "SoftwareApplication",
+        "name": "ollama37",
+        "softwareVersion": "v2.3.9",
+        "identifier": "77269399"
+      },
+      "additionalProperty": [
+        {
+          "@type": "PropertyValue",
+          "name": "runner",
+          "value": "sm37"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "gpu",
+          "value": "4x Tesla K80"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "cuda",
+          "value": "11.4"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "vramPerDieMib",
+          "value": 11441,
+          "unitText": "MiB"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "judge",
+          "value": "ornith-1.5:9b"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "canary",
+          "value": "pass"
+        }
+      ],
+      "mainEntity": {
+        "@id": "#observations"
+      }
+    },
+    {
+      "@id": "#observations",
+      "@type": "ItemList",
+      "itemListElement": [
+        {
+          "@id": "#obs/bonsai-2-9b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/bonsai-2-9b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1014,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1014,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/bonsai-2-9b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/bonsai-2-9b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 15,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:3/4,list-projects-chat:5/8,list-projects-messages:7/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/bonsai-2-9b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/bonsai-2-9b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3068,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/bonsai-2-9b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/bonsai-2-9b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 22.89,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 123.86,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 22.89,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7340,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 86,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3732,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/bonsai-2-9b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/bonsai-2-9b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 24.69,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 126.14,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 24.69,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 879,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 84,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3068,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-1.5b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-1.5b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 648,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 648,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-1.5b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-1.5b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 1676,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-1.5b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-1.5b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 48.49,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 522.39,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 48.49,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7301,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 1920,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-1.5b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-1.5b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 65.65,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 629.76,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 65.65,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 866,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 1678,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-8b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-8b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 796,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 796,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-8b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-8b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6160,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-8b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-8b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 16.49,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 105.39,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 16.49,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7300,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 7697,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-8b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-8b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 19.62,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 124.31,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 19.62,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 865,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6163,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/flint-1.1/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/flint-1.1"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1432,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1432,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/flint-1.1/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/flint-1.1"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/flint-1.1/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/flint-1.1"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 26447,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 3,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/flint-1.1/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/flint-1.1"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 31.41,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 327.83,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 31.41,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7131,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 27126,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 3,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/flint-1.1/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/flint-1.1"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 35.31,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 214.44,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 35.31,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 847,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 26451,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 3,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-270m/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-270m"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 420,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 420,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-270m/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-270m"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 572,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-270m/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-270m"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 154.39,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 3859.27,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 154.39,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7184,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 748,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-270m/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-270m"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 161.04,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 4218.12,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 161.04,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 872,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 572,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-4b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-4b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 788,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 788,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-4b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-4b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 4068,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-4b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-4b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 30.75,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 254.81,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 30.75,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7132,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 85,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 4231,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-4b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-4b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 32.31,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 256.91,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 32.31,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 865,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 85,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 4071,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3n-e2b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3n-e2b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1736,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1736,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3n-e2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3n-e2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2121,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3n-e2b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3n-e2b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 36.1,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 334.96,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 36.1,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 8685,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 41,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2459,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3n-e2b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3n-e2b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 37.72,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 339.39,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 37.72,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 971,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 37,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2123,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-12b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-12b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1206,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1206,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-12b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-12b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-12b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-12b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass,image:pass,audio:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 9063,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-12b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-12b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 10.68,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 77.89,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 10.68,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7140,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 9385,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-12b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-12b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 12.21,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 79.91,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 12.21,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 873,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 9080,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-26b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-26b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1205,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1205,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-26b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-26b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-26b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-26b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 18637,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-26b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-26b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 23.34,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 317.88,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 23.34,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7140,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 95,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 19009,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-26b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-26b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 25.63,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 206.32,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 25.63,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 873,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 95,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 18641,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-e2b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-e2b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 856,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 856,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-e2b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-e2b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-e2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-e2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2052,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-e2b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-e2b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 41.5,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 1169.11,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 41.5,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7139,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 31,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2258,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-e2b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-e2b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 45.72,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 1278.25,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 45.72,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 872,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 29,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2054,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gpt-oss-20b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gpt-oss-20b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 773,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 773,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gpt-oss-20b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gpt-oss-20b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gpt-oss-20b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gpt-oss-20b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 14589,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gpt-oss-20b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gpt-oss-20b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 22,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 187.21,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 22,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7347,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 14587,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gpt-oss-20b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gpt-oss-20b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 23.35,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 210.38,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 23.35,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 919,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 14589,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ifm-k2-horizon-7b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ifm-k2-horizon-7b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 797,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 797,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ifm-k2-horizon-7b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ifm-k2-horizon-7b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ifm-k2-horizon-7b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ifm-k2-horizon-7b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6296,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ifm-k2-horizon-7b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ifm-k2-horizon-7b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 15.99,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 106.96,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 15.99,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7196,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 7835,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ifm-k2-horizon-7b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ifm-k2-horizon-7b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 18.93,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 124.75,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 18.93,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 862,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6301,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/inkling-2-mini/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/inkling-2-mini"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 2581,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 2581,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/inkling-2-mini/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/inkling-2-mini"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/inkling-2-mini/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/inkling-2-mini"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 19379,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/inkling-2-mini/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/inkling-2-mini"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 10.44,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 64.2,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 10.44,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7872,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 20155,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/inkling-2-mini/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/inkling-2-mini"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 11.64,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 85.6,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 11.64,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 958,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 19379,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-8b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-8b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 506,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 506,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-8b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-8b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 20,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:3/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-8b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-8b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5551,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-8b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-8b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 70.71,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 417.15,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 70.71,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7459,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6177,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-8b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-8b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 77.1,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 435.09,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 77.1,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 901,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5553,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-thinking-1.2b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-thinking-1.2b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 296,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 296,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-thinking-1.2b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-thinking-1.2b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 20,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:3/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-thinking-1.2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-thinking-1.2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 1709,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-thinking-1.2b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-thinking-1.2b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 102.73,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 742.52,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 102.73,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7552,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2333,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-thinking-1.2b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-thinking-1.2b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 116.21,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 792.54,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 116.21,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 909,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 1711,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 644,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 644,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 19,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:2/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5626,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 17.92,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 113.43,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 17.92,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7305,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 7180,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21.31,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 127.21,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 21.31,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 873,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5630,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ministral-3-3b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ministral-3-3b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 551,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 551,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ministral-3-3b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ministral-3-3b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 19,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:2/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ministral-3-3b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ministral-3-3b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3313,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ministral-3-3b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ministral-3-3b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 31.5,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 207.57,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 31.5,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7917,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 86,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 4523,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ministral-3-3b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ministral-3-3b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 39.7,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 433.01,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 39.7,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 1429,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 82,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3313,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/muse-glimmer-30b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/muse-glimmer-30b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1285,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1285,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/muse-glimmer-30b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/muse-glimmer-30b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/muse-glimmer-30b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/muse-glimmer-30b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass,image:pass,time-tool:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 17951,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/muse-glimmer-30b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/muse-glimmer-30b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 6.33,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 63.61,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 6.33,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7414,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 93,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 18294,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/muse-glimmer-30b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/muse-glimmer-30b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 6.65,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 50.21,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 6.65,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 924,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 93,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 17951,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-35b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-35b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1555,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1555,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-35b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-35b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-35b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-35b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass,image:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 21860,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-35b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-35b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 29.52,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 378.87,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 29.52,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7340,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 96,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 23151,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 3,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-35b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-35b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 32.98,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 233.36,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 32.98,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 879,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 96,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 21860,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 860,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 860,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass,image:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5707,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 17.96,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 131.48,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 17.96,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7340,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 88,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6381,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 19.01,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 133.95,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 19.01,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 879,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 87,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5709,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-2b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-2b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 621,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 621,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-2b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-2b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 20,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:3/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2760,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-2b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-2b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 47.37,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 387.35,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 47.37,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7308,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 83,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3655,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-2b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-2b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 66.18,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 519.83,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 66.18,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 873,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 79,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2762,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-30b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-30b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1206,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1206,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-30b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-30b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-30b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-30b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 20492,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-30b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-30b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 24.78,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 201.71,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 24.78,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7308,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 95,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 21034,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-30b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-30b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 33.98,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 225.41,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 33.98,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 873,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 95,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 20494,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.5-9b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.5-9b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 860,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 860,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.5-9b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.5-9b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 20,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:3/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.5-9b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.5-9b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5738,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.5-9b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.5-9b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 18.31,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 130.26,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 18.31,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7340,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 89,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6412,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.5-9b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.5-9b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 19.23,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 131.84,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 19.23,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 879,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 88,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5740,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.8-27b/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.8-27b"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1717,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1717,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.8-27b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.8-27b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.8-27b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.8-27b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass,time-tool:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 17558,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.8-27b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.8-27b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 6.48,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 57.63,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 6.48,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7340,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 96,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 18657,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.8-27b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.8-27b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 7.03,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 47.58,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 7.03,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 879,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 95,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 17559,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 2,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen4-35b-a3b-q4_K_M/launches",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen4-35b-a3b-q4_K_M"
+          },
+          "measurementTechnique": "launches",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 1990,
+            "unitText": "launches/tok"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "verdict",
+              "value": "matches the baseline"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "baseline",
+              "value": 1990,
+              "unitText": "launches/tok"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen4-35b-a3b-q4_K_M/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen4-35b-a3b-q4_K_M"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen4-35b-a3b-q4_K_M/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen4-35b-a3b-q4_K_M"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 23150,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 3,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen4-35b-a3b-q4_K_M/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen4-35b-a3b-q4_K_M"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 17.95,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 235.4,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 17.95,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7352,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 63,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 23585,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 3,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen4-35b-a3b-q4_K_M/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen4-35b-a3b-q4_K_M"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-22T01:58:45.310Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 24.41,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 189.7,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 24.41,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 891,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 63,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 23152,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 3,
+              "unitText": "dies"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
