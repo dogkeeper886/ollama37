@@ -10,6 +10,28 @@ import (
 	"github.com/ollama/ollama/llama"
 )
 
+const (
+	// maxSlotCheckpoints caps how many partial-state checkpoints a hybrid/recurrent
+	// slot retains in host RAM (#733). Each LFM2.5 conv-state snapshot is <1 MiB.
+	maxSlotCheckpoints = 8
+	// checkpointInterval mirrors ollamarunner's recurrent interval checkpointing.
+	checkpointInterval = 1664
+)
+
+type llamaCacheBackend interface {
+	KvCacheSeqRm(seqId int, p0 int, p1 int) bool
+	KvCacheSeqCp(srcSeqId int, dstSeqId int, p0 int, p1 int)
+	KvCacheCanShift() bool
+	KvCacheSeqAdd(seqId int, p0 int, p1 int, delta int)
+	StateSeqGetPartial(seqId int) []byte
+	StateSeqSetPartial(seqId int, data []byte) bool
+}
+
+type slotCheckpoint struct {
+	pos  int
+	data []byte
+}
+
 type InputCache struct {
 	// context window size (per slot)
 	numCtx int
@@ -20,7 +42,11 @@ type InputCache struct {
 	// optimize cache eviction for multiple users
 	multiUserCache bool
 
-	lc *llama.Context
+	// useCheckpoints enables partial recurrent-state checkpointing for
+	// hybrid/recurrent llama.cpp models whose memory rejects partial seq_rm (#733).
+	useCheckpoints bool
+
+	lc llamaCacheBackend
 }
 
 func NewInputCache(lc *llama.Context, kvSize int, numSlots int, multiUserCache bool) (*InputCache, error) {
@@ -37,11 +63,21 @@ func NewInputCache(lc *llama.Context, kvSize int, numSlots int, multiUserCache b
 		}
 	}
 
+	var useCheckpoints bool
+	var backend llamaCacheBackend
+	if lc != nil {
+		backend = lc
+		if m := lc.Model(); m != nil {
+			useCheckpoints = m.IsHybrid() || m.IsRecurrent()
+		}
+	}
+
 	return &InputCache{
 		numCtx:         kvSize / numSlots,
 		slots:          slots,
 		multiUserCache: multiUserCache,
-		lc:             lc,
+		useCheckpoints: useCheckpoints,
+		lc:             backend,
 	}, nil
 }
 
@@ -61,6 +97,71 @@ type InputCacheSlot struct {
 
 	// last time this cache was used (as of start of processing)
 	lastUsed time.Time
+
+	// partial recurrent-state checkpoints ordered by ascending pos (#733)
+	checkpoints []slotCheckpoint
+}
+
+func (s *InputCacheSlot) clearCheckpoints() {
+	s.checkpoints = nil
+}
+
+func (s *InputCacheSlot) pruneCheckpointsAfter(pos int) {
+	n := 0
+	for _, cp := range s.checkpoints {
+		if cp.pos <= pos {
+			s.checkpoints[n] = cp
+			n++
+		}
+	}
+	s.checkpoints = s.checkpoints[:n]
+}
+
+func (s *InputCacheSlot) bestCheckpoint(target int) (slotCheckpoint, bool) {
+	bestIdx := -1
+	for i, cp := range s.checkpoints {
+		if cp.pos >= target {
+			continue
+		}
+		if bestIdx < 0 || cp.pos > s.checkpoints[bestIdx].pos {
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		return slotCheckpoint{}, false
+	}
+	return s.checkpoints[bestIdx], true
+}
+
+// SaveCheckpoint snapshots a hybrid/recurrent slot's non-KV state in host RAM
+// at the current last decoded position when force is true (prompt end) or when
+// at least checkpointInterval tokens elapsed since the last checkpoint.
+func (c *InputCache) SaveCheckpoint(slot *InputCacheSlot, force bool) {
+	if !c.useCheckpoints || c.lc == nil || len(slot.Inputs) == 0 {
+		return
+	}
+	pos := len(slot.Inputs) - 1
+	if n := len(slot.checkpoints); n > 0 {
+		lastPos := slot.checkpoints[n-1].pos
+		if pos == lastPos {
+			return
+		}
+		if !force && pos-lastPos < checkpointInterval {
+			return
+		}
+	}
+	data := c.lc.StateSeqGetPartial(slot.Id)
+	if len(data) == 0 {
+		return
+	}
+	slot.pruneCheckpointsAfter(pos - 1)
+	if len(slot.checkpoints) >= maxSlotCheckpoints {
+		copy(slot.checkpoints, slot.checkpoints[1:])
+		slot.checkpoints[len(slot.checkpoints)-1] = slotCheckpoint{pos: pos, data: data}
+	} else {
+		slot.checkpoints = append(slot.checkpoints, slotCheckpoint{pos: pos, data: data})
+	}
+	slog.Debug("saved partial cache checkpoint", "id", slot.Id, "pos", pos, "bytes", len(data), "count", len(slot.checkpoints))
 }
 
 func (c *InputCache) LoadCacheSlot(prompt []input, cachePrompt bool) (*InputCacheSlot, []input, error) {
@@ -95,10 +196,29 @@ func (c *InputCache) LoadCacheSlot(prompt []input, cachePrompt bool) (*InputCach
 		numPast--
 	}
 
-	if !c.lc.KvCacheSeqRm(slot.Id, numPast, -1) {
-		// Some models don't support partial erasure
+	if numPast == 0 {
 		c.lc.KvCacheSeqRm(slot.Id, 0, -1)
-		numPast = 0
+		slot.clearCheckpoints()
+	} else if !c.lc.KvCacheSeqRm(slot.Id, numPast, -1) {
+		restored := false
+		if c.useCheckpoints {
+			if cp, ok := slot.bestCheckpoint(numPast); ok && c.lc.StateSeqSetPartial(slot.Id, cp.data) {
+				if c.lc.KvCacheSeqRm(slot.Id, cp.pos+1, -1) {
+					slot.pruneCheckpointsAfter(cp.pos)
+					slog.Debug("restored partial cache checkpoint", "id", slot.Id, "target", numPast, "restore_pos", cp.pos)
+					numPast = cp.pos + 1
+					restored = true
+				}
+			}
+		}
+		if !restored {
+			// Some models don't support partial erasure
+			c.lc.KvCacheSeqRm(slot.Id, 0, -1)
+			slot.clearCheckpoints()
+			numPast = 0
+		}
+	} else {
+		slot.pruneCheckpointsAfter(numPast - 1)
 	}
 
 	slog.Debug("loading cache slot", "id", slot.Id, "cache", len(slot.Inputs), "prompt", len(prompt),
@@ -171,6 +291,12 @@ func (c *InputCache) findBestCacheSlot(prompt []input) (*InputCacheSlot, int, er
 			len(longestSlot.Inputs))
 		oldestSlot.Inputs = make([]input, longest)
 		copy(oldestSlot.Inputs, longestSlot.Inputs[:longest])
+		oldestSlot.clearCheckpoints()
+		for _, cp := range longestSlot.checkpoints {
+			if cp.pos < longest {
+				oldestSlot.checkpoints = append(oldestSlot.checkpoints, cp)
+			}
+		}
 		// This is only nil for unit tests
 		if c.lc != nil {
 			c.lc.KvCacheSeqRm(oldestSlot.Id, 0, -1)
@@ -261,6 +387,7 @@ func (c *InputCache) ShiftCacheSlot(slot *InputCacheSlot, numKeep int) error {
 		_ = c.lc.KvCacheSeqRm(slot.Id, 0, -1)
 		// Reset the slot inputs since we've cleared the cache
 		slot.Inputs = []input{}
+		slot.clearCheckpoints()
 
 		// Return error with inputs that need to be reprocessed
 		return &ErrReprocessInputs{Inputs: newInputs}
@@ -271,6 +398,7 @@ func (c *InputCache) ShiftCacheSlot(slot *InputCacheSlot, numKeep int) error {
 		slot.Inputs[i-discard] = slot.Inputs[i]
 	}
 	slot.Inputs = slot.Inputs[:inputLen-discard]
+	slot.clearCheckpoints()
 
 	return nil
 }
