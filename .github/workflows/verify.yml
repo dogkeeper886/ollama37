@@ -123,6 +123,7 @@ jobs:
           echo "want_launches=$want_launches" >> "$GITHUB_OUTPUT"
 
       - name: Canary (judge sanity gate)
+        id: canary
         if: steps.plan.outputs.need_canary == 'true'
         run: |
           cicd/scripts/canary.sh
@@ -146,21 +147,21 @@ jobs:
           npx tsx pipeline.ts "${args[@]}"
 
       - name: Run core 8k throughput
-        if: inputs.include_core_8k
+        if: (success() || failure()) && inputs.include_core_8k && steps.canary.outcome != 'failure'
         working-directory: cicd/tests
         run: npx tsx pipeline.ts --scope core --checks throughput-8k ${NUM_CTX:+--num-ctx "$NUM_CTX"} --output results/core-8k.json
 
       - name: Yield GPU for launches
-        if: steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37'
+        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37' && steps.canary.outcome != 'failure'
         run: cicd/scripts/gpu-yield.sh
 
       - name: Count launches (on)
         id: launch_on
-        if: steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37'
+        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37' && steps.canary.outcome != 'failure'
         run: cicd/scripts/launch-count.sh on
 
       - name: Run launches
-        if: steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37'
+        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37' && steps.launch_on.outcome == 'success'
         working-directory: cicd/tests
         run: |
           set -euo pipefail
@@ -174,7 +175,7 @@ jobs:
           npx tsx launches.ts "${args[@]}"
 
       - name: Stop counting launches
-        if: always() && steps.launch_on.outcome != ''
+        if: always() && steps.launch_on.outcome == 'success'
         run: cicd/scripts/launch-count.sh off
 
       # Each test cleans up its own judge and GPU, but a cancelled or timed-out
