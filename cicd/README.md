@@ -58,7 +58,7 @@ runTest('models', body)
 | 07 | the thinking is kept out of the answer with a thinking model | #595 |
 | 08 | the arguments are typed as the tool's schema declares with each tool call | |
 
-`list-projects-chat` runs on `/api/chat` with graders 01–03 and 06–08, and `list-projects-messages` on `/v1/messages` with 01–04 and 06–08. `cache-reuse-messages` runs 01 and 05 on its own session: two calls with two arguments each, an answer, then a follow-up message that re-renders both calls (#555) and the earlier thinking (#624). The API counts the whole prompt, cached or not (#466), so the runner reads what each request prefilled from the server container's `completion` log lines (`docs/server-log-metrics.md`); without the container, 05 is not measured and fails. All three cases offer TestLink's 11 read-only tools, because all 30 overflow the 4,096-token window `/v1/messages` runs at.
+`list-projects-chat` runs on `/api/chat` with graders 01–03 and 06–08, and `list-projects-messages` on `/v1/messages` with 01–04 and 06–08. `cache-reuse-messages` runs 01 and 05 on its own session: two calls with two arguments each, an answer, then a follow-up message that re-renders both calls (#555) and the earlier thinking (#624). The API counts the whole prompt, cached or not (#466), so the runner reads what each request prefilled from the server container's `completion` log lines (`docs/server-log-metrics.md`); without the container, 05 is not measured and fails. All three cases offer TestLink's 11 read-only tools so a model cannot mutate TestLink and prompts stay compact within the default 8,192-token window `/v1/messages` runs at.
 
 ## Run it
 
