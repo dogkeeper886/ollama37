@@ -88,7 +88,6 @@ In CI:
 | `verify.yml` (Verify) | standalone & reusable scope-graded verification (`canary` → `pipeline.ts` → optional isolated K80 `launches` → `report-ingest` + `report-diff` summary) without rebuilding (#729) |
 | `build.yml` (Build) | toolchain check; with `build_image`, compile, retag, and remove the build cache it wrote and the image it replaced |
 | `deploy.yml` (Deploy) | GPU hand-over, container up, health checks, GPU back |
-| `pipeline.yml`, `test-{canary,models,throughput,launches,mcp-eval}.yml` | legacy single-suite workflows kept until `verify.yml` and `release.yml` pass live K80 validation |
 
 ## The host decides the server under test
 
