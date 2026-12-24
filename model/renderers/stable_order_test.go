@@ -29,12 +29,12 @@ func TestRenderStableOrder(t *testing.T) {
 	}}}
 	msgs := []api.Message{
 		{Role: "user", Content: "look it up"},
-		{Role: "assistant", ToolCalls: []api.ToolCall{{Function: api.ToolCallFunction{Name: "lookup", Arguments: args}}}},
-		{Role: "tool", Content: "found"},
+		{Role: "assistant", ToolCalls: []api.ToolCall{{ID: "c1", Function: api.ToolCallFunction{Name: "lookup", Arguments: args}}}},
+		{Role: "tool", ToolCallID: "c1", Content: "found"},
 		{Role: "user", Content: "thanks"},
 	}
 
-	for _, name := range []string{"qwen3-coder", "qwen3.8", "ornith", "functiongemma"} {
+	for _, name := range []string{"qwen3-coder", "qwen3.8", "ornith", "functiongemma", "glimmer", "glimmer-1.5"} {
 		t.Run(name, func(t *testing.T) {
 			first, err := RenderWithRenderer(name, msgs, tools, nil)
 			if err != nil {

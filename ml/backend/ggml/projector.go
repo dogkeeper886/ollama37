@@ -65,6 +65,10 @@ func loadProjector(path string, kv fsggml.KV) ([]*fsggml.Tensor, tensorSource, e
 	switch projectorType {
 	case "qwen3vl_merger":
 		renames = qwen3vlMergerRenames
+	case "muse-glimmer-1.5":
+		renames = []struct{ from, to string }{
+			{"v.patch_embd.weight.1", "v.patch_embd_1.weight"},
+		}
 	case "gemma4v", "muse-glimmer":
 	default:
 		return nil, tensorSource{}, fmt.Errorf("unsupported projector type %q", projectorType)

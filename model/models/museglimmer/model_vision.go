@@ -89,6 +89,7 @@ func (l *VisionLayer) Forward(ctx ml.Context, hiddenState, posW, posH, mask ml.T
 
 type VisionModel struct {
 	PatchEmbedding    *nn.Conv2D    `gguf:"patch_embd"`
+	PatchEmbedding1   *nn.Conv2D    `gguf:"patch_embd_1"`
 	PositionEmbedding ml.Tensor     `gguf:"position_embd.weight"`
 	PreLayerNorm      *nn.LayerNorm `gguf:"pre_ln"`
 	Layers            []VisionLayer `gguf:"blk"`
@@ -191,6 +192,10 @@ func (m *VisionModel) Forward(ctx ml.Context, pixels ml.Tensor, gridW, gridH int
 	in := newVisionInputs(gridW, gridH, window, m.merge)
 
 	hiddenState := m.PatchEmbedding.Forward(ctx, pixels, m.patchSize, m.patchSize, 0, 0, 1, 1)
+	if m.PatchEmbedding1 != nil && m.PatchEmbedding1.Weight != nil {
+		// Muse Glimmer 1.5 splits a pt=2 temporal Conv3d into two 2D slices; a still image sums both.
+		hiddenState = hiddenState.Add(ctx, m.PatchEmbedding1.Forward(ctx, pixels, m.patchSize, m.patchSize, 0, 0, 1, 1))
+	}
 	hiddenState = hiddenState.Reshape(ctx, n, m.hiddenSize)
 	hiddenState = hiddenState.Permute(ctx, 1, 0, 2, 3).Contiguous(ctx)
 
