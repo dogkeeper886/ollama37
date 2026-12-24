@@ -77,6 +77,8 @@ func rendererForName(name string) Renderer {
 		return newOrnithRenderer()
 	case "glimmer":
 		return &GlimmerRenderer{useImgTags: RenderImgTags}
+	case "glimmer-1.5":
+		return &GlimmerRenderer{useImgTags: RenderImgTags, v15: true}
 	case "flint":
 		return &FlintRenderer{}
 	case "inkling2":

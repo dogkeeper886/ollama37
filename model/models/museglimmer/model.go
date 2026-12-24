@@ -93,7 +93,7 @@ func New(c fs.Config) (model.Model, error) {
 			numKVHeads:           int(c.Uint("attention.head_count_kv")),
 			headDim:              int(c.Uint("attention.key_length")),
 			eps:                  c.Float("attention.layer_norm_rms_epsilon"),
-			ropeBase:             c.Float("rope.freq_base"),
+			ropeBase:             c.Float("rope.freq_base_swa", c.Float("rope.freq_base")),
 			logitScale:           c.Float("logit_scale", 1),
 			finalLogitSoftcap:    c.Float("final_logit_softcapping"),
 			slidingWindowPattern: c.Bools("attention.sliding_window_pattern"),

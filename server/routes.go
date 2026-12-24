@@ -358,8 +358,8 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		m.Config.Parser = "harmony"
 	}
 
-	// Validate Think value: string values are levels, which harmony/gptoss, inkling2, qwen4 and k2-horizon models take
-	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" && m.Config.Parser != "qwen4" && m.Config.Parser != "k2-horizon" {
+	// Validate Think value: string values are levels, which harmony/gptoss, inkling2, qwen4, k2-horizon and glimmer models take
+	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" && m.Config.Parser != "qwen4" && m.Config.Parser != "k2-horizon" && m.Config.Parser != "glimmer" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("think value %q is not supported for this model", req.Think.String())})
 		return
 	}
@@ -610,6 +610,9 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 			}
 
 			if builtinParser != nil {
+				if cp, ok := builtinParser.(interface{ CutOff() }); ok && cr.Done && cr.DoneReason == llm.DoneReasonLength {
+					cp.CutOff()
+				}
 				content, thinking, toolCalls, err := builtinParser.Add(cr.Content, cr.Done)
 				if err != nil {
 					ch <- gin.H{"error": err.Error()}
@@ -2142,8 +2145,8 @@ func (s *Server) ChatHandler(c *gin.Context) {
 		return
 	}
 
-	// Validate Think value: string values are levels, which harmony/gptoss, inkling2, qwen4 and k2-horizon models take
-	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" && m.Config.Parser != "qwen4" && m.Config.Parser != "k2-horizon" {
+	// Validate Think value: string values are levels, which harmony/gptoss, inkling2, qwen4, k2-horizon and glimmer models take
+	if req.Think != nil && req.Think.IsString() && m.Config.Parser != "harmony" && m.Config.Parser != "inkling2" && m.Config.Parser != "qwen4" && m.Config.Parser != "k2-horizon" && m.Config.Parser != "glimmer" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("think value %q is not supported for this model", req.Think.String())})
 		return
 	}
@@ -2227,6 +2230,9 @@ func (s *Server) ChatHandler(c *gin.Context) {
 				if builtinParser != nil {
 					slog.Log(context.TODO(), logutil.LevelTrace, "builtin parser input", "parser", m.Config.Parser, "content", r.Content)
 
+					if cp, ok := builtinParser.(interface{ CutOff() }); ok && r.Done && r.DoneReason == llm.DoneReasonLength {
+						cp.CutOff()
+					}
 					content, thinking, toolCalls, err := builtinParser.Add(r.Content, r.Done)
 					if err != nil {
 						ch <- gin.H{"error": err.Error()}
