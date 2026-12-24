@@ -91,6 +91,7 @@ func TestGlimmerParser(t *testing.T) {
 		want        glimmerResult
 	}{
 		{"answer", " to=user<|message|>Hello.<|eot|>", glimmerResult{content: "Hello."}},
+		{"answer preserves whitespace for KV reuse", " to=user<|message|>\nHello.\n<|eot|>", glimmerResult{content: "\nHello.\n"}},
 		{
 			"thinking, update and answer",
 			" to=self<|message|>Hm.\n" + glimmerNext + " to=commentary<|message|>\nLooking. " + glimmerNext + " to=user<|message|>Done.<|eot|>",

@@ -259,9 +259,14 @@ func (p *GlimmerParser) startMessage(to string, headerLen int) {
 }
 
 func (p *GlimmerParser) endMessage() {
-	if p.to == "self" && p.hasText && p.emitThinking {
-		// Keep thinking as it is, so that it renders back to the same prompt.
-		p.thinking.WriteString(p.space)
+	if p.hasText {
+		// Keep thinking and user-facing answers as emitted so the next turn
+		// re-renders byte-for-byte identical tokens and reuses the KV cache.
+		if p.to == "self" && p.emitThinking {
+			p.thinking.WriteString(p.space)
+		} else if p.to == "user" {
+			p.content.WriteString(p.space)
+		}
 	}
 	p.space, p.hasText = "", false
 }
@@ -288,7 +293,7 @@ func (p *GlimmerParser) write(text string) {
 		out, had, sep = &p.thinking, &p.hasThinking, "\n"
 	}
 	if !p.hasText {
-		if p.to != "self" {
+		if p.to != "self" && (p.to != "user" || *had) {
 			body = strings.TrimLeft(body, glimmerSpace)
 		}
 		if *had {
