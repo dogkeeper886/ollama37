@@ -309,6 +309,23 @@ void ggml_cuda_op_geglu_quick(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     ggml_cuda_op_unary_gated<op_gelu_quick>(ctx, dst);
 }
 
+void ggml_cuda_op_sigmoid_mul(ggml_backend_cuda_context & ctx, ggml_tensor * sig, ggml_tensor * mul) {
+    const ggml_tensor * x = sig->src[0];
+    const ggml_tensor * g = (mul->src[0] == sig) ? mul->src[1] : mul->src[0];
+    GGML_ASSERT(x->type == g->type && x->type == mul->type);
+    GGML_ASSERT(ggml_is_contiguous(x) && ggml_is_contiguous(g) && ggml_is_contiguous(mul));
+
+    const int64_t k  = ggml_nelements(mul);
+    const int64_t nc = mul->ne[0];
+    cudaStream_t stream = ctx.stream();
+
+    if (mul->type == GGML_TYPE_F16) {
+        unary_gated_cuda<op_sigmoid>((const half *) x->data, (const half *) g->data, (half *) mul->data, k, nc, nc, nc, stream);
+    } else {
+        unary_gated_cuda<op_sigmoid>((const float *) x->data, (const float *) g->data, (float *) mul->data, k, nc, nc, nc, stream);
+    }
+}
+
 // swiglu_oai
 
 template <typename T>

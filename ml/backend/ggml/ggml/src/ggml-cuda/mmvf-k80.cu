@@ -137,29 +137,30 @@ static constexpr int KQV_K80_WARPS = 4;
 static constexpr int KQV_K80_ROWS  = 8;   // value rows per warp
 static constexpr int KQV_K80_TILE  = 256; // splits hold whole multiples of this many keys
 
-template <int r2>
+template <int G>
 static __global__ void __launch_bounds__(WARP_SIZE*KQV_K80_WARPS) kqv_k80(
         const half * __restrict__ x, const float * __restrict__ y, float * __restrict__ dst,
-        const int nkeys, const int nrows, const int keys_per_split,
+        const int nkeys, const int nrows, const int keys_per_split, const int r2, const int ng,
         const int64_t stride_row, const int64_t stride_channel_x, const int64_t stride_channel_y,
         const int64_t stride_channel_dst, const int64_t stride_split_dst) {
     const int lane = threadIdx.x % WARP_SIZE;
     const int warp = threadIdx.x / WARP_SIZE;
-    const int i02  = blockIdx.y;
+    const int i02  = blockIdx.y / ng;
+    const int g0   = (blockIdx.y % ng) * G;
     const int row0 = (blockIdx.x*KQV_K80_WARPS + warp)*KQV_K80_ROWS;
     const int k0   = blockIdx.z*keys_per_split;
     const int k1   = min(k0 + keys_per_split, nkeys);
 
     x += i02*stride_channel_x;
-    y += (int64_t) i02*r2*stride_channel_y;
+    y += (int64_t) (i02*r2 + g0)*stride_channel_y;
 
-    float acc[KQV_K80_ROWS][r2] = {};
+    float acc[KQV_K80_ROWS][G] = {};
 #pragma unroll 4
     for (int k = k0 + 2*lane; k < k1; k += 2*WARP_SIZE) {
         const bool pair = k + 1 < k1; // the second key of a pair past k1 gets a score of 0 and reads no value
-        float2 s[r2];
+        float2 s[G];
 #pragma unroll
-        for (int g = 0; g < r2; ++g) {
+        for (int g = 0; g < G; ++g) {
             s[g] = make_float2(__ldg(y + g*stride_channel_y + k), pair ? __ldg(y + g*stride_channel_y + k + 1) : 0.0f);
         }
 #pragma unroll
@@ -167,7 +168,7 @@ static __global__ void __launch_bounds__(WARP_SIZE*KQV_K80_WARPS) kqv_k80(
             const half * xr = x + (int64_t) min(row0 + r, nrows - 1)*stride_row + k;
             const float2 v = pair ? __half22float2(*(const half2 *) xr) : make_float2(__half2float(*xr), 0.0f);
 #pragma unroll
-            for (int g = 0; g < r2; ++g) {
+            for (int g = 0; g < G; ++g) {
                 acc[r][g] = fmaf(v.x, s[g].x, fmaf(v.y, s[g].y, acc[r][g]));
             }
         }
@@ -176,10 +177,10 @@ static __global__ void __launch_bounds__(WARP_SIZE*KQV_K80_WARPS) kqv_k80(
 #pragma unroll
     for (int r = 0; r < KQV_K80_ROWS; ++r) {
 #pragma unroll
-        for (int g = 0; g < r2; ++g) {
+        for (int g = 0; g < G; ++g) {
             const float v = warp_reduce_sum(acc[r][g]);
             if (lane == 0 && row0 + r < nrows) {
-                dst[blockIdx.z*stride_split_dst + (int64_t) (i02*r2 + g)*stride_channel_dst + row0 + r] = v;
+                dst[blockIdx.z*stride_split_dst + (int64_t) (i02*r2 + g0 + g)*stride_channel_dst + row0 + r] = v;
             }
         }
     }
@@ -205,20 +206,22 @@ bool ggml_cuda_should_use_kqv_k80(const ggml_tensor * src0, const ggml_tensor * 
         && src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
         && src1->ne[0] == src0->ne[0] && src1->ne[1] == 1 && src0->ne[3] == 1 && src1->ne[3] == 1
         && (src0->ne[1] == 64 || src0->ne[1] == 128 || src0->ne[1] == 256 || src0->ne[1] == 512) // value head sizes
-        && src1->ne[2] % src0->ne[2] == 0 && (r2 == 1 || r2 == 2 || r2 == 4 || r2 == 8)
+        && src1->ne[2] % src0->ne[2] == 0 && (r2 == 1 || r2 == 2 || r2 == 4 || r2 == 8 || (r2 > 8 && r2 % 8 == 0))
         && src0->nb[0] == ggml_type_size(GGML_TYPE_F16) && src1->nb[0] == ggml_type_size(GGML_TYPE_F32)
         && dst->nb[0] == ggml_type_size(GGML_TYPE_F32) && dst->nb[1] == dst->ne[0]*dst->nb[0]
         // the kernel reads value rows as half2
         && (uintptr_t) src0->data % 4 == 0 && src0->nb[1] % 4 == 0 && src0->nb[2] % 4 == 0;
 }
 
-template <int r2>
+template <int G>
 static void launch_kqv_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const int nkeys     = src0->ne[0];
     const int nrows     = src0->ne[1];
     const int nchannels = src1->ne[2];
+    const int r2        = nchannels / src0->ne[2];
+    const int ng        = r2 / G;
     const int rows_per_block = KQV_K80_ROWS*KQV_K80_WARPS;
-    const int blocks_xy = (nrows + rows_per_block - 1)/rows_per_block*src0->ne[2];
+    const int blocks_xy = (nrows + rows_per_block - 1)/rows_per_block*src0->ne[2]*ng;
     // split the keys until about 256 blocks run, enough warps to hide the K80's memory latency, a tile or more each
     const int nsplits   = std::max(1, std::min((256 + blocks_xy - 1)/blocks_xy, (nkeys + KQV_K80_TILE - 1)/KQV_K80_TILE));
     const int keys_per_split = (nkeys + nsplits*KQV_K80_TILE - 1)/(nsplits*KQV_K80_TILE)*KQV_K80_TILE;
@@ -233,9 +236,9 @@ static void launch_kqv_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * 
         out_channel = nrows;
         out_split = (int64_t) nchannels*nrows;
     }
-    const dim3 grid((nrows + rows_per_block - 1)/rows_per_block, src0->ne[2], (nkeys + keys_per_split - 1)/keys_per_split);
-    kqv_k80<r2><<<grid, WARP_SIZE*KQV_K80_WARPS, 0, ctx.stream()>>>(
-        (const half *) src0->data, (const float *) src1->data, out, nkeys, nrows, keys_per_split,
+    const dim3 grid((nrows + rows_per_block - 1)/rows_per_block, src0->ne[2]*ng, (nkeys + keys_per_split - 1)/keys_per_split);
+    kqv_k80<G><<<grid, WARP_SIZE*KQV_K80_WARPS, 0, ctx.stream()>>>(
+        (const half *) src0->data, (const float *) src1->data, out, nkeys, nrows, keys_per_split, r2, ng,
         src0->nb[1] / sizeof(half), src0->nb[2] / sizeof(half), src1->nb[2] / sizeof(float), out_channel, out_split);
     if (nsplits > 1) {
         kqv_k80_reduce<<<(nrows*nchannels + 255)/256, 256, 0, ctx.stream()>>>(
@@ -245,11 +248,15 @@ static void launch_kqv_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * 
 }
 
 void ggml_cuda_kqv_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    switch (src1->ne[2] / src0->ne[2]) {
+    const int64_t r2 = src1->ne[2] / src0->ne[2];
+    if (r2 >= 8 && r2 % 8 == 0) {
+        launch_kqv_k80<8>(ctx, src0, src1, dst);
+        return;
+    }
+    switch (r2) {
         case 1: launch_kqv_k80<1>(ctx, src0, src1, dst); break;
         case 2: launch_kqv_k80<2>(ctx, src0, src1, dst); break;
         case 4: launch_kqv_k80<4>(ctx, src0, src1, dst); break;
-        case 8: launch_kqv_k80<8>(ctx, src0, src1, dst); break;
         default: GGML_ABORT("unsupported query heads per value head");
     }
 }
