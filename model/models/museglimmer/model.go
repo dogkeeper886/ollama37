@@ -111,8 +111,15 @@ func New(c fs.Config) (model.Model, error) {
 		}
 	}
 
+	slidingWindowLen := int32(c.Uint("attention.sliding_window"))
+	// Size SWA memory to 2*window + 64 (matching gemma4 #683 and gptoss #687): cuts 8k
+	// prefill compactions and enables #624 kept-window multi-turn prefix resume (#738).
+	swaMemory := int32(0)
+	if slidingWindowLen > 0 {
+		swaMemory = 2*slidingWindowLen + 64
+	}
 	m.Cache = kvcache.NewWrapperCache(
-		kvcache.NewSWACache(int32(c.Uint("attention.sliding_window")), m.Shift),
+		kvcache.NewSWAMemCache(slidingWindowLen, swaMemory, m.Shift),
 		kvcache.NewCausalCache(m.Shift),
 	)
 
@@ -192,7 +199,8 @@ func (sa *Attention) Forward(ctx ml.Context, layer int, hiddenState, positions m
 	kqv = kqv.Reshape(ctx, opts.headDim*opts.numHeads, batchSize)
 
 	// Output gate: sigmoid of a projection of the attention input, before o_proj.
-	kqv = kqv.Mul(ctx, sa.Gate.Forward(ctx, hiddenState).Sigmoid(ctx))
+	// SigmoidOut keeps the op out-of-place so CUDA fuses {SIGMOID, MUL} into one launch (#738).
+	kqv = kqv.Mul(ctx, sa.Gate.Forward(ctx, hiddenState).SigmoidOut(ctx))
 	return sa.Output.Forward(ctx, kqv)
 }
 
@@ -281,12 +289,12 @@ func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
 
 	hiddenState = m.OutputNorm.Forward(ctx, hiddenState, m.eps)
 	hiddenState = m.Output.Forward(ctx, hiddenState)
-	hiddenState = hiddenState.Scale(ctx, float64(m.logitScale))
-
 	if m.finalLogitSoftcap > 0 {
-		hiddenState = hiddenState.Scale(ctx, 1/float64(m.finalLogitSoftcap))
+		hiddenState = hiddenState.Scale(ctx, float64(m.logitScale)/float64(m.finalLogitSoftcap))
 		hiddenState = hiddenState.Tanh(ctx)
 		hiddenState = hiddenState.Scale(ctx, float64(m.finalLogitSoftcap))
+	} else if m.logitScale != 1 {
+		hiddenState = hiddenState.Scale(ctx, float64(m.logitScale))
 	}
 
 	return hiddenState, nil

@@ -3467,6 +3467,27 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph * cgraph, int node_idx, 
         return true;
     }
 
+    if (ops.size() == 2 && ops.begin()[0] == GGML_OP_UNARY && ops.begin()[1] == GGML_OP_MUL
+     && unary_ops.size() == 1 && unary_ops.begin()[0] == GGML_UNARY_OP_SIGMOID) {
+        const ggml_tensor * sig = cgraph->nodes[node_idx];
+        const ggml_tensor * mul = cgraph->nodes[node_idx + 1];
+        if (ggml_get_unary_op(sig) != GGML_UNARY_OP_SIGMOID) {
+            return false;
+        }
+        const ggml_tensor * x = sig->src[0];
+        const ggml_tensor * g = (mul->src[0] == sig) ? mul->src[1] : mul->src[0];
+        if (!x || !g || g == sig || !ggml_are_same_shape(x, g) || !ggml_are_same_shape(x, mul)) {
+            return false;
+        }
+        if ((mul->type != GGML_TYPE_F32 && mul->type != GGML_TYPE_F16) || x->type != mul->type || g->type != mul->type) {
+            return false;
+        }
+        if (!ggml_is_contiguous(x) || !ggml_is_contiguous(g) || !ggml_is_contiguous(mul)) {
+            return false;
+        }
+        return true;
+    }
+
     if (ops.size() == 3 && ops.begin()[0] == GGML_OP_SCALE && ops.begin()[1] == GGML_OP_UNARY && ops.begin()[2] == GGML_OP_SCALE
      && unary_ops.size() == 1 && unary_ops.begin()[0] == GGML_UNARY_OP_TANH) {
         const ggml_tensor *scale  = cgraph->nodes[node_idx];
@@ -3672,6 +3693,37 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE }, { GGML_UNARY_OP_TANH })) {
                         i += 2;
                         ggml_cuda_op_softcap(*cuda_ctx, cgraph->nodes[i], node);
+                        continue;
+                    }
+
+                    // Ollama's Tanh() uses ggml_tanh_inplace (view_src == scale), which ggml_node_has_n_uses rejects
+                    // even when scale and tanh each have one use and neither is an output (#738).
+                    if (node->op == GGML_OP_SCALE && i + 2 < cgraph->n_nodes) {
+                        ggml_tensor * tanh_n = cgraph->nodes[i + 1];
+                        ggml_tensor * scale2 = cgraph->nodes[i + 2];
+                        if (tanh_n->op == GGML_OP_UNARY && ggml_get_unary_op(tanh_n) == GGML_UNARY_OP_TANH &&
+                            scale2->op == GGML_OP_SCALE &&
+                            tanh_n->src[0] == node && tanh_n->view_src == node &&
+                            scale2->src[0] == tanh_n &&
+                            ggml_node_has_n_uses(cgraph, i, 1) &&
+                            !(tanh_n->flags & GGML_TENSOR_FLAG_OUTPUT) &&
+                            ggml_are_same_shape(node, tanh_n) && ggml_are_same_shape(tanh_n, scale2) &&
+                            node->src[0]->type == GGML_TYPE_F32 && node->type == GGML_TYPE_F32 && scale2->type == GGML_TYPE_F32 &&
+                            ggml_is_contiguous(node->src[0]) && ggml_is_contiguous(scale2) &&
+                            ggml_get_op_params_f32(node, 1) == 0.0f && ggml_get_op_params_f32(scale2, 1) == 0.0f) {
+                            const size_t tanh_hp = ggml_hash_find(&cgraph->visited_hash_set, tanh_n);
+                            if (ggml_bitset_get(cgraph->visited_hash_set.used, tanh_hp) && cgraph->use_counts[tanh_hp] == 1) {
+                                i += 2;
+                                ggml_cuda_op_softcap(*cuda_ctx, scale2, node);
+                                continue;
+                            }
+                        }
+                    }
+
+                    if (node->op == GGML_OP_UNARY &&
+                        ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_MUL }, { GGML_UNARY_OP_SIGMOID })) {
+                        ggml_cuda_op_sigmoid_mul(*cuda_ctx, node, cgraph->nodes[i + 1]);
+                        i++;
                         continue;
                     }
                 }

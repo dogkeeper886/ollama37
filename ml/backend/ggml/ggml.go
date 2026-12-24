@@ -2110,6 +2110,9 @@ func attention(ctx ml.Context, query, key, value ml.Tensor, mask *C.struct_ggml_
 	if grouped {
 		kqv = kqv.Reshape(ctx, kqv.Dim(0), rows, heads)
 	}
+	if rows == 1 && kqv.Dim(3) == 1 {
+		return kqv.Reshape(ctx, kqv.Dim(0), heads, 1)
+	}
 	return kqv.Permute(ctx, 0, 2, 1, 3).Contiguous(ctx)
 }
 
