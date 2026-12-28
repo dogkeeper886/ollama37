@@ -68,6 +68,7 @@
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/set-rows.cuh"
 #include "ggml-cuda/pad_reflect_1d.cuh"
+#include "ggml-cuda/deltanet-k80.cuh"
 #include "ggml.h"
 
 #include <algorithm>
@@ -3579,6 +3580,11 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
 
                     if (int n_ink2 = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
                         i += n_ink2;
+                        continue;
+                    }
+
+                    if (int n_dn = ggml_cuda_try_fuse_deltanet_k80(cuda_ctx, cgraph, i)) {
+                        i += n_dn;
                         continue;
                     }
 

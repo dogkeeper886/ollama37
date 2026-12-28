@@ -15,7 +15,8 @@ attention in query chunks runs wherever flash attention is off.
 | `mmid-k80.cu` | Mixture-of-experts matmul at prefill: groups the (token, expert) pairs routed to one expert into 16- or 32-slot tiles | #583, #609, #687 |
 | `mmvq-k80.cu` | Matrix-vector product for quantized weights at decode (including `GGML_TYPE_Q2_0`), and expert routing for `MUL_MAT_ID`; for q4_K and q6_K also at 2–4 tokens, reading each weight once for all of them, and at 5–8 tokens in two such passes, so their inputs stay FP32 | #563, #567, #572, #580, #584, #461, #639, #693 |
 | `mmvf-k80.cu` | Matrix-vector product at decode for F16 matrices with 64, 128, 256 or 512 columns, such as the cache's keys | #565 |
-| `gated-delta.cu` | The Gated DeltaNet recurrence as one op, for decode and for a batch of tokens at prefill | #571, #616, #687 |
+| `gated-delta.cu` | The Gated DeltaNet recurrence as one op, for decode and for a batch of tokens at prefill, with fused K-head broadcast, decay prologue, and in-place state update | #571, #616, #687, #745 |
+| `deltanet-k80.cu` | Fused DeltaNet SSM-conv history/state/SiLU, GDN prologue/repeat/state-cache, and gated RMSNorm graph matchers and kernels | #745 |
 | `hc-combine-k80.cu` | qwen4's hyper-connection combine, the sublayer output added to each residual stream with its weight, in one launch where ggml runs five | #662 |
 | `hc-mix-k80.cu` | qwen4's hyper-connection mix in two launches where ggml runs eight: the down projection's scale, split and SiLU in one, the streams' gated mean in the other | #662 |
 | `inkling2.cu` | Fused CUDA kernels for Inkling-2 | #686 |
