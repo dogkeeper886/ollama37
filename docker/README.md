@@ -15,8 +15,10 @@ CUBIN for `sm_37` to `sm_86`), and the runtime image keeps only the artifacts, o
 Rocky Linux 8 base. Both images rely on the host's driver, which the NVIDIA Container
 Runtime mounts at run time. Only the Tesla K80 is tested.
 
-`runtime/Dockerfile` clones the source from GitHub. `runtime/Dockerfile.local` uses the
-source on this host.
+`runtime/Dockerfile` clones the source from GitHub. `runtime/Dockerfile.local` compiles and
+packages from local source inside Docker. `runtime/Dockerfile.package` is a thin ~10s
+packager used by CI (`cicd/scripts/build-image.sh`) over `dist/` compiled by
+`cicd/scripts/compile-in-builder.sh` (#757).
 
 ## Prerequisites
 

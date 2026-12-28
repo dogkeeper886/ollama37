@@ -1,0 +1,31 @@
+# Ollama37 Thin Runtime Packaging Dockerfile (#757)
+# Packages pre-compiled dist/ artifacts produced by cicd/scripts/compile-in-builder.sh
+# into a slim RockyLinux 8 minimal runtime image (~10s, zero compile cache in Docker).
+#
+# Usage (build context is dist/ directly, avoiding .dockerignore on repo root):
+#   docker build -f docker/runtime/Dockerfile.package -t ollama37:latest dist
+
+FROM rockylinux/rockylinux:8-minimal
+
+RUN microdnf install -y ca-certificates && microdnf clean all
+
+# Placed at /usr/bin/ollama so ml/path.go resolves libs at ../lib/ollama = /usr/lib/ollama
+COPY bin/ollama /usr/bin/ollama
+COPY lib/ollama /usr/lib/ollama
+COPY lib/gcc10/ /usr/lib64/
+
+ENV LD_LIBRARY_PATH=/usr/lib/ollama:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
+ENV NVIDIA_VISIBLE_DEVICES=all
+ENV OLLAMA_HOST=0.0.0.0:11434
+
+EXPOSE 11434
+
+RUN mkdir -p /root/.ollama
+VOLUME ["/root/.ollama"]
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD /usr/bin/ollama list || exit 1
+
+ENTRYPOINT ["/usr/bin/ollama"]
+CMD ["serve"]
