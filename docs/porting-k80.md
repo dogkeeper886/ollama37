@@ -1,60 +1,87 @@
-# Porting upstream code to the K80
+# Porting upstream code to CUDA 11.4 GPUs (`sm_37`, `sm_61`, `sm_86`)
 
-This fork runs Ollama on the **Tesla K80** — compute capability **sm_37**, CUDA 11.4,
-GCC 10, **no tensor cores**, 12 GB per die. Porting upstream code onto that hardware has
-two disciplines. The first is about *getting it to build*; the second — the one most
-easily skipped — is about *confirming it's actually faster*.
+This fork ships one CUDA 11.4 / GCC 10 build with native CUBINs (`37-real` through `86-real`).
+The **Tesla K80** (`sm_37`, no tensor cores, no DP4A, 12 GiB per die) is the reference floor;
+the same binary also serves and tunes **Pascal** (`sm_61`, e.g. GTX 1080 Ti / P40, DP4A, no tensor
+cores), **Ampere** (`sm_86`, e.g. RTX 3060, FP16/BF16 tensor cores, CUDA 11.4 runtime limit), and
+**mixed-GPU rigs** (such as K80 + P40/P100 or 1080 Ti + 3060). Porting upstream code onto this
+build has two disciplines. The first is *getting it to build*; the second — the one most easily
+skipped — is *confirming it actually wins on every architecture where it activates*.
 
 ## 1. Port the source; don't adapt the environment
 
 Vendor the upstream files into our tree and rewrite each one to compile with the
-**existing** toolchain (nvcc 11.4 / GCC 10 / C++17 / sm_37, with cuBLAS or SIMT
-fallbacks where tensor cores would be used). Mirror how `ml/backend/ggml` already vendors
-and patches ggml in-tree.
+**existing** toolchain (nvcc 11.4 / GCC 10 / C++17 / `37-real..86-real`, with cuBLAS or SIMT
+fallbacks where tensor cores or CUDA 11.8+ PTX instructions would be used). Mirror how
+`ml/backend/ggml` already vendors and patches ggml in-tree.
 
 Do **not** change the builder image, pull upstream source unmodified, or otherwise bend
-the environment to the code. The fork exists to make code run on constrained hardware — if
-using upstream unmodified were acceptable, upstream Ollama would already be the answer.
+the environment to the code. The fork exists to make one CUDA 11.4 build run fast across legacy
+and constrained hardware — if using upstream unmodified were acceptable, upstream Ollama would
+already be the answer.
 
-## 2. Benchmark every ported optimization on the K80 — it may be a net *loss*
+## 2. Benchmark every ported optimization on every architecture it touches — it may be a net *loss*
 
-Upstream optimizations are tuned for modern GPUs (tensor cores, large register files,
-kernels written for Ampere/Hopper). On sm_37 an "optimization" can be **slower** than the
-naive path it replaces. Building and producing correct output is **not** evidence that a
-ported optimization helps — measure it.
+Upstream optimizations are tuned for modern GPUs under CUDA 12+ (MMA tensor cores, large register
+files, Hopper/Blackwell layouts). Conversely, K80-only workarounds (`cc < 500`, `keplerOnly`) can
+accidentally shut off valid fusions or CUDA graphs on Pascal (`sm_61`) and Ampere (`sm_86`), or
+collapse a mixed-GPU rig to the wrong path. Building and producing correct output is **not**
+evidence that a ported optimization helps — measure it per architecture.
 
 **Worked example — flash attention.** Both upstream and our own `docker/.env.example`, at
-the time, assumed FA was a small win ("~3% tok/s"). On the K80 it is the opposite: for `gemma4:26b`,
-FA off decodes ~22% faster at short context and **7.4× faster** at a 6,800-token prompt
-(8.74 vs 1.18 tok/s; a 25-minute tool-calling run drops to under 3 minutes with FA off). The
-"optimization" was the bottleneck. See **#337**. FA is now gated off on the K80 in code
-(`FlashAttentionSupported` in `ml/device.go`, #347, #385).
+the time, assumed FA was a small win ("~3% tok/s"). On the K80 (`sm_37`) it is the opposite: for
+`gemma4:26b`, FA off decodes ~22% faster at short context and **7.4× faster** at a 6,800-token
+prompt (8.74 vs 1.18 tok/s; a 25-minute tool-calling run drops to under 3 minutes with FA off). The
+"optimization" was the bottleneck. See **#337**. On Ampere (`sm_86`) under CUDA 11.4, upstream's
+`MMA_F16` FA kernel uses `movmatrix.sync.aligned` (CUDA 11.8+) and emits NaN, so FA is currently
+gated off outside Volta in code (`FlashAttentionSupported` in `ml/device.go`, #347, #385) until a
+CUDA 11.4-safe path (such as WMMA/VEC) is verified on `sm_86`.
 
 **Rule:** when you port or enable an optimization — a flash-attention path, a fused kernel,
-a tensor-core routine, a KV-cache quantization — benchmark it on the K80 against the path
-it replaces, and keep it only if it actually wins. Don't trust upstream's performance
-assumptions or in-code comments; they were written for different silicon.
+CUDA graphs, a tensor-core routine, a KV-cache quantization, or selective MoE offload — gate it by
+the actual hardware capability it needs (not a blanket `keplerOnly` flag), benchmark it on each
+target architecture (`sm_37`, `sm_61`, `sm_86`) against the path it replaces, and keep it enabled
+only on architectures where it actually wins. When a change touches multi-GPU scheduling or
+per-device capability checks, also run a manual mixed-GPU check to confirm mixed cards use their
+own safe kernels without crashing.
 
-## 3. Measure at realistic context lengths, not just short prompts
+## 3. Measure at realistic context lengths and single-card VRAM budgets
 
-The FA regression was only +22% at a short prompt but **7.4×** at 6,800 tokens — a
-short-prompt benchmark would have hidden it. Attention-related costs scale with context, so
-profile at the context sizes real workloads use (large tool menus, long documents), not
-just a one-line prompt.
+The FA regression on K80 was only +22% at a short prompt but **7.4×** at 6,800 tokens — a
+short-prompt benchmark would have hidden it. Attention-related costs and KV-cache pressure scale
+with context, and single-card Pascal/Ampere GPUs (`11–12 GiB`) hit spill or OOM boundaries that
+multi-die K80 rigs do not. Profile at both short (`num_ctx: 4096`) and long (`num_ctx: 12288`)
+context lengths, not just a one-line prompt.
 
-## How to benchmark on the K80
+## How to benchmark across target GPUs (`sm37`, `sm61`, `sm86`, mixed)
 
 The steps — which workflow, which inputs — live in the project's skills and
 [`cicd/README.md`](../cicd/README.md), and change with CI. This section holds only the rules.
 
-- **Study on the host first, then confirm through CI.** The host drives the K80 directly, so
-  code changes, studies and lab runs start there; CI confirms what ships.
-- **Check what else holds the GPUs before a long run.** Other agents share the host.
-- **Compare against the path the change replaces**, on the same model, prompt and context
-  size, run the same way.
-- **Change one variable at a time.** When one setting forces another — `q8_0` KV cache
-  requires FA, so FA off also means an `f16` cache — name the confound next to the numbers.
-- **Report prefill and decode separately.** They stress different paths, and a change can
-  win one and lose the other. [Reading prefill and decode speed in the server
+- **Study on the target GPU host first, then confirm through CI.** Run local `dist/bin/ollama`
+  A/B studies on the target architecture (yielding the card's systemd unit or k3s Deployment with
+  a restore `trap` and pinning `CUDA_VISIBLE_DEVICES`), then confirm what ships via `deploy.yml` /
+  `verify.yml` with `-f runner_label=<sm37|sm61|sm86>`. Keep mixed-GPU pairs
+  (`CUDA_VISIBLE_DEVICES=<uuid0>,<uuid1>`) as manual checks outside normal CI.
+- **Reuse the CI test suite (`cicd/tests/`), not one-off scripts.** Run `pipeline.ts`
+  (`throughput`, `throughput-8k`), `throughput.ts`, and `launches.ts` against
+  `cicd/tests/prompts.yaml` so every benchmark uses the same prompts, produces reusable JSON, and
+  diffs directly against `cicd/reports/releases/`.
+- **Drop ports whose gain is too small to earn their complexity.** Only keep or file ports that
+  deliver a clear, worthwhile speedup or fix an OOM/capability gap; skip marginal single-digit
+  tweaks that add maintenance debt.
+- **Check what else holds the GPUs and run tiers sequentially for clean numbers.** Other agents or
+  serving pods share the hosts, and concurrent runs on one host contend for CPU/RAM (especially
+  hybrid-RAM MoE models).
+- **Compare against the path the change replaces**, on the same model, prompt, and context size,
+  run the same way (`temperature: 0`, fixed `seed`, identical `num_predict` and `num_ctx`).
+- **Change one variable at a time and name every confound.** When one setting forces or accompanies
+  another — `q8_0` KV cache requires FA, `ref/upstream-k80` may auto-enable `draft-mtp` speculative
+  decoding or selective MoE expert offload, or eagerly allocate a multi-GiB `mmproj` buffer — name
+  every confound right next to the numbers.
+- **Report prefill, decode, VRAM, and launches separately.** They stress different paths, and a
+  change can win decode while regressing prefill or VRAM. Report both `/api/ps` and `nvidia-smi`
+  VRAM alongside `GGML_CUDA_LAUNCH_COUNT`. [Reading prefill and decode speed in the server
   log](./server-log-metrics.md) covers where the log's numbers differ from the API's.
-- **Restore every setting you changed** once the run is done.
+- **Restore every setting and yielded service** (systemd `ollama` or k3s Deployment `replicas=1`)
+  once the run is done.
