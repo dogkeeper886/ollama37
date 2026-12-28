@@ -549,6 +549,9 @@ extern "C" {
         GGML_OP_RWKV_WKV7,
         GGML_OP_GATED_DELTA_STEP,
         GGML_OP_FWHT,
+        GGML_OP_QSA_INDEX_SCORE,
+        GGML_OP_QSA_SELECT,
+        GGML_OP_QSA_ATTN,
 
         GGML_OP_UNARY,
 
@@ -2390,6 +2393,38 @@ extern "C" {
             struct ggml_tensor  * signs,
             int32_t               block_size,
             int32_t               inverse);
+
+    // QSA fused indexer score (ollama37 #744):
+    // score[p, t] = (sum_h max(0, dot(held[:, slots[p]], q[:, h, t]))) / sqrt(dim) + mask[p, t].
+    GGML_API struct ggml_tensor * ggml_qsa_index_score(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * held,
+            struct ggml_tensor  * slots,
+            struct ggml_tensor  * q,
+            struct ggml_tensor  * mask);
+
+    // QSA top-k block selection (ollama37 #744):
+    // mask_len == 0: returns I32 [kpool*num_top + kpool - 1, num_tokens] (-1 for invalid/unseen slots).
+    // mask_len >  0: returns F16 [mask_len, num_tokens] (-inf everywhere, 0 at selected cells).
+    GGML_API struct ggml_tensor * ggml_qsa_select(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * top,
+            struct ggml_tensor  * score,
+            struct ggml_tensor  * cells,
+            struct ggml_tensor  * tail,
+            int32_t               mask_len);
+
+    // QSA sparse indexed decode attention for numTokens == 1 (ollama37 #744):
+    // q [D, 1, H] F32, k [D, n_kv, H_kv] F16, v [n_kv, D, H_kv] (permuted_v != 0) or [D, H_kv, n_kv] F16,
+    // idx [n_sel, 1] I32 -> [D, H, 1] F32.
+    GGML_API struct ggml_tensor * ggml_qsa_attn(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * q,
+            struct ggml_tensor  * k,
+            struct ggml_tensor  * v,
+            struct ggml_tensor  * idx,
+            float                 scale,
+            int32_t               permuted_v);
 
     // custom operators
 

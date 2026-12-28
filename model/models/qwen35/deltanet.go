@@ -111,7 +111,12 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	case gdn.SSMQKVZ != nil:
 		qkvz := gdn.SSMQKVZ.Forward(ctx, hiddenStates)
 		qkvMixed = qkvz.View(ctx, 0, qkvDim, qkvz.Stride(1), nSeqTokens, qkvz.Stride(1)*nSeqTokens, nSeqs)
-		z = qkvz.View(ctx, qkvDim*qkvz.Stride(0), headVDim*numVHeads, qkvz.Stride(1), nSeqTokens*nSeqs).Contiguous(ctx)
+		zView := qkvz.View(ctx, qkvDim*qkvz.Stride(0), headVDim*numVHeads, qkvz.Stride(1), nSeqTokens*nSeqs)
+		if nSeqTokens*nSeqs == 1 {
+			z = zView
+		} else {
+			z = zView.Contiguous(ctx)
+		}
 	case gdn.SSMQKV != nil && gdn.SSMQKVGate != nil:
 		qkvMixed = gdn.SSMQKV.Forward(ctx, hiddenStates).Reshape(ctx, qkvDim, nSeqTokens, nSeqs)
 		z = gdn.SSMQKVGate.Forward(ctx, hiddenStates)
@@ -136,8 +141,13 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	switch {
 	case gdn.SSMBetaAlphaCat != nil:
 		ba := gdn.SSMBetaAlphaCat.Forward(ctx, hiddenStates)
-		beta = ba.Slice(ctx, 0, 0, numVHeads, 1).Contiguous(ctx, 1, numVHeads, nSeqTokens, nSeqs)
-		alpha = ba.Slice(ctx, 0, numVHeads, 2*numVHeads, 1).Contiguous(ctx, numVHeads, nSeqTokens, nSeqs)
+		if nSeqTokens*nSeqs == 1 {
+			beta = ba.View(ctx, 0, 1, ba.Stride(0), numVHeads, ba.Stride(0)*numVHeads, 1, ba.Stride(0)*numVHeads, 1)
+			alpha = ba.View(ctx, numVHeads*ba.Stride(0), numVHeads, ba.Stride(0)*numVHeads, 1, ba.Stride(0)*numVHeads, 1)
+		} else {
+			beta = ba.Slice(ctx, 0, 0, numVHeads, 1).Contiguous(ctx, 1, numVHeads, nSeqTokens, nSeqs)
+			alpha = ba.Slice(ctx, 0, numVHeads, 2*numVHeads, 1).Contiguous(ctx, numVHeads, nSeqTokens, nSeqs)
+		}
 	case gdn.SSMBetaAlpha != nil:
 		// Legacy qwen3next path: in_proj_ba packs beta/alpha grouped by K-head.
 		mixedBA := gdn.SSMBetaAlpha.Forward(ctx, hiddenStates)

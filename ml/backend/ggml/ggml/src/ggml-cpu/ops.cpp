@@ -9,6 +9,8 @@
 
 #include <float.h>
 #include <algorithm>
+#include <cmath>
+#include <vector>
 
 // ggml_compute_forward_dup
 
@@ -10667,6 +10669,213 @@ void ggml_compute_forward_fwht(const ggml_compute_params * params, ggml_tensor *
             for (int i = 0; i < block_size; ++i) {
                 dp[i] *= sg[i];
             }
+        }
+    }
+}
+
+void ggml_compute_forward_qsa_index_score(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
+    const struct ggml_tensor * held  = dst->src[0];
+    const struct ggml_tensor * slots = dst->src[1];
+    const struct ggml_tensor * q     = dst->src[2];
+    const struct ggml_tensor * mask  = dst->src[3];
+
+    const int64_t dim        = held->ne[0];
+    const int64_t num_pools  = slots->ne[0];
+    const int64_t heads      = q->ne[1];
+    const int64_t num_tokens = q->ne[2];
+    const float   inv_sqrt_d = 1.0f / sqrtf((float) dim);
+
+    const int32_t * slots_d = (const int32_t *) slots->data;
+    const float   * q_d     = (const float *) q->data;
+    const float   * mask_d  = (const float *) mask->data;
+    float         * dst_d   = (float *) dst->data;
+
+    const int64_t total = num_pools * num_tokens;
+    const int64_t dr    = (total + params->nth - 1) / params->nth;
+    const int64_t ir0   = dr * params->ith;
+    const int64_t ir1   = MIN(ir0 + dr, total);
+
+    for (int64_t idx = ir0; idx < ir1; ++idx) {
+        const int64_t t = idx / num_pools;
+        const int64_t p = idx - t * num_pools;
+        const float m = mask_d[idx];
+        if (std::isinf(m) && m < 0.0f) {
+            dst_d[idx] = m;
+            continue;
+        }
+        const int32_t slot = slots_d[p];
+        const char * k_row = (const char *) held->data + (size_t) slot * held->nb[1];
+        float sum = 0.0f;
+        for (int64_t h = 0; h < heads; ++h) {
+            const float * q_row = q_d + (t * heads + h) * dim;
+            float dot = 0.0f;
+            if (held->type == GGML_TYPE_F16) {
+                const ggml_fp16_t * k16 = (const ggml_fp16_t *) k_row;
+                for (int64_t d = 0; d < dim; ++d) {
+                    dot += GGML_FP16_TO_FP32(k16[d]) * q_row[d];
+                }
+            } else {
+                const float * k32 = (const float *) k_row;
+                for (int64_t d = 0; d < dim; ++d) {
+                    dot += k32[d] * q_row[d];
+                }
+            }
+            if (dot > 0.0f) {
+                sum += dot;
+            }
+        }
+        dst_d[idx] = sum * inv_sqrt_d + m;
+    }
+}
+
+void ggml_compute_forward_qsa_select(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
+    const struct ggml_tensor * top   = dst->src[0];
+    const struct ggml_tensor * score = dst->src[1];
+    const struct ggml_tensor * cells = dst->src[2];
+    const struct ggml_tensor * tail  = dst->src[3];
+
+    const int64_t num_top    = top->ne[0];
+    const int64_t num_tokens = top->ne[1];
+    const int64_t num_pools  = score->ne[0];
+    const int64_t kpool      = cells->ne[0];
+    const int64_t top_stride = top->nb[1] / sizeof(int32_t);
+    const int32_t mask_len   = ggml_get_op_params_i32(dst, 0);
+
+    const int32_t * top_d   = (const int32_t *) top->data;
+    const float   * score_d = (const float *) score->data;
+    const int32_t * cells_d = (const int32_t *) cells->data;
+    const int32_t * tail_d  = (const int32_t *) tail->data;
+
+    const int64_t dt  = (num_tokens + params->nth - 1) / params->nth;
+    const int64_t it0 = dt * params->ith;
+    const int64_t it1 = MIN(it0 + dt, num_tokens);
+
+    if (mask_len == 0) {
+        int32_t * dst_d = (int32_t *) dst->data;
+        const int64_t n_sel = kpool * num_top + (kpool - 1);
+        for (int64_t t = it0; t < it1; ++t) {
+            int32_t * out = dst_d + t * n_sel;
+            for (int64_t j = 0; j < num_top; ++j) {
+                const int32_t p = top_d[t * top_stride + j];
+                const bool live = p >= 0 && p < num_pools && std::isfinite(score_d[t * num_pools + p]);
+                for (int64_t k = 0; k < kpool; ++k) {
+                    out[j * kpool + k] = live ? cells_d[p * kpool + k] : -1;
+                }
+            }
+            for (int64_t k = 0; k < kpool - 1; ++k) {
+                out[num_top * kpool + k] = tail_d[t * (kpool - 1) + k];
+            }
+        }
+    } else {
+        ggml_fp16_t * dst_d = (ggml_fp16_t *) dst->data;
+        const ggml_fp16_t neginf = GGML_FP32_TO_FP16(-INFINITY);
+        const ggml_fp16_t zero   = GGML_FP32_TO_FP16(0.0f);
+        for (int64_t t = it0; t < it1; ++t) {
+            ggml_fp16_t * row = dst_d + t * mask_len;
+            for (int64_t c = 0; c < mask_len; ++c) {
+                row[c] = neginf;
+            }
+            for (int64_t j = 0; j < num_top; ++j) {
+                const int32_t p = top_d[t * top_stride + j];
+                if (p >= 0 && p < num_pools && std::isfinite(score_d[t * num_pools + p])) {
+                    for (int64_t k = 0; k < kpool; ++k) {
+                        const int32_t c = cells_d[p * kpool + k];
+                        if (c >= 0 && c < mask_len) {
+                            row[c] = zero;
+                        }
+                    }
+                }
+            }
+            for (int64_t k = 0; k < kpool - 1; ++k) {
+                const int32_t c = tail_d[t * (kpool - 1) + k];
+                if (c >= 0 && c < mask_len) {
+                    row[c] = zero;
+                }
+            }
+        }
+    }
+}
+
+void ggml_compute_forward_qsa_attn(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
+    const struct ggml_tensor * q   = dst->src[0];
+    const struct ggml_tensor * k   = dst->src[1];
+    const struct ggml_tensor * v   = dst->src[2];
+    const struct ggml_tensor * idx = dst->src[3];
+
+    const int64_t dim        = q->ne[0];
+    const int64_t n_heads    = q->ne[2];
+    const int64_t kv_heads   = k->ne[2];
+    const int64_t r2         = n_heads / kv_heads;
+    const int64_t n_sel      = idx->ne[0];
+    const float   scale      = ggml_get_op_params_f32(dst, 0);
+    const int32_t permuted_v = ggml_get_op_params_i32(dst, 1);
+
+    const int32_t * idx_d = (const int32_t *) idx->data;
+    float         * dst_d = (float *) dst->data;
+
+    const int64_t dh  = (n_heads + params->nth - 1) / params->nth;
+    const int64_t ih0 = dh * params->ith;
+    const int64_t ih1 = MIN(ih0 + dh, n_heads);
+
+    std::vector<float> logits((size_t) n_sel);
+    for (int64_t h = ih0; h < ih1; ++h) {
+        const int64_t kv_h = h / r2;
+        const float * qh = (const float *) ((const char *) q->data + (size_t) h * q->nb[2]);
+        const char  * kh_base = (const char *) k->data + (size_t) kv_h * k->nb[2];
+
+        float max_val = -INFINITY;
+        for (int64_t i = 0; i < n_sel; ++i) {
+            const int32_t cell = idx_d[i];
+            if (cell < 0) {
+                logits[i] = -INFINITY;
+                continue;
+            }
+            const ggml_fp16_t * kc = (const ggml_fp16_t *) (kh_base + (size_t) cell * k->nb[1]);
+            float dot = 0.0f;
+            for (int64_t d = 0; d < dim; ++d) {
+                dot += GGML_FP16_TO_FP32(kc[d]) * qh[d];
+            }
+            const float s = dot * scale;
+            logits[i] = s;
+            if (s > max_val) {
+                max_val = s;
+            }
+        }
+
+        float sum_exp = 0.0f;
+        for (int64_t i = 0; i < n_sel; ++i) {
+            const float v_i = logits[i];
+            const float e = (std::isinf(v_i) && v_i < 0.0f) ? 0.0f : expf(v_i - max_val);
+            logits[i] = e;
+            sum_exp += e;
+        }
+        const float inv_sum = sum_exp > 0.0f ? (1.0f / sum_exp) : 0.0f;
+        for (int64_t i = 0; i < n_sel; ++i) {
+            logits[i] *= inv_sum;
+        }
+
+        float * out_h = dst_d + h * dim;
+        for (int64_t d = 0; d < dim; ++d) {
+            float acc = 0.0f;
+            if (permuted_v) {
+                const ggml_fp16_t * vd = (const ggml_fp16_t *) ((const char *) v->data + (size_t) kv_h * v->nb[2] + (size_t) d * v->nb[1]);
+                for (int64_t i = 0; i < n_sel; ++i) {
+                    const int32_t cell = idx_d[i];
+                    if (cell >= 0) {
+                        acc += GGML_FP16_TO_FP32(vd[cell]) * logits[i];
+                    }
+                }
+            } else {
+                const char * vh_base = (const char *) v->data + (size_t) kv_h * v->nb[1];
+                for (int64_t i = 0; i < n_sel; ++i) {
+                    const int32_t cell = idx_d[i];
+                    if (cell >= 0) {
+                        const ggml_fp16_t * vc = (const ggml_fp16_t *) (vh_base + (size_t) cell * v->nb[2]);
+                        acc += GGML_FP16_TO_FP32(vc[d]) * logits[i];
+                    }
+                }
+            }
+            out_h[d] = acc;
         }
     }
 }

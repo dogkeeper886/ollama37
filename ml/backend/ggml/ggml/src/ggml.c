@@ -1012,6 +1012,9 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "RWKV_WKV7",
     "GATED_DELTA_STEP",
     "FWHT",
+    "QSA_INDEX_SCORE",
+    "QSA_SELECT",
+    "QSA_ATTN",
 
     "UNARY",
 
@@ -1034,7 +1037,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "FILL",
 };
 
-static_assert(GGML_OP_COUNT == 96, "GGML_OP_COUNT != 96");
+static_assert(GGML_OP_COUNT == 99, "GGML_OP_COUNT != 99");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1123,6 +1126,9 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "rwkv_wkv7(r, w, k, v, a, b, s)",
     "gated_delta_step(q, k, v, g, beta, s)",
     "fwht(x)",
+    "qsa_index_score(held, slots, q, mask)",
+    "qsa_select(top, score, cells, tail)",
+    "qsa_attn(q, k, v, idx)",
 
     "unary(x)",
 
@@ -1145,7 +1151,7 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "fill(x, v)",
 };
 
-static_assert(GGML_OP_COUNT == 96, "GGML_OP_COUNT != 96");
+static_assert(GGML_OP_COUNT == 99, "GGML_OP_COUNT != 99");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -5630,6 +5636,79 @@ struct ggml_tensor * ggml_fwht(
     result->op     = GGML_OP_FWHT;
     result->src[0] = a;
     result->src[1] = signs;
+    return result;
+}
+
+struct ggml_tensor * ggml_qsa_index_score(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * held,
+        struct ggml_tensor  * slots,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * mask) {
+    GGML_ASSERT(held->type == GGML_TYPE_F16 || held->type == GGML_TYPE_F32);
+    GGML_ASSERT(slots->type == GGML_TYPE_I32 && q->type == GGML_TYPE_F32 && mask->type == GGML_TYPE_F32);
+    GGML_ASSERT(held->ne[0] == q->ne[0]);
+    GGML_ASSERT(mask->ne[0] == slots->ne[0] && mask->ne[1] == q->ne[2]);
+
+    const int64_t ne[4] = { slots->ne[0], q->ne[2], 1, 1 };
+    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
+    result->op     = GGML_OP_QSA_INDEX_SCORE;
+    result->src[0] = held;
+    result->src[1] = slots;
+    result->src[2] = q;
+    result->src[3] = mask;
+    return result;
+}
+
+struct ggml_tensor * ggml_qsa_select(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * top,
+        struct ggml_tensor  * score,
+        struct ggml_tensor  * cells,
+        struct ggml_tensor  * tail,
+        int32_t               mask_len) {
+    GGML_ASSERT(top->type == GGML_TYPE_I32 && score->type == GGML_TYPE_F32);
+    GGML_ASSERT(cells->type == GGML_TYPE_I32 && tail->type == GGML_TYPE_I32);
+    GGML_ASSERT(top->ne[1] == score->ne[1] && cells->ne[1] == score->ne[0]);
+    GGML_ASSERT(tail->ne[0] == cells->ne[0] - 1 && tail->ne[1] == top->ne[1]);
+
+    struct ggml_tensor * result;
+    if (mask_len == 0) {
+        const int64_t ne[4] = { cells->ne[0] * top->ne[0] + tail->ne[0], top->ne[1], 1, 1 };
+        result = ggml_new_tensor(ctx, GGML_TYPE_I32, 4, ne);
+    } else {
+        const int64_t ne[4] = { mask_len, top->ne[1], 1, 1 };
+        result = ggml_new_tensor(ctx, GGML_TYPE_F16, 4, ne);
+    }
+    ggml_set_op_params_i32(result, 0, mask_len);
+    result->op     = GGML_OP_QSA_SELECT;
+    result->src[0] = top;
+    result->src[1] = score;
+    result->src[2] = cells;
+    result->src[3] = tail;
+    return result;
+}
+
+struct ggml_tensor * ggml_qsa_attn(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * idx,
+        float                 scale,
+        int32_t               permuted_v) {
+    GGML_ASSERT(q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 && idx->type == GGML_TYPE_I32);
+    GGML_ASSERT(q->ne[1] == 1 && q->ne[0] == k->ne[0] && k->ne[2] > 0 && q->ne[2] % k->ne[2] == 0);
+
+    const int64_t ne[4] = { q->ne[0], q->ne[2], 1, 1 };
+    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
+    ggml_set_op_params_f32(result, 0, scale);
+    ggml_set_op_params_i32(result, 1, permuted_v);
+    result->op     = GGML_OP_QSA_ATTN;
+    result->src[0] = q;
+    result->src[1] = k;
+    result->src[2] = v;
+    result->src[3] = idx;
     return result;
 }
 
