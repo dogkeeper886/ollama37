@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama37
+  labels:
+    app.kubernetes.io/name: ollama37
+spec:
+  replicas: 1
+  # Avoid two pods fighting for the same GPU's VRAM during a tag bump.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ollama37
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ollama37
+    spec:
+      containers:
+        - name: ollama37
+          image: dogkeeper886/ollama37:latest
+          ports:
+            - name: http
+              containerPort: 11434
+              protocol: TCP
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:11434"
+            - name: OLLAMA_KV_CACHE_TYPE
+              value: "f16"
+            - name: NVIDIA_DRIVER_CAPABILITIES
+              value: "compute,utility"
+          readinessProbe:
+            httpGet:
+              path: /api/tags
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/tags
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: ollama-data
+              mountPath: /root/.ollama
+            - name: ollama-models
+              mountPath: /root/.ollama/models
+      volumes:
+        - name: ollama-data
+          emptyDir: {}
+        - name: ollama-models
+          hostPath:
+            path: /var/lib/ollama/models
+            type: DirectoryOrCreate

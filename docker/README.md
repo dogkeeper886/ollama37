@@ -111,7 +111,7 @@ A Tesla K80 board holds two GPUs of 12 GB each. Size a model to fit one or more 
 ### Ollama reports 0 GPUs, but `nvidia-smi` works
 
 CUDA needs the UVM device files for memory and kernels, and `nvidia-smi` works without them.
-The host lacks them. Run this on the **host**:
+The host lacks them. Run this on the **host** (and add `/dev/nvidia-uvm` + `/dev/nvidia-uvm-tools` under `devices:` in `docker-compose.yml` if your Docker/NVIDIA toolkit still hides them from CUDA, #459):
 
 ```bash
 nvidia-modprobe -u -c=0

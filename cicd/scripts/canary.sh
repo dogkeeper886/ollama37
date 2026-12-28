@@ -18,7 +18,8 @@ failed=0
 for mode in salad good; do
   npx tsx canary/mock-ollama.ts "$port" "$mode" & mock=$!
   sleep 1
-  env -u OLLAMA37_SERVICE -u OLLAMA37_YIELD_SERVICE -u OLLAMA37_CONTAINER OLLAMA_HOST="http://127.0.0.1:$port" \
+  env -u OLLAMA37_SERVICE -u OLLAMA37_YIELD_SERVICE -u OLLAMA37_CONTAINER \
+    OLLAMA37_NO_START=1 OLLAMA_HOST="http://127.0.0.1:$port" \
     npx tsx models.ts --models canary:mock --output "$out/$mode.json" >/dev/null 2>&1
   kill "$mock" 2>/dev/null; wait "$mock" 2>/dev/null
   verdict=$(jq -r '.results[] | select(.prompt == "short-answer") | .judge.verdict' "$out/$mode.json" 2>/dev/null)

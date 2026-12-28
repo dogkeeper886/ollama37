@@ -172,6 +172,7 @@ in [docker/README.md](docker/README.md#troubleshooting).
 
 - **[docker/README.md](docker/README.md)** — full build system: architecture, build
   commands, configuration, and troubleshooting.
+- **[deploy/k3s/README.md](deploy/k3s/README.md)** — Kubernetes/k3s multi-GPU service deployment (K80 `EndpointSlice` + UUID-pinned GPU overlays) and staged CD rollout.
 - **[AGENTS.md](AGENTS.md)** — behavioral guidelines for coding agents in this repo.
 - **[API reference](docs/api/)** — OpenAI compatibility, errors, streaming, usage, and the
   endpoints in [`docs/openapi.yaml`](docs/openapi.yaml). Includes [Anthropic messages](docs/api/anthropic-messages.mdx)

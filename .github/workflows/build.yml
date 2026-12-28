@@ -12,6 +12,11 @@ on:
         required: false
         default: false
         type: boolean
+      candidate_tag:
+        description: "Optional candidate tag to push to vars.CANDIDATE_REPO (e.g. v2.4.0-rc1) so sm61/sm86 pull the exact build (#743)."
+        required: false
+        default: ""
+        type: string
       runner_label:
         description: "Which host builds. sm37 = Tesla K80 (the builder image is cached there)."
         required: false
@@ -21,19 +26,32 @@ on:
   workflow_call:
     inputs:
       build_image: { required: false, default: false, type: boolean }
+      candidate_tag: { required: false, default: "", type: string }
       runner_label: { required: false, default: "sm37", type: string }
+    outputs:
+      candidate_image:
+        description: "Candidate image tag pushed during build (empty when CANDIDATE_REPO or candidate_tag is unset)"
+        value: ${{ jobs.build.outputs.candidate_image }}
+      candidate_digest:
+        description: "Candidate image digest pushed during build (empty when not pushed)"
+        value: ${{ jobs.build.outputs.candidate_digest }}
 
 jobs:
   build:
     runs-on: [self-hosted, "${{ inputs.runner_label || 'sm37' }}"]
     environment: cicd-1
     timeout-minutes: 120
+    outputs:
+      candidate_image: ${{ steps.build_image.outputs.candidate_image }}
+      candidate_digest: ${{ steps.build_image.outputs.candidate_digest }}
     env:
       OLLAMA37_ROOT: ${{ github.workspace }}
       OLLAMA_VERSION: ${{ vars.OLLAMA_VERSION }}
+      CANDIDATE_IMAGE: ${{ (inputs.candidate_tag != '' && vars.CANDIDATE_REPO != '') && format('{0}:{1}', vars.CANDIDATE_REPO, inputs.candidate_tag) || '' }}
       BUILD: ${{ inputs.build_image && '--build' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/identify-host
       - name: Build image
+        id: build_image
         run: cicd/scripts/build-image.sh $BUILD

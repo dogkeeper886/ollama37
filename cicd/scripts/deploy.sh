@@ -13,6 +13,8 @@
 # Knobs:
 #   OLLAMA37_ROOT       repo root holding docker/ (default: two levels above this script)
 #   OLLAMA37_CONTAINER  default ollama37
+#   OLLAMA37_IMAGE      optional image override for docker compose (e.g. candidate tag)
+#   OLLAMA37_PULL       1 = docker compose pull before recreating on --restart (#743)
 #   OLLAMA_HOST         default http://localhost:11434
 #   COMPOSE_FILE        passed through to docker compose (the runner's .env sets it)
 set -uo pipefail
@@ -25,6 +27,9 @@ ok()   { printf '  ok    %s\n' "$*"; }
 fail() { printf '  FAIL  %s\n' "$*"; failed=1; }
 
 if [ "${1:-}" = "--restart" ]; then
+  if [ "${OLLAMA37_PULL:-}" = "1" ]; then
+    (cd "$ROOT/docker" && docker compose pull) || { echo "deploy: compose pull failed" >&2; exit 1; }
+  fi
   (cd "$ROOT/docker" && docker compose down && docker compose up -d) || { echo "deploy: compose up failed" >&2; exit 1; }
 fi
 

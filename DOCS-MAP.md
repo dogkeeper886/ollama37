@@ -55,6 +55,16 @@
     - model/parsers/parsers.go
     - fs/ggml/ggml.go
     - .agents/skills/test-model-select/SKILL.md
+- path: deploy/k3s/README.md
+  - purpose: Explain Kubernetes/k3s multi-GPU service deployment (base + UUID-pinned overlays + K80 EndpointSlice) and staged CD rollout
+  - stale when: k3s deployment examples are removed
+  - drifts when these change:
+    - deploy/k3s/base
+    - deploy/k3s/overlays
+    - .github/workflows/release.yml
+    - cicd/scripts/gpu-yield.sh
+    - cicd/scripts/judge-up.sh
+    - cicd/runner.env.example
 - path: docker/README.md
   - purpose: Explain how the images are built, configured and repaired
   - stale when: never
