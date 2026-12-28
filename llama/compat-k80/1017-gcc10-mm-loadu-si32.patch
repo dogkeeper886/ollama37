@@ -1,0 +1,19 @@
+diff --git a/ggml/src/ggml-cpu/tiled/tiled-kernel.cpp b/ggml/src/ggml-cpu/tiled/tiled-kernel.cpp
+index 5bf6dc7..91c9af1 100644
+--- a/ggml/src/ggml-cpu/tiled/tiled-kernel.cpp
++++ b/ggml/src/ggml-cpu/tiled/tiled-kernel.cpp
+@@ -8,6 +8,14 @@
+ 
+ #if defined(__AVX512VNNI__) || defined(__AVX2__) || defined(__AVX__)
+ #include <immintrin.h>
++// ollama37: GCC < 11.3 lacks _mm_loadu_si32 in <immintrin.h>.
++#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 11 || (__GNUC__ == 11 && __GNUC_MINOR__ < 3))
++static inline __m128i _mm_loadu_si32(const void * p) {
++    int32_t v;
++    std::memcpy(&v, p, sizeof(v));
++    return _mm_cvtsi32_si128(v);
++}
++#endif
+ #endif
+ 
+ 

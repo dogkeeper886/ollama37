@@ -39,10 +39,10 @@ index 00d1156..81bb3f3 100644
          add_compile_definitions(GGML_CUDA_USE_GRAPHS)
      endif()
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index fbac41f..d6b31ad 100644
+index 99a156d..cd9ac0e 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -4796,6 +4796,10 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -4265,6 +4265,10 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
  
      #ifdef __CUDA_ARCH_LIST__
          features.push_back({ "ARCHS", STRINGIFY(__CUDA_ARCH_LIST__) });

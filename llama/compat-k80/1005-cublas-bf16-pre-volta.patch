@@ -1,8 +1,8 @@
-diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index e59bea4..97659e6 100644
---- a/ggml/src/ggml-cuda/ggml-cuda.cu
-+++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -1762,6 +1762,16 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
+diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
+index 9579d5b..a1fdff6 100644
+--- a/ggml/src/ggml-cuda/mm.cu
++++ b/ggml/src/ggml-cuda/mm.cu
+@@ -465,6 +465,16 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
          }
      }
  
@@ -16,6 +16,6 @@ index e59bea4..97659e6 100644
 +        compute_type = GGML_TYPE_F32;
 +    }
 +
-     constexpr size_t max_src0_convert_size = 512ull * 1024 * 1024;
-     const size_t src0_f32_size = ggml_nelements(src0) * sizeof(float);
- 
+     // if the GEMM writes another type than dst, it writes a temporary tensor that is then converted into dst;
+     // the temporary tensor takes this function again so that the F32 GEMM below is chunked for it as well
+     const ggml_type type_cublas = ggml_cuda_cublas_preferred_type(compute_type, dst->type, cc);

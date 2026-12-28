@@ -1,14 +1,20 @@
 diff --git a/ggml/src/ggml-cuda/fattn-wmma-f16.cu b/ggml/src/ggml-cuda/fattn-wmma-f16.cu
 new file mode 100644
-index 000000000..69d106d5b
+index 0000000..4fbd547
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/fattn-wmma-f16.cu
-@@ -0,0 +1,677 @@
+@@ -0,0 +1,683 @@
 +// Old and deprecated WMMA FlashAttention implementation.
 +// It is still needed for Volta since the memory layout of NVIDIA tensor cores changed with Turing.
 +// Long-term the WMMA code should be replaced with a dedicated Volta implementation.
 +
-+#include "common.cuh"
++#include "common-arch.cuh"
++#include "common-context.cuh"
++#include "common-fastdiv.cuh"
++#include "common-float.cuh"
++#include "common-launch.cuh"
++#include "common-math.cuh"
++#include "common-reduce.cuh"
 +#include "fattn-common.cuh"
 +#include "fattn-wmma-f16.cuh"
 +
@@ -683,13 +689,14 @@ index 000000000..69d106d5b
 +}
 diff --git a/ggml/src/ggml-cuda/fattn-wmma-f16.cuh b/ggml/src/ggml-cuda/fattn-wmma-f16.cuh
 new file mode 100644
-index 000000000..7235f1b77
+index 0000000..684fa21
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/fattn-wmma-f16.cuh
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +#pragma once
 +
-+#include "common.cuh"
++#include "common-arch.cuh"
++#include "common-context.cuh"
 +
 +#if (!defined(GGML_USE_HIP) && __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA) || defined(GGML_USE_MUSA)
 +#define GGML_USE_WMMA_FATTN
@@ -739,18 +746,18 @@ index 000000000..7235f1b77
 +
 +void ggml_cuda_flash_attn_ext_wmma_f16(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
-index 7e717f2a4..528685f78 100644
+index 648892f..d782052 100644
 --- a/ggml/src/ggml-cuda/fattn.cu
 +++ b/ggml/src/ggml-cuda/fattn.cu
-@@ -3,6 +3,7 @@
+@@ -7,6 +7,7 @@
  #include "fattn-mma-f16.cuh"
  #include "fattn-tile.cuh"
  #include "fattn-vec.cuh"
 +#include "fattn-wmma-f16.cuh"
  #include "fattn.cuh"
  
- #if !defined(GGML_USE_MUSA)
-@@ -615,12 +616,6 @@ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_t
+ template <int ncols1>
+@@ -876,12 +877,6 @@ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_t
      vec_case(ctx, dst);
  }
  

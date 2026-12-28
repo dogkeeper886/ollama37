@@ -1,17 +1,17 @@
-diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 7a933f687..2a6a82da7 100644
---- a/ggml/src/ggml-cuda/ggml-cuda.cu
-+++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -35,6 +35,7 @@
- #include "ggml-cuda/im2col.cuh"
- #include "ggml-cuda/internal-ops.cuh"
- #include "ggml-cuda/mmf.cuh"
-+#include "ggml-cuda/mmid-k80.cuh"
- #include "ggml-cuda/mmq.cuh"
- #include "ggml-cuda/mmq-few.cuh"
- #include "ggml-cuda/mmvf.cuh"
-@@ -2389,6 +2390,11 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
-         return false;
+diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
+index 0fab8c5..775bc3a 100644
+--- a/ggml/src/ggml-cuda/mm.cu
++++ b/ggml/src/ggml-cuda/mm.cu
+@@ -6,6 +6,7 @@
+ #include "fusion.cuh"
+ #include "fwht.cuh"
+ #include "getrows.cuh"
++#include "mmid-k80.cuh"
+ #include "mmq-few.cuh"
+ #include "mmvf.cuh"
+ #include "mmvq.cuh"
+@@ -655,6 +656,11 @@ bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int cc) {
+         }
      }
  
 +    // ollama37: the K80 (Kepler) prefill GEMM routes on device and never synchronizes
@@ -19,10 +19,10 @@ index 7a933f687..2a6a82da7 100644
 +        return false;
 +    }
 +
-     if (ggml_cuda_should_use_mmq(src0->type, cc, src1->ne[2], /*n_experts=*/src0->ne[2])) {
+     if (ggml_cuda_should_use_mmq_few(src0, src1, dst->src[2], dst, cc)) {
          return false;
      }
-@@ -2449,6 +2455,13 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -719,6 +725,13 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
              }
          }
  
@@ -38,11 +38,18 @@ index 7a933f687..2a6a82da7 100644
              return false;
 diff --git a/ggml/src/ggml-cuda/mmid-k80.cu b/ggml/src/ggml-cuda/mmid-k80.cu
 new file mode 100644
-index 000000000..2261c4bfe
+index 0000000..99a0ea7
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmid-k80.cu
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,416 @@
 +#include "mmid-k80.cuh"
++#include "common-arch.cuh"
++#include "common-context.cuh"
++#include "common-fastdiv.cuh"
++#include "common-float.cuh"
++#include "common-launch.cuh"
++#include "common-math.cuh"
++#include "common-reduce.cuh"
 +
 +// A block computes MMID_K80_ROWS output rows for up to S (token, expert slot) pairs routed to one expert, S
 +// being 16 or 32 (#609). Each step decodes one 32-value slice of its rows into shared memory and reuses
@@ -453,11 +460,11 @@ index 000000000..2261c4bfe
 +}
 diff --git a/ggml/src/ggml-cuda/mmid-k80.cuh b/ggml/src/ggml-cuda/mmid-k80.cuh
 new file mode 100644
-index 000000000..06aae89bf
+index 0000000..1b62f78
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmid-k80.cuh
 @@ -0,0 +1,8 @@
-+#include "common.cuh"
++#include "common-context.cuh"
 +
 +// MUL_MAT_ID at batch > 1 (prefill) for Kepler (#583). Without dp4a, ggml's path syncs with the host for
 +// the routing and runs each expert as its own dequantize + SGEMM over a handful of tokens. This path routes

@@ -155,7 +155,7 @@ func TestContextShiftPromptLimit(t *testing.T) {
 func TestLlamaServerCompletionSSEParsing(t *testing.T) {
 	// Simulate llama-server SSE streaming response
 	sseLines := []string{
-		`data: {"content":"Hello","stop":false,"timings":{"cache_n":2,"prompt_n":3,"prompt_ms":10.5,"predicted_n":1,"predicted_ms":9.1}}`,
+		`data: {"content":"Hello","stop":false,"error":null,"timings":{"cache_n":2,"prompt_n":3,"prompt_ms":10.5,"predicted_n":1,"predicted_ms":9.1}}`,
 		``,
 		`:`,
 		`data: {"content":" world","stop":false,"timings":{"cache_n":2,"prompt_n":3,"prompt_ms":10.5,"predicted_n":2,"predicted_ms":20.3}}`,
@@ -250,6 +250,105 @@ func TestLlamaServerCompletionSSEParsing(t *testing.T) {
 	}
 	if responses[2].EvalCount != 2 {
 		t.Errorf("EvalCount = %d, want 2", responses[2].EvalCount)
+	}
+}
+
+func TestLlamaServerStreamFailure(t *testing.T) {
+	streams := []struct {
+		name  string
+		path  string
+		chunk string
+	}{
+		{"completion", "/completion", `{"content":"partial","stop":false}`},
+		{"chat", "/v1/chat/completions", `{"choices":[{"delta":{"content":"partial"}}]}`},
+	}
+	cases := []struct {
+		name    string
+		event   string
+		wantErr string
+		cancel  bool
+	}{
+		{"compute failure", `{"error":{"message":"Compute error."}}`, "Compute error.", false},
+		{"string error", `{"error":"grammar stack is empty"}`, "grammar stack is empty", false},
+		{"missing final chunk", "", "llama-server stream ended without a final response", false},
+		{"canceled between events", "", "", true},
+	}
+
+	for _, stream := range streams {
+		for _, tc := range cases {
+			t.Run(stream.name+"/"+tc.name, func(t *testing.T) {
+				streamFinished := make(chan struct{})
+				mux := http.NewServeMux()
+				mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"status":"ok"}`)
+				})
+				mux.HandleFunc(stream.path, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if tc.cancel {
+						// Leave the separator pending so the next Scan must read the body.
+						fmt.Fprintf(w, "data: %s\n", stream.chunk)
+						w.(http.Flusher).Flush()
+						<-streamFinished
+						return
+					}
+					fmt.Fprintf(w, "data: %s\n\n", stream.chunk)
+					if tc.event != "" {
+						fmt.Fprintf(w, "data: %s\n\n", tc.event)
+					}
+				})
+				srv := httptest.NewServer(mux)
+				defer srv.Close()
+				defer close(streamFinished)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+
+				status := &StatusWriter{}
+				status.SetLastError("out of memory")
+				runner := &llamaServerRunner{
+					port:    srv.Listener.Addr().(*net.TCPAddr).Port,
+					cmd:     fakeRunningCmd(),
+					sem:     semaphore.NewWeighted(1),
+					status:  status,
+					options: api.Options{Runner: api.Runner{NumCtx: 2048}},
+				}
+
+				var content []string
+				var done bool
+				collect := func(text string, final bool) {
+					content = append(content, text)
+					done = done || final
+					if tc.cancel {
+						cancel()
+					}
+				}
+				var err error
+				if stream.name == "completion" {
+					err = runner.Completion(ctx, CompletionRequest{Prompt: "test"}, func(cr CompletionResponse) {
+						collect(cr.Content, cr.Done)
+					})
+				} else {
+					err = runner.Chat(ctx, ChatRequest{
+						Messages: []api.Message{{Role: "user", Content: "test"}},
+					}, func(cr ChatResponse) {
+						collect(cr.Message.Content, cr.Done)
+					})
+				}
+				wantErr := tc.wantErr
+				if tc.event != "" {
+					wantErr = "llama-server " + stream.name + " error: " + wantErr
+				}
+				if tc.cancel {
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("error = %v, want context.Canceled", err)
+					}
+				} else if err == nil || err.Error() != wantErr {
+					t.Fatalf("error = %v, want %q", err, wantErr)
+				}
+				if done || !slices.Equal(content, []string{"partial"}) {
+					t.Fatalf("content = %q, done = %t; want partial output without a final callback", content, done)
+				}
+			})
+		}
 	}
 }
 
@@ -887,9 +986,9 @@ func TestLlamaServerCompletionWithMediaUsesRunnerMarker(t *testing.T) {
 
 	opts := api.DefaultOptions()
 	err := runner.Completion(t.Context(), CompletionRequest{
-		Prompt:  "look [img-7] now",
+		Prompt:  "look [img-8] and [img-7] now",
 		Options: &opts,
-		Media:   []MediaData{NewMediaData(7, []byte("media-bytes"))},
+		Media:   []MediaData{NewMediaData(7, []byte("seven")), NewMediaData(8, []byte("eight"))},
 	}, func(cr CompletionResponse) {})
 	if err != nil {
 		t.Fatalf("Completion error: %v", err)
@@ -899,18 +998,20 @@ func TestLlamaServerCompletionWithMediaUsesRunnerMarker(t *testing.T) {
 	if !ok {
 		t.Fatalf("prompt = %T, want multimodal prompt object", capturedReq.Prompt)
 	}
-	if got, want := promptObj["prompt_string"], "look "+mediaMarker+" now"; got != want {
+	if got, want := promptObj["prompt_string"], "look "+mediaMarker+" and "+mediaMarker+" now"; got != want {
 		t.Fatalf("prompt_string = %q, want %q", got, want)
 	}
 	data, ok := promptObj["multimodal_data"].([]any)
 	if !ok {
 		t.Fatalf("multimodal_data = %T, want array", promptObj["multimodal_data"])
 	}
-	if len(data) != 1 {
-		t.Fatalf("multimodal_data len = %d, want 1", len(data))
+	if len(data) != 2 {
+		t.Fatalf("multimodal_data len = %d, want 2", len(data))
 	}
-	if got, want := data[0], base64.StdEncoding.EncodeToString([]byte("media-bytes")); got != want {
-		t.Fatalf("multimodal_data[0] = %q, want %q", got, want)
+	for i, media := range []string{"eight", "seven"} {
+		if got, want := data[i], base64.StdEncoding.EncodeToString([]byte(media)); got != want {
+			t.Fatalf("multimodal_data[%d] = %q, want %q", i, got, want)
+		}
 	}
 }
 
@@ -1586,7 +1687,7 @@ func TestLlamaServerCompletionBOSOwnership(t *testing.T) {
 	}
 }
 
-func TestQwenVLServerArgs(t *testing.T) {
+func TestImageTokenServerArgs(t *testing.T) {
 	tests := []struct {
 		name string
 		arch string
@@ -1613,6 +1714,11 @@ func TestQwenVLServerArgs(t *testing.T) {
 			want: []string{"--image-min-tokens", "1024"},
 		},
 		{
+			name: "embeddinggemma-2",
+			arch: "gemma-embedding2",
+			want: []string{"--image-min-tokens", "280", "--image-max-tokens", "280"},
+		},
+		{
 			name: "other model",
 			arch: "llama",
 			want: nil,
@@ -1621,8 +1727,8 @@ func TestQwenVLServerArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := qwenVLServerArgs(tt.arch); !slices.Equal(got, tt.want) {
-				t.Fatalf("qwenVLServerArgs(%q) = %v, want %v", tt.arch, got, tt.want)
+			if got := imageTokenServerArgs(tt.arch); !slices.Equal(got, tt.want) {
+				t.Fatalf("imageTokenServerArgs(%q) = %v, want %v", tt.arch, got, tt.want)
 			}
 		})
 	}
@@ -4321,5 +4427,37 @@ func TestAppendMMProjArgsKeplerCap(t *testing.T) {
 	wantVL := []string{"base", "--mmproj", "mmproj.gguf", "--image-max-tokens", "1024"}
 	if !slices.Equal(gotVL, wantVL) {
 		t.Fatalf("appendMMProjArgs(k80 qwen3vl) = %v, want %v", gotVL, wantVL)
+	}
+}
+
+func TestLlamaServerPreservesNestedToolHistory(t *testing.T) {
+	for _, arguments := range []string{`{"query":"example"}`, `{"box":{"z":1,"a":2},"rows":[{"y":3,"b":4}]}`} {
+		t.Run(arguments, func(t *testing.T) {
+			var args api.ToolCallFunctionArguments
+			if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+				t.Fatal(err)
+			}
+			m, err := llamaServerChatMessage(Message{Role: "assistant", ToolCalls: []api.ToolCall{{ID: "one", Function: api.ToolCallFunction{Name: "edit", Arguments: args}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := m["tool_calls"].([]llamaServerChatToolCall)
+			if len(got) != 1 || got[0].Function.Arguments != arguments {
+				t.Fatalf("prepared tool history = %#v, want %s", got, arguments)
+			}
+		})
+	}
+}
+
+func TestLlamaServerRejectsMediaWithTokenizedPrompt(t *testing.T) {
+	runner, _, generated := noShiftTestServer(t, 3)
+	opts := api.DefaultOptions()
+	err := runner.Completion(t.Context(), CompletionRequest{
+		Prompt: "[img-0] describe", Options: &opts, Shift: false,
+		Media: []MediaData{NewMediaData(0, []byte("image"))},
+	}, func(CompletionResponse) {})
+	var status api.StatusError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest || *generated {
+		t.Fatalf("generated %v, error %v", *generated, err)
 	}
 }

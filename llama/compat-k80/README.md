@@ -1,7 +1,7 @@
 # llama/compat-k80 — fork-owned K80 patch series
 
 Ordered `*.patch` set restoring Tesla K80 (compute 3.7) support on top of the
-pinned llama.cpp (`LLAMA_CPP_VERSION`, currently `b12973`). Applied by
+pinned llama.cpp (`LLAMA_CPP_VERSION`, currently `b13665`). Applied by
 `llama/compat-k80/compat-k80.cmake` **after** upstream's `llama/compat/`
 patches via the FetchContent `PATCH_COMMAND` chain in `llama/server`.
 
@@ -27,7 +27,11 @@ CMake-gated off and filed as an issue, keeping the K80 build green.
 | 1010 | `1010-mmvf-k80.patch` | same cluster | `mmvf-k80` F16 dense mat-vec + `kqv_k80` decode-attention helper + `ggml_cuda_k80_attn_per_token` (2-4-token) |
 | 1011 | `1011-dequantize-q4k-k80.patch` | #585 | `dequantize_block_q4_K_k80` (one-PRMT-per-value row dequant) + its selection in the F32 cuBLAS prefill path (`ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>` branch) |
 | 1012 | `1012-fattn-k80-prefill.patch` | #385 line | K80 dense-prefill FA dispatch: WMMA-F16 selection branch + launch case + `BEST_FATTN_KERNEL_WMMA_F16` enum + alloc-size case; self-sufficient (forward-declares the WMMA entry so numeric apply order holds; 1013 swaps the decl for the header include) |
-| 1013 | `1013-fattn-wmma-f16.patch` | #385 line | Volta WMMA FA kernel `fattn-wmma-f16.cu/.cuh` (677+51 lines) restored onto b12973's restructured `fattn_kernel_t` ABI; `GGML_PREC_DEFAULT`→`GGML_PREC_UNDEFINED` (b12973 rename); gate = exactly-Volta (`ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_VOLTA`) — inert on K80 (sm_37) by design, restores FA speed on sm_70 cards in the 470 datacenter sweep |
+| 1013 | `1013-fattn-wmma-f16.patch` | #385 line | Volta WMMA FA kernel `fattn-wmma-f16.cu/.cuh` (677+51 lines) restored onto b13665's restructured `fattn_kernel_t` ABI; `GGML_PREC_DEFAULT`→`GGML_PREC_UNDEFINED` (b12973 rename); gate = exactly-Volta (`ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_VOLTA`) — inert on K80 (sm_37) by design, restores FA speed on sm_70 cards in the 470 datacenter sweep |
+| 1014 | `1014-vmad-dp4a-fallback.patch` | #522 | Kepler `vmad.s32.s32.s32` fallback in `ggml_cuda_dp4a` (`common-math.cuh`) |
+| 1015 | `1015-cuda-launch-count.patch` | #660 | `GGML_CUDA_LAUNCH_COUNT` dispatch counter in `ggml-cuda.cu` / `graph.cuh` |
+| 1016 | `1016-k80-iq4nl-and-fp32-5to8.patch` | #712-era | K80 `IQ4_NL` + FP32 5-8 batch support in `mmid-k80.cu` / `mmvq-k80.cu` |
+| 1017 | `1017-gcc10-mm-loadu-si32.patch` | sync (b13665) | Inline `_mm_loadu_si32` fallback for GCC < 11.3 in `ggml-cpu/tiled/tiled-kernel.cpp` |
 
 The perf kernels (1008-1011) and the FA dispatch/WMMA port (1012-1013) are
 now patches — see the Patches table. Verification: 2026-12-06, see

@@ -1,10 +1,11 @@
 diff --git a/ggml/src/ggml-cuda/clock-k80.cu b/ggml/src/ggml-cuda/clock-k80.cu
 new file mode 100644
-index 0000000..d1f3a11
+index 0000000..e65d3a1
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/clock-k80.cu
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +#include "clock-k80.cuh"
++#include "common-arch.cuh"
 +
 +#include <mutex>
 +
@@ -74,26 +75,24 @@ index 0000000..d1f3a11
 +    CUDA_CHECK(cudaEventDestroy(ctx.k80_fill_event));
 +    CUDA_CHECK(cudaFreeHost(ctx.k80_fill_flag));
 +}
-\ No newline at end of file
 diff --git a/ggml/src/ggml-cuda/clock-k80.cuh b/ggml/src/ggml-cuda/clock-k80.cuh
 new file mode 100644
-index 0000000..ebbedf4
+index 0000000..be516cd
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/clock-k80.cuh
 @@ -0,0 +1,7 @@
 +#pragma once
 +
-+#include "common.cuh"
++#include "common-context.cuh"
 +
 +void ggml_cuda_k80_clock_fill(ggml_backend_cuda_context & ctx);
 +
 +void ggml_cuda_k80_clock_free(ggml_backend_cuda_context & ctx);
-\ No newline at end of file
-diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 08b0d07..46726b6 100644
---- a/ggml/src/ggml-cuda/common.cuh
-+++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1444,6 +1444,12 @@ struct ggml_backend_cuda_context {
+diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
+index 1ebd9b6..7575137 100644
+--- a/ggml/src/ggml-cuda/common-context.cuh
++++ b/ggml/src/ggml-cuda/common-context.cuh
+@@ -186,6 +186,12 @@ struct ggml_backend_cuda_context {
      std::string name;
      cudaEvent_t copy_event = nullptr;
  
@@ -107,10 +106,10 @@ index 08b0d07..46726b6 100644
      cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
      void * cublas_workspaces[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index fbac41f..8496432 100644
+index 42f6645..49c23b7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -12,6 +12,7 @@
+@@ -14,6 +14,7 @@
  #include "ggml-cuda/argsort.cuh"
  #include "ggml-cuda/batch-copy.cuh"
  #include "ggml-cuda/binbcast.cuh"
@@ -118,7 +117,7 @@ index fbac41f..8496432 100644
  #include "ggml-cuda/clamp.cuh"
  #include "ggml-cuda/col2im-1d.cuh"
  #include "ggml-cuda/concat.cuh"
-@@ -996,6 +997,8 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -1026,6 +1027,8 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
      std::unique_lock<std::mutex> lock(ggml_cuda_lock);
      ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
  
@@ -127,7 +126,7 @@ index fbac41f..8496432 100644
      if (copy_event != nullptr) {
          CUDA_CHECK(cudaEventDestroy(copy_event));
      }
-@@ -3531,6 +3534,9 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -2949,6 +2952,9 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
  
      ggml_cuda_set_device(cuda_ctx->device);
  

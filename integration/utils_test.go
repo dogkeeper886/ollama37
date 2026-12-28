@@ -418,15 +418,30 @@ func logThinkingOnFailure(t *testing.T) func(string) {
 	}
 }
 
+// defaultNumPredict bounds requests that do not set num_predict, so thinking loops fail instead of generating to the context limit.
+const defaultNumPredict = 8192
+
 func DoGenerate(ctx context.Context, t *testing.T, client *api.Client, genReq api.GenerateRequest, anyResp []string, initialTimeout, streamTimeout time.Duration) []int {
+	capped := false
+	if _, set := genReq.Options["num_predict"]; !set {
+		capped = true
+		if genReq.Options == nil {
+			genReq.Options = map[string]any{}
+		}
+		genReq.Options["num_predict"] = defaultNumPredict
+	}
 	thinking := logThinkingOnFailure(t)
 	stallTimer := time.NewTimer(initialTimeout)
 	var buf bytes.Buffer
 	var context []int
+	var doneReason string
 	fn := func(response api.GenerateResponse) error {
 		// fmt.Print(".")
 		thinking(response.Thinking)
 		buf.Write([]byte(response.Response))
+		if response.Done {
+			doneReason = response.DoneReason
+		}
 		if !stallTimer.Reset(streamTimeout) {
 			return errors.New("stall was detected while streaming response, aborting")
 		}
@@ -449,6 +464,9 @@ func DoGenerate(ctx context.Context, t *testing.T, client *api.Client, genReq ap
 	verify := func() {
 		// Verify the response contains the expected data
 		response = buf.String()
+		if capped && doneReason == "length" {
+			t.Fatalf("%s: never stopped and hit the default num_predict cap of %d tokens (done_reason %q) in %s request prompt %s", genReq.Model, defaultNumPredict, doneReason, response, genReq.Prompt)
+		}
 		if !containsExpectedResponse(response, anyResp) {
 			t.Fatalf("%s: none of %v found in %s", genReq.Model, anyResp, response)
 		}
@@ -561,15 +579,27 @@ func summarizeMessages(msgs []api.Message) string {
 }
 
 func DoChat(ctx context.Context, t *testing.T, client *api.Client, req api.ChatRequest, anyResp []string, initialTimeout, streamTimeout time.Duration) *api.Message {
+	capped := false
+	if _, set := req.Options["num_predict"]; !set {
+		capped = true
+		if req.Options == nil {
+			req.Options = map[string]any{}
+		}
+		req.Options["num_predict"] = defaultNumPredict
+	}
 	thinking := logThinkingOnFailure(t)
 	stallTimer := time.NewTimer(initialTimeout)
 	var buf bytes.Buffer
 	role := "assistant"
+	var doneReason string
 	fn := func(response api.ChatResponse) error {
 		// fmt.Print(".")
 		thinking(response.Message.Thinking)
 		role = response.Message.Role
 		buf.Write([]byte(response.Message.Content))
+		if response.Done {
+			doneReason = response.DoneReason
+		}
 		if !stallTimer.Reset(streamTimeout) {
 			return errors.New("stall was detected while streaming response, aborting")
 		}
@@ -589,6 +619,9 @@ func DoChat(ctx context.Context, t *testing.T, client *api.Client, req api.ChatR
 	verify := func() {
 		// Verify the response contains the expected data
 		response = buf.String()
+		if capped && doneReason == "length" {
+			t.Fatalf("%s: never stopped and hit the default num_predict cap of %d tokens (done_reason %q) in %q -- request was:%s", req.Model, defaultNumPredict, doneReason, response, summarizeMessages(req.Messages))
+		}
 		if !containsExpectedResponse(response, anyResp) {
 			t.Fatalf("%s: none of %v found in \"%s\" -- request was:%s", req.Model, anyResp, response, summarizeMessages(req.Messages))
 		}
@@ -684,10 +717,19 @@ func skipIfMLXUnsupported(t *testing.T, err error) {
 		return
 	}
 	targetGOOS, targetGOARCH := targetPlatform()
-	if targetGOOS == "darwin" && targetGOARCH == "arm64" {
-		return
+	if mlxUnsupported(err.Error(), targetGOOS, targetGOARCH, os.Getenv("OLLAMA_TEST_HOST_NVIDIA")) {
+		t.Skipf("MLX not available on target %s/%s (runner %s/%s): %v", targetGOOS, targetGOARCH, runtime.GOOS, runtime.GOARCH, err)
 	}
-	msg := err.Error()
+}
+
+func mlxUnsupported(msg, goos, goarch, nvidia string) bool {
+	if (goos == "darwin" && goarch == "arm64") || strings.Contains(msg, "panic:") {
+		return false
+	}
+	// A broken driver can hide a GPU. Require independent hardware evidence.
+	if strings.Contains(msg, "MLX CUDA initialization failed: no CUDA device available") {
+		return goos == "windows" && nvidia == "absent"
+	}
 	for _, s := range []string{
 		"MLX not available:",
 		"failed to load MLX dynamic library",
@@ -696,7 +738,34 @@ func skipIfMLXUnsupported(t *testing.T, err error) {
 		"MLX is not supported on",
 	} {
 		if strings.Contains(msg, s) {
-			t.Skipf("MLX not available on target %s/%s (runner %s/%s): %v", targetGOOS, targetGOARCH, runtime.GOOS, runtime.GOARCH, err)
+			return true
+		}
+	}
+	return false
+}
+
+func TestMLXUnsupported(t *testing.T) {
+	const missing = "mlx runner failed: Error: MLX CUDA initialization failed: no CUDA device available"
+	const noLibrary = "MLX not available: failed to load MLX dynamic library"
+
+	for _, tc := range []struct {
+		goos, arch, nvidia, msg string
+		skip                    bool
+	}{
+		{"windows", "amd64", "absent", missing, true},
+		{"windows", "amd64", "present", missing, false},
+		{"windows", "amd64", "", missing, false},
+		{"windows", "amd64", "unknown", missing, false},
+		{"linux", "amd64", "absent", missing, false},
+		{"darwin", "arm64", "absent", noLibrary, false},
+		{"windows", "amd64", "absent", "panic: mlx: string pointer is null", false},
+		{"windows", "amd64", "absent", "panic: " + missing, false},
+		{"windows", "amd64", "absent", "CUDA driver version is insufficient for CUDA runtime version", false},
+		{"windows", "amd64", "absent", "MLX CUDA initialization failed: CUDA device sm_61 is not supported", false},
+		{"windows", "amd64", "", noLibrary, true},
+	} {
+		if got := mlxUnsupported(tc.msg, tc.goos, tc.arch, tc.nvidia); got != tc.skip {
+			t.Errorf("%s/%s NVIDIA=%q: %q: skip = %v, want %v", tc.goos, tc.arch, tc.nvidia, tc.msg, got, tc.skip)
 		}
 	}
 }

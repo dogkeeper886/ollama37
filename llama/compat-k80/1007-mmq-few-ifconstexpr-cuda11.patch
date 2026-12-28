@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
-index 632ce4b..7145df2 100644
+index edbe7db..78a74c9 100644
 --- a/ggml/src/ggml-cuda/mmq-few.cu
 +++ b/ggml/src/ggml-cuda/mmq-few.cu
-@@ -675,7 +675,10 @@ static __global__ void mul_mat_q_few(
+@@ -805,7 +805,10 @@ static __global__ void mul_mat_q_few(
              if (ncopies % warp_size == 0 || c < ncopies) {
                  const int row = min(row0 + i, nrows_x - 1);
                  const char * src = x + int64_t(row)*stride_row_x + int64_t(iu0)*unit_size;

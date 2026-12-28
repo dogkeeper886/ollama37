@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-cuda/convert.cu b/ggml/src/ggml-cuda/convert.cu
-index 4d8bb792d..d24ad718b 100644
+index f486d27..e2d436f 100644
 --- a/ggml/src/ggml-cuda/convert.cu
 +++ b/ggml/src/ggml-cuda/convert.cu
-@@ -168,6 +168,36 @@ static __global__ void dequantize_block_q4_K(const void * __restrict__ vx, dst_t
+@@ -175,6 +175,36 @@ static __global__ void dequantize_block_q4_K(const void * __restrict__ vx, dst_t
      dequantize_q4_K(vx, i, yy + i*QK_K, threadIdx.x);
  }
  
@@ -39,7 +39,7 @@ index 4d8bb792d..d24ad718b 100644
  template<typename dst_t>
  static __global__ void dequantize_block_q5_K(const void * __restrict__ vx, dst_t * __restrict__ yy) {
      const int64_t i = blockIdx.x;
-@@ -337,6 +367,11 @@ static void dequantize_row_q4_K_cuda(const void * vx, dst_t * y, const int64_t k
+@@ -344,6 +374,11 @@ static void dequantize_row_q4_K_cuda(const void * vx, dst_t * y, const int64_t k
      dequantize_block_q4_K<<<nb, 32, 0, stream>>>(vx, y);
  }
  
@@ -52,7 +52,7 @@ index 4d8bb792d..d24ad718b 100644
  static void dequantize_row_q5_K_cuda(const void * vx, dst_t * y, const int64_t k, cudaStream_t stream) {
      const int nb = k / QK_K;
 diff --git a/ggml/src/ggml-cuda/convert.cuh b/ggml/src/ggml-cuda/convert.cuh
-index 53bdb86d4..a6c935d95 100644
+index 69a385e..8bd7525 100644
 --- a/ggml/src/ggml-cuda/convert.cuh
 +++ b/ggml/src/ggml-cuda/convert.cuh
 @@ -16,6 +16,9 @@ to_bf16_cuda_t ggml_get_to_bf16_cuda(ggml_type type);
@@ -65,11 +65,11 @@ index 53bdb86d4..a6c935d95 100644
  // TODO more general support for non-contiguous inputs
  
  template<typename T>
-diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index e505a362b..a83d3b5f5 100644
---- a/ggml/src/ggml-cuda/ggml-cuda.cu
-+++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -1973,7 +1973,13 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
+index ffcdbb4..47aa82a 100644
+--- a/ggml/src/ggml-cuda/mm.cu
++++ b/ggml/src/ggml-cuda/mm.cu
+@@ -152,7 +152,13 @@ static bool ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
          src0_alloc.alloc(ggml_nelements(src0));
  
          if (ggml_is_contiguously_allocated(src0)) {

@@ -1,14 +1,14 @@
 diff --git a/ggml/src/ggml-cuda/mmid-k80.cu b/ggml/src/ggml-cuda/mmid-k80.cu
-index 2261c4b..bd487fe 100644
+index 99a0ea7..0b7ac4e 100644
 --- a/ggml/src/ggml-cuda/mmid-k80.cu
 +++ b/ggml/src/ggml-cuda/mmid-k80.cu
 @@ -1,4 +1,5 @@
  #include "mmid-k80.cuh"
 +#include "mmvq-k80.cuh"
- 
- // A block computes MMID_K80_ROWS output rows for up to S (token, expert slot) pairs routed to one expert, S
- // being 16 or 32 (#609). Each step decodes one 32-value slice of its rows into shared memory and reuses
-@@ -210,6 +211,35 @@ template <> struct mmid_k80_raw<GGML_TYPE_Q8_0> {
+ #include "common-arch.cuh"
+ #include "common-context.cuh"
+ #include "common-fastdiv.cuh"
+@@ -217,6 +218,35 @@ template <> struct mmid_k80_raw<GGML_TYPE_Q8_0> {
      }
  };
  
@@ -44,7 +44,7 @@ index 2261c4b..bd487fe 100644
  // One tile of up to S slots, computing 4*SJ of them: a tile with few slots skips the FMAs of the empty ones (#628).
  template <ggml_type type, int S, int SJ>
  static __device__ __forceinline__ void mmid_k80_tile_gemm(
-@@ -332,13 +362,14 @@ static int mmid_k80_min_tokens(const ggml_type type) {
+@@ -339,13 +369,14 @@ static int mmid_k80_min_tokens(const ggml_type type) {
          case GGML_TYPE_Q6_K: return 128;
          case GGML_TYPE_Q5_1: return 64;
          case GGML_TYPE_Q8_0: return 64;
@@ -61,7 +61,7 @@ index 2261c4b..bd487fe 100644
  }
  
  bool ggml_cuda_should_use_mmid_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, int cc) {
-@@ -401,6 +432,7 @@ void ggml_cuda_mul_mat_id_k80(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -408,6 +439,7 @@ void ggml_cuda_mul_mat_id_k80(ggml_backend_cuda_context & ctx, const ggml_tensor
          case GGML_TYPE_Q6_K: MMID_K80_GEMM_S(GGML_TYPE_Q6_K); break;
          case GGML_TYPE_Q5_1: MMID_K80_GEMM_S(GGML_TYPE_Q5_1); break;
          case GGML_TYPE_Q8_0: MMID_K80_GEMM_S(GGML_TYPE_Q8_0); break;
@@ -70,10 +70,10 @@ index 2261c4b..bd487fe 100644
      }
  #undef MMID_K80_GEMM_S
 diff --git a/ggml/src/ggml-cuda/mmvq-k80.cu b/ggml/src/ggml-cuda/mmvq-k80.cu
-index 0a5bcbc..997d7fc 100644
+index 8421f68..ae59a61 100644
 --- a/ggml/src/ggml-cuda/mmvq-k80.cu
 +++ b/ggml/src/ggml-cuda/mmvq-k80.cu
-@@ -439,8 +439,78 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_mxfp
+@@ -446,8 +446,78 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_mxfp
      }
  }
  
@@ -153,7 +153,7 @@ index 0a5bcbc..997d7fc 100644
  }
  
  bool ggml_cuda_should_use_mmvq_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
-@@ -490,6 +560,10 @@ static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -497,6 +567,10 @@ static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor *
          const int rows_per_block = MMVQ_K80_Q8_0_ROWS*MMVQ_K80_WARPS;
          mmvq_k80_q8_0<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
              (const char *) src0->data, y, dst, ncols, nrows, src0->nb[1], ch);
@@ -164,7 +164,7 @@ index 0a5bcbc..997d7fc 100644
      } else if (src0->type == GGML_TYPE_Q6_K) {
          const int rows_per_block = MMVQ_K80_Q6_K_ROWS*MMVQ_K80_WARPS;
          mmvq_k80_q6_K<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
-@@ -791,7 +865,7 @@ bool ggml_cuda_should_use_mmvq_k80_ny(const ggml_tensor * src0, const ggml_tenso
+@@ -798,7 +872,7 @@ bool ggml_cuda_should_use_mmvq_k80_ny(const ggml_tensor * src0, const ggml_tenso
      return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
          && (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K)
          && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
@@ -173,7 +173,7 @@ index 0a5bcbc..997d7fc 100644
          && src0->ne[2] == 1 && src0->ne[3] == 1 && src0->ne[0] % QK_K == 0
          && ggml_is_contiguous(src0) && src1->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float)
          && (src0->type != GGML_TYPE_Q4_K || (uintptr_t) src0->data % 16 == 0); // the q4_K step reads src0 as uint4
-@@ -853,13 +927,20 @@ void ggml_cuda_mul_mat_vec_q_k80_ny(ggml_backend_cuda_context & ctx, const ggml_
+@@ -860,13 +934,20 @@ void ggml_cuda_mul_mat_vec_q_k80_ny(ggml_backend_cuda_context & ctx, const ggml_
          y = ys.get();
          y_stride = ncols;
      }
@@ -202,11 +202,11 @@ index 0a5bcbc..997d7fc 100644
 -    CUDA_CHECK(cudaGetLastError());
  }
 diff --git a/ggml/src/ggml-cuda/mmvq-k80.cuh b/ggml/src/ggml-cuda/mmvq-k80.cuh
-index e89db2e..ca4edbe 100644
+index 2df5795..d509bed 100644
 --- a/ggml/src/ggml-cuda/mmvq-k80.cuh
 +++ b/ggml/src/ggml-cuda/mmvq-k80.cuh
 @@ -1,6 +1,17 @@
- #include "common.cuh"
+ #include "common-context.cuh"
  
 -// Batch-1 q4_K (#563), q6_K (#567), and q5_1, q8_0 and MXFP4 (#580) mat-vec for Kepler. Kepler has no dp4a and
 +// IQ4_NL's 16 values (kvalues_iq4nl) plus 128, as the bytes of 4 words. For the 4 indices in the low 16 bits of

@@ -1,10 +1,10 @@
 diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
-index f19ed62..31b8236 100644
+index 2460f38..5d14382 100644
 --- a/ggml/src/ggml-cuda/fattn.cu
 +++ b/ggml/src/ggml-cuda/fattn.cu
-@@ -788,8 +788,15 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
-     // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
-     const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+@@ -948,6 +948,13 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+ 
+     const int cc = ggml_cuda_info().devices[device].cc;
  
 +    // ollama37 (#385): MMA_F16 FA uses movmatrix.sync.aligned (CUDA 11.8+). On cc >= 750
 +    // with CUDA < 11.8 the kernel emits NaN. Restrict to Volta-only or CUDA >= 11.8.
@@ -13,13 +13,42 @@ index f19ed62..31b8236 100644
 +        mma_f16_ok = false;
 +    }
 +
+     switch (K->ne[0]) {
+         case  40:
+         case  64:
+@@ -1013,11 +1020,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+             return BEST_FATTN_KERNEL_VEC;
+         }
+         // before Turing and on AMD the mma kernel does not read K/V through kv_rows
+-        if (kv_rows && !turing_mma_available(cc)) {
++        if (kv_rows && !(turing_mma_available(cc) && mma_f16_ok)) {
+             return BEST_FATTN_KERNEL_TILE;
+         }
+         // tensor cores are only faster for sufficiently large matrices, from 64 columns, grouped Q heads count as columns
+-        if (volta_mma_available(cc) || turing_mma_available(cc)) {
++        if ((volta_mma_available(cc) || turing_mma_available(cc)) && mma_f16_ok) {
+             return Q->ne[1]*ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst) >= 64 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_TILE;
+         }
+     }
+@@ -1043,7 +1050,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+ 
+     // without a bias only the MMA and vec kernels read K/V through kv_rows
+     if (kv_rows) {
+-        if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask)) {
++        if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mma_f16_ok && mask)) {
+             return BEST_FATTN_KERNEL_NONE;
+         }
+         float logit_softcap = 0.0f;
+@@ -1071,7 +1078,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     const bool can_use_vector_kernel = !bias_indexed && Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+ 
      // If Turing tensor cores are available, use them:
 -    if (turing_mma_available(cc)) {
 +    if (turing_mma_available(cc) && mma_f16_ok) {
          if (can_use_vector_kernel) {
-             if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
-                 // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4
-@@ -823,7 +830,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+             const bool quantized = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
+ 
+@@ -1108,7 +1115,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
      // the tile kernel for DKQ=576 only has the ncols2 = 4 and 16 variants
      const best_fattn_kernel tile_kernel = Q->ne[0] == 576 && gqa_ratio % 4 != 0 ? BEST_FATTN_KERNEL_NONE : BEST_FATTN_KERNEL_TILE;
  
@@ -28,7 +57,7 @@ index f19ed62..31b8236 100644
          if (can_use_vector_kernel && Q->ne[1] * ncols2 <= 2) {
              return BEST_FATTN_KERNEL_VEC;
          }
-@@ -834,12 +841,12 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+@@ -1119,7 +1126,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
      }
  
      // On CDNA, the sparse MMA kernel is used for DKQ=576 regardless of the head size heuristics.
@@ -37,13 +66,16 @@ index f19ed62..31b8236 100644
          return BEST_FATTN_KERNEL_MMA_F16;
      }
  
+@@ -1138,7 +1145,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+ #endif // GGML_USE_HIP
+ 
      // AMD MFMA needs a certain minimum batch size to outscale the tile kernel for large head sizes.
 -    if (amd_mfma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
 +    if (amd_mfma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72 && mma_f16_ok) {
          if ((Q->ne[0] <= 64 && Q->ne[1] * ncols2 > 8)) {
              return BEST_FATTN_KERNEL_MMA_F16;
          }
-@@ -855,14 +862,14 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+@@ -1154,14 +1161,14 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
      }
  
      // AMD WMMA is faster than the tile kernel if the wide tiles with high arithmetic intensity can be utilized.

@@ -1,5 +1,5 @@
 diff --git a/ggml/src/CMakeLists.txt b/ggml/src/CMakeLists.txt
-index fe001a0..27218b2 100644
+index 20de5a8..8d3e10d 100644
 --- a/ggml/src/CMakeLists.txt
 +++ b/ggml/src/CMakeLists.txt
 @@ -506,17 +506,41 @@ if (GGML_CPU_ALL_VARIANTS)

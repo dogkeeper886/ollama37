@@ -1,16 +1,16 @@
-diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 2a6a82da7..e505a362b 100644
---- a/ggml/src/ggml-cuda/ggml-cuda.cu
-+++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -39,6 +39,7 @@
- #include "ggml-cuda/mmq.cuh"
- #include "ggml-cuda/mmq-few.cuh"
- #include "ggml-cuda/mmvf.cuh"
-+#include "ggml-cuda/mmvf-k80.cuh"
- #include "ggml-cuda/mmvq.cuh"
- #include "ggml-cuda/mmvq-k80.cuh"
- #include "ggml-cuda/norm.cuh"
-@@ -2272,6 +2273,35 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
+diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
+index 775bc3a..ffcdbb4 100644
+--- a/ggml/src/ggml-cuda/mm.cu
++++ b/ggml/src/ggml-cuda/mm.cu
+@@ -9,6 +9,7 @@
+ #include "mmid-k80.cuh"
+ #include "mmq-few.cuh"
+ #include "mmvf.cuh"
++#include "mmvf-k80.cuh"
+ #include "mmvq.cuh"
+ #include "mmvq-k80.cuh"
+ #include "mm-small-k.cuh"
+@@ -529,6 +530,35 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
      }
  }
  
@@ -43,10 +43,10 @@ index 2a6a82da7..e505a362b 100644
 +    return true;
 +}
 +
- // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue or cuBLASLt fp8 fold),
+ // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue, cuBLASLt fp8 fold or cuBLAS alpha),
  // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
  static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-@@ -2315,6 +2345,21 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -578,6 +608,21 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
          return false;
      }
  
@@ -65,16 +65,23 @@ index 2a6a82da7..e505a362b 100644
 +        return false;
 +    }
 +
-     if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
-         // The custom vector kernel can be used over batched cuBLAS GEMM.
-         // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
+     // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVF (F8_E4M3), MMVQ and MMQ
+     const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
+ 
 diff --git a/ggml/src/ggml-cuda/mmvf-k80.cu b/ggml/src/ggml-cuda/mmvf-k80.cu
 new file mode 100644
-index 000000000..047e4ab2f
+index 0000000..9723298
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmvf-k80.cu
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,262 @@
 +#include "mmvf-k80.cuh"
++#include "common-arch.cuh"
++#include "common-context.cuh"
++#include "common-fastdiv.cuh"
++#include "common-float.cuh"
++#include "common-launch.cuh"
++#include "common-math.cuh"
++#include "common-reduce.cuh"
 +
 +static constexpr int MMVF_K80_THREADS = 128;
 +static constexpr int MMVF_K80_STEPS   = 4; // steps per block: amortizes the shared-memory src1 load
@@ -331,11 +338,11 @@ index 000000000..047e4ab2f
 +}
 diff --git a/ggml/src/ggml-cuda/mmvf-k80.cuh b/ggml/src/ggml-cuda/mmvf-k80.cuh
 new file mode 100644
-index 000000000..ff41a4aad
+index 0000000..e4714d4
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmvf-k80.cuh
 @@ -0,0 +1,13 @@
-+#include "common.cuh"
++#include "common-context.cuh"
 +
 +// Batch-1 F16 x F32 mat-vec with short rows for Kepler (#565): decode attention's KQ over the f16 key
 +// cache when flash attention is off. Each row is read once for every src1 head broadcast onto it.

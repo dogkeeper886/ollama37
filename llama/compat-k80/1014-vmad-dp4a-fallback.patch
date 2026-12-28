@@ -1,8 +1,8 @@
-diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 08b0d07e9..7fa860fab 100644
---- a/ggml/src/ggml-cuda/common.cuh
-+++ b/ggml/src/ggml-cuda/common.cuh
-@@ -841,6 +841,14 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
+diff --git a/ggml/src/ggml-cuda/common-math.cuh b/ggml/src/ggml-cuda/common-math.cuh
+index 51efa28..5b3a5ca 100644
+--- a/ggml/src/ggml-cuda/common-math.cuh
++++ b/ggml/src/ggml-cuda/common-math.cuh
+@@ -60,6 +60,14 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
  
  #if __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A || defined(GGML_USE_MUSA)
      return __dp4a(a, b, c);
