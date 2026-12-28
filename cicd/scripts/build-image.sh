@@ -35,6 +35,7 @@ docker image inspect "$BUILDER" >/dev/null 2>&1 && ok "$BUILDER exists" || fail 
 v=$(in_builder nvcc --version | grep -o 'release [0-9.]*'); [[ "$v" == "release 11.4" ]] && ok "CUDA $v" || fail "CUDA: '${v:-none}', want release 11.4"
 v=$(in_builder gcc --version | head -1);                    [[ "$v" =~ \ 10\. ]] && ok "$v" || fail "GCC: '${v:-none}', want 10.x"
 v=$(in_builder go version);                                 [[ "$v" =~ go1\.2[0-9] ]] && ok "$v" || fail "Go: '${v:-none}', want 1.20+"
+v=$(in_builder ccache --version 2>/dev/null | head -1 || true); [[ "$v" == ccache* ]] && ok "$v" || printf '  info  ccache not installed in %s (local CMake cache still active)\n' "$BUILDER"
 
 if [ "${1:-}" = "--build" ]; then
   [ -n "${OLLAMA_VERSION:-}" ] || { echo "build-image: OLLAMA_VERSION is unset; refusing to build a 0.0.0 image" >&2; exit 1; }
