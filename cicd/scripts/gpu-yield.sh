@@ -45,6 +45,7 @@ if [ -n "${OLLAMA37_SERVICE:-}" ]; then
 elif [ "${OLLAMA37_NO_START:-}" = "1" ]; then
   echo "gpu-yield: yielded GPU without starting CI container (OLLAMA37_NO_START=1)"
 elif [ "${OLLAMA37_COMPOSE_FALLBACK:-}" = "1" ] || [ -n "${OLLAMA37_YIELD_K8S_DEPLOY:-}" ]; then
+  docker volume inspect ollama-data >/dev/null 2>&1 || docker volume create ollama-data >/dev/null
   (cd "$root/docker" && docker compose up -d)
 else
   echo "gpu-yield: no OLLAMA37_SERVICE on this host; testing whatever serves $HOST"
