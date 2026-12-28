@@ -61,3 +61,12 @@ RUN cd /usr/local\
 # Setup Go path
 RUN echo 'export PATH="${PATH}:/usr/local/go/bin"' > /etc/profile.d/go.sh
 ENV PATH="$PATH:/usr/local/go/bin"
+
+# Install static ccache 4.x (native CUDA + HTTP remote storage for cross-host caching, #759)
+ARG CCACHE_VERSION=4.11
+RUN dnf -y install xz && dnf clean all \
+    && wget -q "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/ccache-${CCACHE_VERSION}-linux-x86_64.tar.xz" -O /tmp/ccache.tar.xz \
+    && tar -xJf /tmp/ccache.tar.xz -C /tmp \
+    && install -m 0755 "/tmp/ccache-${CCACHE_VERSION}-linux-x86_64/ccache" /usr/local/bin/ccache \
+    && rm -rf /tmp/ccache.tar.xz "/tmp/ccache-${CCACHE_VERSION}-linux-x86_64" \
+    && ccache --version
