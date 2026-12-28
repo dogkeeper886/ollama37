@@ -918,7 +918,8 @@ func (f GGML) SupportsFlashAttention() bool {
 		return true
 	}
 
-	if slices.Contains([]string{"gemma2", "grok"}, arch) {
+	// gemma4 global layers use head_dim=512, which CUDA fattn.cu does not support (#752).
+	if slices.Contains([]string{"gemma2", "gemma4", "grok"}, arch) {
 		return false
 	}
 
