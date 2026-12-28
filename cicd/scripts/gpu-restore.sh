@@ -28,5 +28,14 @@ if [ -n "${OLLAMA37_YIELD_K8S_DEPLOY:-}" ]; then
     (cd "$root/docker" && docker compose down) || true
   fi
   kubectl -n "$ns" scale "deployment/$OLLAMA37_YIELD_K8S_DEPLOY" --replicas=1
-  kubectl -n "$ns" rollout status "deployment/$OLLAMA37_YIELD_K8S_DEPLOY" --timeout=180s
+  ready=
+  for _ in $(seq 1 90); do
+    ready=$(kubectl -n "$ns" get "deployment/$OLLAMA37_YIELD_K8S_DEPLOY" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+    [ "$ready" = "1" ] && break
+    sleep 2
+  done
+  if [ "$ready" != "1" ]; then
+    echo "gpu-restore: deployment/$OLLAMA37_YIELD_K8S_DEPLOY in $ns did not become ready (readyReplicas=${ready:-0})" >&2
+    exit 1
+  fi
 fi
