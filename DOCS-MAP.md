@@ -93,7 +93,7 @@
     - envconfig/config.go
     - kvcache/causal.go
 - path: docs/porting-k80.md
-  - purpose: State the rules for porting upstream code to the K80 and measuring it
+  - purpose: State the rules for porting upstream code to CUDA 11.4 GPUs (sm37, sm61, sm86, mixed) and benchmarking it
   - stale when: K80 support ends
   - drifts when these change:
     - cicd/README.md
@@ -121,7 +121,7 @@
     - ml/backend/ggml/ggml/src/ggml-cpu/ops.cpp
     - docs/porting-k80.md
 - path: .agents/skills/product-verify/SKILL.md
-  - purpose: Tell an agent that needs the real product how to build, run and test ollama37 on the K80
+  - purpose: Tell an agent that needs the real product how to build, run and test ollama37 across target GPU architectures (sm37, sm61, sm86, mixed)
   - stale when: K80 support ends
   - drifts when these change:
     - .agents/skills/build-ollama37/SKILL.md
@@ -129,13 +129,22 @@
     - cicd/README.md
     - cicd/tests
 - path: .agents/skills/upstream-reference-maintain/SKILL.md
-  - purpose: Maintain the persistent ref/upstream-k80 branch, benchmark it against main on the K80, and port winning changes to main
+  - purpose: Maintain, compile-verify, and push the persistent ref/upstream-k80 branch and compat-k80 patch series
+  - stale when: ref/upstream-k80 is retired or main moves onto the upstream engine
+  - drifts when these change:
+    - .agents/skills/build-ollama37/SKILL.md
+    - .agents/skills/upstream-reference-benchmark/SKILL.md
+    - docs/porting-k80.md
+- path: .agents/skills/upstream-reference-benchmark/SKILL.md
+  - purpose: Benchmark main against ref/upstream-k80 across sm37/sm61/sm86 using cicd/tests/, extract server-log confounds, and file port issues only for worthwhile wins
   - stale when: ref/upstream-k80 is retired or main moves onto the upstream engine
   - drifts when these change:
     - .agents/skills/build-ollama37/SKILL.md
     - .agents/skills/product-verify/SKILL.md
+    - .agents/skills/upstream-reference-maintain/SKILL.md
     - docs/porting-k80.md
     - cicd/tests/prompts.yaml
+    - cicd/README.md
 - path: .agents/skills/test-model-select/SKILL.md
   - purpose: Guide an agent to audit, scope-select and retire CI test models from real code paths and /api/show metadata
   - stale when: CI stops selecting models from a matrix
