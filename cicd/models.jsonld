@@ -257,7 +257,7 @@
           "identifier": "gemma4:12b",
           "name": "gemma4:12b",
           "fileSize": "7.0 GiB",
-          "memoryRequirements": "10 GiB",
+          "memoryRequirements": "12 GiB",
           "description": "Sole gemma4uv split projector and CI audio check; 1-die dense gemma4 without PLE.",
           "about": [
             { "@id": "#tag/engine:go" },
