@@ -35,6 +35,7 @@
     { "@id": "#tag/ffn:moe", "@type": "DefinedTerm", "termCode": "ffn:moe", "name": "Mixture-of-Experts FFN", "inDefinedTermSet": { "@id": "#tags" } },
 
     { "@id": "#tag/quant:q4_k_m", "@type": "DefinedTerm", "termCode": "quant:q4_k_m", "name": "Q4_K_M quantization", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/quant:q4_k_s", "@type": "DefinedTerm", "termCode": "quant:q4_k_s", "name": "Q4_K_S (pure Q4_K) quantization", "inDefinedTermSet": { "@id": "#tags" } },
     { "@id": "#tag/quant:q8_0", "@type": "DefinedTerm", "termCode": "quant:q8_0", "name": "Q8_0 quantization", "inDefinedTermSet": { "@id": "#tags" } },
     { "@id": "#tag/quant:q2_0", "@type": "DefinedTerm", "termCode": "quant:q2_0", "name": "Q2_0 ternary/2-bit quantization", "inDefinedTermSet": { "@id": "#tags" } },
     { "@id": "#tag/quant:iq4_nl", "@type": "DefinedTerm", "termCode": "quant:iq4_nl", "name": "IQ4_NL quantization", "inDefinedTermSet": { "@id": "#tags" } },
@@ -448,19 +449,41 @@
           ]
         },
         {
+          "@id": "#model/muse-glimmer-1.5",
+          "@type": "SoftwareApplication",
+          "identifier": "muse-glimmer-1.5",
+          "name": "muse-glimmer-1.5",
+          "fileSize": "17.9 GiB",
+          "memoryRequirements": "24 GiB",
+          "description": "Sole active muse-glimmer architecture, glimmer-1.5 renderer, glimmer (ATEM) parser, Q4_K_S, and PatchEmbedding1 split vision; multi-die dense with SWA.",
+          "about": [
+            { "@id": "#tag/engine:go" },
+            { "@id": "#tag/arch:muse-glimmer" },
+            { "@id": "#tag/ffn:dense" },
+            { "@id": "#tag/quant:q4_k_s" },
+            { "@id": "#tag/parser:glimmer" },
+            { "@id": "#tag/kernel:swa" },
+            { "@id": "#tag/modality:split-vision" },
+            { "@id": "#tag/modality:tools" },
+            { "@id": "#tag/modality:thinking" },
+            { "@id": "#tag/placement:multi-die" }
+          ]
+        },
+        {
           "@id": "#model/muse-glimmer-30b",
           "@type": "SoftwareApplication",
           "identifier": "muse-glimmer:30b",
           "name": "muse-glimmer:30b",
           "fileSize": "16.9 GiB",
           "memoryRequirements": "24 GiB",
-          "description": "Sole muse-glimmer architecture and glimmer (ATEM) parser; multi-die dense with split vision.",
+          "description": "Retired: superseded by muse-glimmer-1.5 (muse-glimmer arch, glimmer-1.5 renderer, PatchEmbedding1 split vision, faster and lower VRAM).",
           "about": [
             { "@id": "#tag/engine:go" },
             { "@id": "#tag/arch:muse-glimmer" },
             { "@id": "#tag/ffn:dense" },
             { "@id": "#tag/quant:q4_k_m" },
             { "@id": "#tag/parser:glimmer" },
+            { "@id": "#tag/kernel:swa" },
             { "@id": "#tag/modality:split-vision" },
             { "@id": "#tag/modality:tools" },
             { "@id": "#tag/modality:thinking" },
@@ -712,7 +735,7 @@
         { "@id": "#model/lfm2.5-8b" },
         { "@id": "#model/llama3.1-8b" },
         { "@id": "#model/ministral-3-3b" },
-        { "@id": "#model/muse-glimmer-30b" },
+        { "@id": "#model/muse-glimmer-1.5" },
         { "@id": "#model/ornith-1.5-35b" },
         { "@id": "#model/qwen3-vl-2b" },
         { "@id": "#model/qwen3-vl-30b" },
@@ -748,7 +771,7 @@
         { "@id": "#model/lfm2.5-thinking-1.2b" },
         { "@id": "#model/llama3.1-8b" },
         { "@id": "#model/ministral-3-3b" },
-        { "@id": "#model/muse-glimmer-30b" },
+        { "@id": "#model/muse-glimmer-1.5" },
         { "@id": "#model/ornith-1.5-9b" },
         { "@id": "#model/qwen3-vl-2b" },
         { "@id": "#model/qwen3.8-27b" },
@@ -763,6 +786,7 @@
       "itemListElement": [
         { "@id": "#model/gemma3-27b" },
         { "@id": "#model/gemma4-31b" },
+        { "@id": "#model/muse-glimmer-30b" },
         { "@id": "#model/ornith-35b" },
         { "@id": "#model/qwen3.6-27b" },
         { "@id": "#model/qwen3.6-35b" }

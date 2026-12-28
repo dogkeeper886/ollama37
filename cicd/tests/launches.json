@@ -16,12 +16,12 @@
   "lfm2.5:8b": 506,
   "llama3.1:8b": 644,
   "ministral-3:3b": 551,
-  "muse-glimmer:30b": 1285,
+  "muse-glimmer-1.5": 1178,
   "ornith-1.5:35b": 1555,
   "ornith-1.5:9b": 860,
   "qwen3-vl:2b": 621,
   "qwen3-vl:30b": 1206,
-  "qwen3.5:9b": 860,
+  "qwen3.5:9b": 852,
   "qwen3.8:27b": 1717,
   "qwen4:35b-a3b-q4_K_M": 1990
 }

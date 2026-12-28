@@ -40,7 +40,7 @@ runTest('models', body)
 | Prompt | Test | Judge |
 |---|---|---|
 | `short-answer` | models | `broken`: "Is this text garbage, crash output, or words in random order?" (passes on no) |
-| `image` (gemma4:12b, ornith-1.5:9b, ornith-1.5:35b, muse-glimmer:30b), `audio` (gemma4:12b), `time-tool` (qwen3.8:27b, muse-glimmer:30b) | models | `broken`, `grounded` |
+| `image` (gemma4:12b, ornith-1.5:9b, ornith-1.5:35b, muse-glimmer-1.5), `audio` (gemma4:12b), `time-tool` (qwen3.8:27b, muse-glimmer-1.5) | models | `broken`, `grounded` |
 | `speech-rewrite`, `farewell-summary` | throughput | `broken` |
 
 ## The MCP test as eval cases
