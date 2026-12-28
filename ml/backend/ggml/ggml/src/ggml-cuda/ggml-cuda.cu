@@ -3573,10 +3573,10 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
 
                 static bool disable_fusion = (getenv("GGML_CUDA_DISABLE_FUSION") != nullptr);
                 if (!disable_fusion) {
-                    // K80 (#628): fuse top-k MoE routing for one token only. Over a prompt batch the fused kernel
-                    // changed ornith's replies from run to run. Other GPUs keep the unfused routing.
+                    // #628, #761: fuse top-k MoE routing for one token only (multi-token batches changed
+                    // replies on some models). Safe on all NVIDIA CUDA architectures.
                     const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
-                    const bool topk_moe = GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 && node->ne[1] == 1;
+                    const bool topk_moe = GGML_CUDA_CC_IS_NVIDIA(cc) && node->ne[1] == 1;
 
                     if (int n_ink2 = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
                         i += n_ink2;
