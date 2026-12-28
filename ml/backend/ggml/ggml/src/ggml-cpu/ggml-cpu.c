@@ -2035,6 +2035,18 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_fwht(params, tensor);
             } break;
+        case GGML_OP_QSA_INDEX_SCORE:
+            {
+                ggml_compute_forward_qsa_index_score(params, tensor);
+            } break;
+        case GGML_OP_QSA_SELECT:
+            {
+                ggml_compute_forward_qsa_select(params, tensor);
+            } break;
+        case GGML_OP_QSA_ATTN:
+            {
+                ggml_compute_forward_qsa_attn(params, tensor);
+            } break;
         case GGML_OP_MAP_CUSTOM1:
             {
                 ggml_compute_forward_map_custom1(params, tensor);
@@ -2339,6 +2351,9 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_RWKV_WKV7:
         case GGML_OP_GATED_DELTA_STEP:
         case GGML_OP_FWHT:
+        case GGML_OP_QSA_INDEX_SCORE:
+        case GGML_OP_QSA_SELECT:
+        case GGML_OP_QSA_ATTN:
             {
                 n_tasks = n_threads;
             } break;

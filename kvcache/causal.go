@@ -804,6 +804,11 @@ func (c *Causal) Get(ctx ml.Context) (ml.Tensor, ml.Tensor, ml.Tensor) {
 	return c.GetSkip(ctx, 0)
 }
 
+// PermutedV reports whether cached value tensors are stored in [cells, headDim, kvHeads] layout.
+func (c *Causal) PermutedV() bool {
+	return c.config.PermutedV
+}
+
 // GetSkip returns Get's keys, values and mask without the first skip cells of the view, which
 // WindowStart counts.
 func (c *Causal) GetSkip(ctx ml.Context, skip int) (ml.Tensor, ml.Tensor, ml.Tensor) {

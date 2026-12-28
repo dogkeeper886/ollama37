@@ -22,6 +22,7 @@ attention in query chunks runs wherever flash attention is off.
 | `moe-weighted-reduction.cu` | Fused MoE weighted sum reduction | #686, #687 |
 | `norm.cu`, `ssm-conv.cu` | Fused `l2_clip` and K80 `ssm-conv` paths | #686, #687 |
 | `fwht.cu` | Fused sign and normalized Walsh-Hadamard transform (`GGML_OP_FWHT`) for `prism.hadamard` models | #693 |
+| `qsa-k80.cu` | Qwen4 QSA fused indexer scoring (`GGML_OP_QSA_INDEX_SCORE`), top-k selection/mask scatter (`GGML_OP_QSA_SELECT`), and sparse indexed decode attention (`GGML_OP_QSA_ATTN`) | #744 |
 | `clock-k80.cu` | Keeps an idle die's clock up between its turns at decode | #587 |
 | `ggml-cuda.cu` | cuBLAS fallbacks (including >512 MiB F32 dequant chunking and batched F16×F32 attention) for GPUs before Volta, a faster K80 q4_K dequantize, attention for 2–4 query tokens through the 1-token kernels, pattern matchers and calls to the kernels above, and a count of the launches it dispatches, for CI's launch check (`GGML_CUDA_LAUNCH_COUNT`) | #585, #461, #660, #684, #685, #686, #687, #693 |
 

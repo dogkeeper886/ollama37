@@ -265,6 +265,20 @@ type ScaledDotProductAttention interface {
 	ScaledDotProductAttention(ctx Context, key, value, mask, sinks Tensor, scale float64) Tensor
 }
 
+// QSAOps implements fused Qwen Sparse Attention (QSA) indexer scoring, selection, and
+// sparse indexed decode attention (#744).
+type QSAOps interface {
+	// QSAIndexScore scores pooled block keys held[:, slots[p]] against q [dim, heads, tokens]
+	// with ReLU head sum, 1/sqrt(dim) scaling, and additive mask [numPools, tokens].
+	QSAIndexScore(ctx Context, slots, q, mask Tensor) Tensor
+	// QSASelect expands top [numTop, tokens] with score [numPools, tokens], cells [kpool, numPools],
+	// and tail [kpool-1, tokens] into either I32 indices (maskLen == 0) or an F16 mask [maskLen, tokens].
+	QSASelect(ctx Context, score, cells, tail Tensor, maskLen int) Tensor
+	// QSAAttn runs sparse indexed decode attention (numTokens == 1) for query [D, H, 1],
+	// key [D, kvHeads, n_kv], value, and I32 cell indices idx [n_sel, 1].
+	QSAAttn(ctx Context, key, value, idx Tensor, scale float64, permutedV bool) Tensor
+}
+
 type number interface {
 	~int | ~int8 | ~int16 | ~int32 | ~int64 |
 		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 |

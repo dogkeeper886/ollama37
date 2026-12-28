@@ -2076,6 +2076,33 @@ func (t *Tensor) ScaledDotProductAttention(ctx ml.Context, key, value, mask, sin
 	}
 }
 
+func (t *Tensor) QSAIndexScore(ctx ml.Context, slots, q, mask ml.Tensor) ml.Tensor {
+	return &Tensor{
+		b: t.b,
+		t: C.ggml_qsa_index_score(ctx.(*Context).ctx, t.t, slots.(*Tensor).t, q.(*Tensor).t, mask.(*Tensor).t),
+	}
+}
+
+func (t *Tensor) QSASelect(ctx ml.Context, score, cells, tail ml.Tensor, maskLen int) ml.Tensor {
+	return &Tensor{
+		b: t.b,
+		t: C.ggml_qsa_select(ctx.(*Context).ctx, t.t, score.(*Tensor).t, cells.(*Tensor).t, tail.(*Tensor).t, C.int32_t(maskLen)),
+	}
+}
+
+func (t *Tensor) QSAAttn(ctx ml.Context, key, value, idx ml.Tensor, scale float64, permutedV bool) ml.Tensor {
+	query := t.Permute(ctx, 0, 2, 1, 3)
+	k := key.Permute(ctx, 0, 2, 1, 3)
+	var pv C.int32_t
+	if permutedV {
+		pv = 1
+	}
+	return &Tensor{
+		b: t.b,
+		t: C.ggml_qsa_attn(ctx.(*Context).ctx, query.(*Tensor).t, k.(*Tensor).t, value.(*Tensor).t, idx.(*Tensor).t, C.float(scale), pv),
+	}
+}
+
 // groupMinRows is the fewest query rows whose heads are worth grouping: a batch of one
 // takes the decode kernels, which need a row per matmul.
 const groupMinRows = 32

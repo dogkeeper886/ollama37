@@ -257,6 +257,11 @@ func (c *Recurrent) CellPositions(seq int) []int32 {
 	return c.cur.CellPositions(seq)
 }
 
+// PermutedV reports whether the current attention cache stores values in permuted [capacity, headDim, kvHeads] layout.
+func (c *Recurrent) PermutedV() bool {
+	return c.cur.PermutedV()
+}
+
 func (c *Recurrent) StartForward(ctx ml.Context, batch input.Batch, reserve bool) error {
 	for _, kv := range c.caches() {
 		if err := kv.StartForward(ctx, batch, reserve); err != nil {

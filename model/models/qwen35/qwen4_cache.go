@@ -123,14 +123,14 @@ func (c *qwen4Cache) token(seq int, pos int32) int32 {
 // of its own incomplete block, the tail. Its attention keeps the cells of the topK/kpool blocks it sees
 // that score highest, and its tail.
 type qsaInputs struct {
-	length   int // cells in the view the cache's Get returns; the scatter drops slots into a row past them
+	length   int // cells in the view the cache's Get returns
 	numPools int
 	numTop   int
 
-	cells ml.Tensor // F32 [kpool, numPools]: each block's cells, for the selection arithmetic
+	cells ml.Tensor // I32 [kpool, numPools]: each block's cells (-1 for padded pools)
 	slots ml.Tensor // I32 [numPools]: each block's last cell, where the cache holds its key
 	mask  ml.Tensor // F32 [numPools, tokens]: 0 where the token sees the block, -inf elsewhere
-	tail  ml.Tensor // F32 [kpool-1, tokens]: the cells of the token's tail, length where it has fewer
+	tail  ml.Tensor // I32 [kpool-1, tokens]: the cells of the token's tail, -1 where it has fewer
 
 	// the blocks whose keys the pass computes: new ones, ones the batch writes to, and all of a
 	// sequence's after the cache lost track of them
@@ -138,10 +138,6 @@ type qsaInputs struct {
 	freshMembers   ml.Tensor // I32 [kpool*numFresh]: their cells
 	freshPositions ml.Tensor // I32 [4*numFresh]: their first positions, for M-RoPE
 	freshSlots     ml.Tensor // I32 [numFresh]: their last cells
-
-	one, dump ml.Tensor // F32 scalars: 1, and length
-	unseen    ml.Tensor // F32 [1, length+1, 1] of -inf: the mask before the kept cells are cleared
-	zeros     ml.Tensor // F32 [1, kpool*numTop+kpool-1, tokens]: what the kept cells are set to
 }
 
 // qsaInputs returns nil when no sequence has more than topK/kpool blocks: every token then keeps every
@@ -223,11 +219,6 @@ func (c *qwen4Cache) qsaInputs(ctx ml.Context, batch input.Batch, kpool, topK in
 		c.mu.Unlock()
 	}
 
-	cells := make([]float32, len(members))
-	for i, j := range members {
-		cells[i] = float32(j)
-	}
-
 	numFresh := len(fresh)
 	freshMembers := make([]int32, 0, kpool*numFresh)
 	freshPositions := make([]int32, 4*numFresh)
@@ -239,14 +230,32 @@ func (c *qwen4Cache) qsaInputs(ctx ml.Context, batch input.Batch, kpool, topK in
 		freshSlots[i] = slots[b]
 	}
 
+	// Pad numPools on 1-token decode to a multiple of 64 so QSA tensor shapes stay constant
+	// across consecutive decode tokens and CUDA graphs keep replaying (#744).
+	numPoolsPad := numPools
+	if !c.reserve && numTokens == 1 {
+		const poolPad = 64
+		numPoolsPad = (numPools + poolPad - 1) / poolPad * poolPad
+	}
+	cells := make([]int32, kpool*numPoolsPad)
+	copy(cells, members)
+	for i := len(members); i < len(cells); i++ {
+		cells[i] = -1
+	}
+	if numPoolsPad > numPools {
+		slotsPad := make([]int32, numPoolsPad)
+		copy(slotsPad, slots)
+		slots = slotsPad
+	}
+
 	negInf := float32(math.Inf(-1))
-	mask := make([]float32, numPools*numTokens)
+	mask := make([]float32, numPoolsPad*numTokens)
 	for i := range mask {
 		mask[i] = negInf
 	}
-	tail := make([]float32, (kpool-1)*numTokens)
+	tail := make([]int32, (kpool-1)*numTokens)
 	for i := range tail {
-		tail[i] = float32(length)
+		tail[i] = -1
 	}
 	for i, seq := range batch.Sequences {
 		r, ok := ranks[seq][batch.Positions[i]]
@@ -254,37 +263,28 @@ func (c *qwen4Cache) qsaInputs(ctx ml.Context, batch input.Batch, kpool, topK in
 			continue
 		}
 		for b := range (r + 1) / kpool {
-			mask[i*numPools+start[seq]+b] = 0
+			mask[i*numPoolsPad+start[seq]+b] = 0
 		}
 		for k := range (r + 1) % kpool {
-			tail[i*(kpool-1)+k] = float32(orders[seq][r-k])
+			tail[i*(kpool-1)+k] = orders[seq][r-k]
 		}
-	}
-
-	unseen := make([]float32, length+1)
-	for i := range unseen {
-		unseen[i] = negInf
 	}
 
 	numTop := topK / kpool
 	in := ctx.Input()
 	return &qsaInputs{
 		length:   length,
-		numPools: numPools,
+		numPools: numPoolsPad,
 		numTop:   numTop,
-		cells:    in.FromFloats(cells, kpool, numPools),
-		slots:    in.FromInts(slots, numPools),
-		mask:     in.FromFloats(mask, numPools, numTokens),
+		cells:    in.FromInts(cells, kpool, numPoolsPad),
+		slots:    in.FromInts(slots, numPoolsPad),
+		mask:     in.FromFloats(mask, numPoolsPad, numTokens),
 
 		numFresh:       numFresh,
 		freshMembers:   in.FromInts(freshMembers, len(freshMembers)),
 		freshPositions: in.FromInts(freshPositions, len(freshPositions)),
 		freshSlots:     in.FromInts(freshSlots, numFresh),
 
-		tail:   in.FromFloats(tail, kpool-1, numTokens),
-		one:    in.FromFloats([]float32{1}, 1),
-		dump:   in.FromFloats([]float32{float32(length)}, 1),
-		unseen: in.FromFloats(unseen, 1, length+1, 1),
-		zeros:  in.Zeros(ml.DTypeF32, 1, kpool*numTop+kpool-1, numTokens),
+		tail: in.FromInts(tail, kpool-1, numTokens),
 	}
 }
