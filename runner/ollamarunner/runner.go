@@ -1560,13 +1560,18 @@ func (s *Server) loadModel() {
 		panic(fmt.Errorf("failed to load model: %v", err))
 	}
 
-	// MTP drafting (#461) needs OLLAMA_DRAFTS above 0, a model type with drafter code, and a model file that
-	// carries a drafter
-	if n := int(envconfig.Drafts()); n > 0 {
+	// MTP drafting (#461, #762) runs when DraftNumPredict is above 0 (from OLLAMA_DRAFTS or,
+	// on non-Kepler GPUs, the model's draft_num_predict parameter), the model type has drafter
+	// code, and either the model file or a bundled draft layer carries the drafter.
+	drafts := s.lastLoad.DraftNumPredict
+	if drafts == 0 {
+		drafts = int(envconfig.Drafts())
+	}
+	if drafts > 0 {
 		if d, ok := s.model.(drafter); ok && d.DraftReady() {
-			s.drafts = n
-			slog.Info("mtp: drafting", "drafts", n)
-		} else {
+			s.drafts = drafts
+			slog.Info("mtp: drafting", "drafts", drafts)
+		} else if envconfig.Drafts() > 0 {
 			slog.Warn("mtp: OLLAMA_DRAFTS is set, but the model carries no drafter")
 		}
 	}
@@ -1618,6 +1623,7 @@ func (s *Server) load(w http.ResponseWriter, r *http.Request) {
 			GPULayers:        req.GPULayers,
 			FlashAttention:   req.FlashAttention,
 			ProjectorPath:    req.ProjectorPath,
+			DraftPath:        req.DraftPath,
 			HostExpertLayers: req.HostExpertLayers,
 		}
 

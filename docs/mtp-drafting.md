@@ -12,9 +12,9 @@ Drafting runs only when all three gates pass. Otherwise the runner works as it d
 
 | Gate | Default |
 |---|---|
-| `OLLAMA_DRAFTS` is above 0: the drafts per decode step | 0, off |
+| `OLLAMA_DRAFTS` is above 0, or on non-Kepler GPUs (`sm_61`, `sm_86`, etc.) the manifest sets `draft_num_predict` above 0 and MoE routed experts stay in VRAM | 0 (off) on Kepler and CPU-spilled MoE; manifest `draft_num_predict` when model fits in VRAM on non-Kepler (explicit `OLLAMA_DRAFTS` overrides) |
 | The model type has drafter code | `gemma4` only |
-| The model file carries a drafter: `gemma4.draft.*` settings and `draft.*` tensors | no library model does: `gemma4:26b` carries its drafter as a separate `draft` layer, which ollama37 does not read; build one below |
+| The model carries a drafter: either a bundled `application/vnd.ollama.image.draft` manifest layer (`gemma4:e4b`, `gemma4:26b`, #762) or merged `gemma4.draft.*` settings and `draft.*` tensors | library `gemma4:e4b` and `gemma4:26b` ship bundled `draft` layers; build `gemma4:31b-mtp` below if needed |
 
 ![Loading: which model gets an MTP drafter](diagrams/png/mtp-load.png)
 

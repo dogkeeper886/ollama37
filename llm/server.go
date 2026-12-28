@@ -128,8 +128,9 @@ type llamaServer struct {
 type ollamaServer struct {
 	llmServer
 
-	mem *ml.BackendMemory
-	moe bool // the model has experts, so assignLayers keeps its output layer on the GPU
+	mem            *ml.BackendMemory
+	moe            bool // the model has experts, so assignLayers keeps its output layer on the GPU
+	explicitDrafts bool // true when OLLAMA_DRAFTS was explicitly set in the environment
 }
 
 // LoadModel will load a model from disk. The model must be in the GGML format.
@@ -171,7 +172,7 @@ func projectorType(path string) string {
 }
 
 // NewLlamaServer will run a server for the given GPUs
-func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath string, f *ggml.GGML, adapters, projectors []string, opts api.Options, numParallel int) (LlamaServer, error) {
+func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath string, f *ggml.GGML, adapters, projectors, drafts []string, opts api.Options, numParallel int) (LlamaServer, error) {
 	var llamaModel *llama.Model
 	var textProcessor model.TextProcessor
 	var err error
@@ -334,6 +335,32 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 		loadRequest.ProjectorPath = projectors[0]
 	}
 
+	// MTP drafting (#461, #762):
+	// - Explicit OLLAMA_DRAFTS always wins (0 forces off, >0 forces N drafts on any GPU).
+	// - Otherwise, on non-Kepler GPUs (ComputeMajor >= 5, e.g. sm_61/sm_86), honor the model's
+	//   draft_num_predict parameter. Kepler (sm_37) stays off by default because MoE drafting
+	//   regresses on K80 without 2-4-token expert kernels (#717).
+	// - Only load a separate draft GGUF when drafting is active so Kepler pays zero VRAM when off.
+	hasCUDA := false
+	hasKepler := false
+	for _, g := range gpus {
+		if g.Library == "CUDA" {
+			hasCUDA = true
+			if g.ComputeMajor < 5 {
+				hasKepler = true
+			}
+		}
+	}
+	explicitDrafts := envconfig.Var("OLLAMA_DRAFTS") != ""
+	if explicitDrafts {
+		loadRequest.DraftNumPredict = int(envconfig.Drafts())
+	} else if hasCUDA && !hasKepler && opts.DraftNumPredict > 0 {
+		loadRequest.DraftNumPredict = opts.DraftNumPredict
+	}
+	if loadRequest.DraftNumPredict > 0 && len(drafts) > 0 && arch == "gemma4" {
+		loadRequest.DraftPath = drafts[0]
+	}
+
 	fa := envconfig.FlashAttention(f.FlashAttention())
 
 	// This will disable flash attention unless all GPUs on the system support it, even if we end up selecting a subset
@@ -420,7 +447,7 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 	}()
 
 	if textProcessor != nil {
-		return &ollamaServer{llmServer: s, moe: f.KV().Uint("expert_count") > 0}, nil
+		return &ollamaServer{llmServer: s, moe: f.KV().Uint("expert_count") > 0, explicitDrafts: explicitDrafts}, nil
 	} else {
 		return &llamaServer{llmServer: s, ggml: f}, nil
 	}
@@ -591,9 +618,11 @@ type LoadRequest struct {
 	MultiUserCache   bool
 
 	// Legacy fields - not used with the Ollama engine
-	ProjectorPath string
-	MainGPU       int
-	UseMmap       bool
+	ProjectorPath   string
+	DraftPath       string
+	DraftNumPredict int
+	MainGPU         int
+	UseMmap         bool
 }
 
 type LoadResponse struct {
@@ -848,6 +877,20 @@ nextOperation:
 				}
 
 				slog.Debug("new layout created", "layers", newGPULayers, "host_expert_layers", len(newHostExperts))
+
+				// Auto-enabled MTP drafting regresses on MoE models whose routed experts spill to
+				// host RAM (verifying 4 tokens activates ~3x as many distinct experts per layer in
+				// system RAM and the draft weights displace a GPU expert layer). Drop auto-drafting
+				// when host experts are active unless OLLAMA_DRAFTS was set explicitly (#762).
+				if len(newHostExperts) > 0 && !s.explicitDrafts && s.loadRequest.DraftNumPredict > 0 {
+					slog.Info("mtp: disabling auto-drafting for CPU-spilled MoE model", "host_expert_layers", len(newHostExperts))
+					s.loadRequest.DraftPath = ""
+					s.loadRequest.DraftNumPredict = 0
+					clear(pastAllocations)
+					gpuLayers = newGPULayers
+					hostExpertLayers = newHostExperts
+					continue nextLoad
+				}
 
 				// We get additional memory information over time, which will reduce the number of
 				// layers that can fit, so fewer GPU layers (or more MoE expert layers moved to host

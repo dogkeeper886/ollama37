@@ -106,3 +106,52 @@ func TestSWAMemorySizedToWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestNewDraftScalarAndArrayKVHeads(t *testing.T) {
+	decodeKV := func(kv fsggml.KV) fsggml.KV {
+		t.Helper()
+		f, err := os.CreateTemp(t.TempDir(), "*.gguf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := fsggml.WriteGGUF(f, kv, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Seek(0, 0); err != nil {
+			t.Fatal(err)
+		}
+		meta, err := fsggml.Decode(f, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return meta.KV()
+	}
+
+	// gemma4:e4b draft stores head_count_kv as a scalar uint32; gemma4:26b stores a per-layer array (#762).
+	e4bKV := decodeKV(fsggml.KV{
+		"general.architecture":                          "gemma4",
+		"gemma4.draft.block_count":                      uint32(4),
+		"gemma4.draft.embedding_length":                 uint32(256),
+		"gemma4.draft.attention.head_count":             uint32(4),
+		"gemma4.draft.attention.head_count_kv":          uint32(2),
+		"gemma4.draft.attention.sliding_window_pattern": []bool{true, true, true, false},
+	})
+	d := newDraft(e4bKV)
+	if d == nil || d.numKVHeads != 2 || d.numGlobalKVHeads != 2 {
+		t.Fatalf("scalar draft kv heads = %+v, want numKVHeads=2 numGlobalKVHeads=2", d)
+	}
+
+	moeKV := decodeKV(fsggml.KV{
+		"general.architecture":                          "gemma4",
+		"gemma4.draft.block_count":                      uint32(4),
+		"gemma4.draft.embedding_length":                 uint32(1024),
+		"gemma4.draft.attention.head_count":             uint32(16),
+		"gemma4.draft.attention.head_count_kv":          []int32{8, 8, 8, 2},
+		"gemma4.draft.attention.sliding_window_pattern": []bool{true, true, true, false},
+	})
+	d2 := newDraft(moeKV)
+	if d2 == nil || d2.numKVHeads != 8 || d2.numGlobalKVHeads != 2 {
+		t.Fatalf("array draft kv heads = %+v, want numKVHeads=8 numGlobalKVHeads=2", d2)
+	}
+}

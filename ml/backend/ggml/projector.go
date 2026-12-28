@@ -92,3 +92,42 @@ func loadProjector(path string, kv fsggml.KV) ([]*fsggml.Tensor, tensorSource, e
 
 	return tensors, tensorSource{path: path, dataOffset: proj.Tensors().Offset}, nil
 }
+
+// loadDraft decodes a separate MTP drafter GGUF (gemma4-assistant) and folds it
+// into the model's metadata without rewriting files on disk (#762):
+// gemma4-assistant.<key> keys become <arch>.draft.<key> (without overriding keys
+// the model already carries) and its tensors are returned prefixed with "draft.",
+// each paired with its location in the draft file.
+func loadDraft(path string, kv fsggml.KV) ([]*fsggml.Tensor, tensorSource, error) {
+	r, err := os.Open(path)
+	if err != nil {
+		return nil, tensorSource{}, err
+	}
+	defer r.Close()
+
+	draft, err := fsggml.Decode(r, -1)
+	if err != nil {
+		return nil, tensorSource{}, err
+	}
+
+	arch := draft.KV().Architecture()
+	if arch != "gemma4-assistant" {
+		return nil, tensorSource{}, fmt.Errorf("unsupported draft architecture %q", arch)
+	}
+
+	prefix := kv.Architecture() + ".draft."
+	for k, v := range draft.KV() {
+		if rest, ok := strings.CutPrefix(k, arch+"."); ok {
+			if _, exists := kv[prefix+rest]; !exists {
+				kv[prefix+rest] = v
+			}
+		}
+	}
+
+	tensors := draft.Tensors().Items()
+	for _, t := range tensors {
+		t.Name = "draft." + t.Name
+	}
+
+	return tensors, tensorSource{path: path, dataOffset: draft.Tensors().Offset}, nil
+}
