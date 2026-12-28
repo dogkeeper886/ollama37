@@ -1613,11 +1613,12 @@ func (s *Server) load(w http.ResponseWriter, r *http.Request) {
 		s.closeModel()
 
 		params := ml.BackendParams{
-			AllocMemory:    req.Operation != llm.LoadOperationFit,
-			NumThreads:     req.NumThreads,
-			GPULayers:      req.GPULayers,
-			FlashAttention: req.FlashAttention,
-			ProjectorPath:  req.ProjectorPath,
+			AllocMemory:      req.Operation != llm.LoadOperationFit,
+			NumThreads:       req.NumThreads,
+			GPULayers:        req.GPULayers,
+			FlashAttention:   req.FlashAttention,
+			ProjectorPath:    req.ProjectorPath,
+			HostExpertLayers: req.HostExpertLayers,
 		}
 
 		s.batchSize = req.BatchSize

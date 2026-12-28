@@ -191,6 +191,10 @@ type BackendMemory struct {
 	// every layer is on the GPUs: qwen4's n-gram table (13.4 GiB) outgrows a GPU.
 	HostWeights uint64
 
+	// ExpertWeights is the per-layer size of routed MoE expert tensors (independent
+	// of whether those tensors are currently placed on GPU or in HostWeights) (#753).
+	ExpertWeights []uint64
+
 	// CPU model components are located in system memory. This does not
 	// include unified memory allocated through the GPU.
 	CPU DeviceMemory
