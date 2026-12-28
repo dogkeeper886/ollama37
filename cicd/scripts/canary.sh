@@ -11,7 +11,7 @@
 # Knobs: JUDGE_IMAGE / JUDGE_BASE_URL / JUDGE_MODEL / CLAUDE_CODE_OAUTH_TOKEN, as for the tests.
 set -uo pipefail
 cd "$(dirname "$0")/../tests"
-port=18577
+port=${OLLAMA37_CANARY_PORT:-$((18500 + ($$ % 1000)))}
 out=$(mktemp -d)
 failed=0
 
