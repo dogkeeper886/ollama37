@@ -56,7 +56,7 @@ prompts:
     reject: ["does not support", "cannot see", "can't see", "unable to see", "no image"]
     options: { temperature: 0, seed: 0, num_predict: 400 }
     judge: broken
-    models: ["gemma4:12b", "ornith-1.5:9b", "ornith-1.5:35b", "muse-glimmer:30b"]
+    models: ["gemma4:12b", "ornith-1.5:9b", "ornith-1.5:35b", "muse-glimmer-1.5"]
 
   # gemma4:12b's audio path (#367), on a real recording (#581): Neil Armstrong's
   # "That's one small step for man, one giant leap for mankind" (Apollo 11, 1969),
@@ -82,7 +82,7 @@ prompts:
         result: "14:05"
     options: { temperature: 0, seed: 0, num_predict: 400 }
     judge: grounded
-    models: ["qwen3.8:27b", "muse-glimmer:30b"]
+    models: ["qwen3.8:27b", "muse-glimmer-1.5"]
 
 # A throwaway question that starts the judge agent and loads its model before the
 # first real one, so a cold start is not charged to a reply.
