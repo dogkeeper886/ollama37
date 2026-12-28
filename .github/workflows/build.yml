@@ -8,7 +8,18 @@ on:
   workflow_dispatch:
     inputs:
       build_image:
-        description: "Compile the runtime image from source (about 25 minutes on sm37) and retag it. Off = check the toolchain and the existing image only."
+        description: "Compile the runtime image from source and retag it (cached ~1-4m incremental; ~10m fleet cold; ~30m release cold). Off = check toolchain & existing image only."
+        required: false
+        default: false
+        type: boolean
+      build_profile:
+        description: "CUDA arch profile (#757): fleet = sm_37/61/86 (fast PR/candidate), release = full 9-arch sweep (sm_37..86)"
+        required: false
+        default: "fleet"
+        type: choice
+        options: ["fleet", "release"]
+      clean_cache:
+        description: "Wipe the selected profile's out-of-source build directory before configuring"
         required: false
         default: false
         type: boolean
@@ -26,6 +37,8 @@ on:
   workflow_call:
     inputs:
       build_image: { required: false, default: false, type: boolean }
+      build_profile: { required: false, default: "fleet", type: string }
+      clean_cache: { required: false, default: false, type: boolean }
       candidate_tag: { required: false, default: "", type: string }
       runner_label: { required: false, default: "sm37", type: string }
     outputs:
@@ -47,6 +60,8 @@ jobs:
     env:
       OLLAMA37_ROOT: ${{ github.workspace }}
       OLLAMA_VERSION: ${{ vars.OLLAMA_VERSION }}
+      OLLAMA37_BUILD_PROFILE: ${{ inputs.build_profile || 'fleet' }}
+      OLLAMA37_BUILD_CLEAN: ${{ inputs.clean_cache && '1' || '0' }}
       CANDIDATE_IMAGE: ${{ (inputs.candidate_tag != '' && vars.CANDIDATE_REPO != '') && format('{0}:{1}', vars.CANDIDATE_REPO, inputs.candidate_tag) || '' }}
       BUILD: ${{ inputs.build_image && '--build' || '' }}
     steps:

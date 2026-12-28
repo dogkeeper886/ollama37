@@ -86,7 +86,7 @@ In CI:
 |---|---|
 | `release.yml` (Release) | full release gate: `build` (with optional candidate push to `vars.CANDIDATE_REPO`) → `deploy` → `verify` on `sm37` (+ optional `sm61`/`sm86`) → release `.jsonld` reports → optional zero-rebuild digest `promote` to Docker Hub + `vars.MIRROR_REPO` (#729, #743) |
 | `verify.yml` (Verify) | standalone & reusable scope-graded verification (`canary` → `pipeline.ts` → optional isolated K80 `launches` → `report-ingest` + `report-diff` summary) without rebuilding (#729) |
-| `build.yml` (Build) | toolchain check; with `build_image`, compile, retag, optionally push `candidate_tag` to `vars.CANDIDATE_REPO`, and remove the build cache it wrote and the image it replaced (#743) |
+| `build.yml` (Build) | toolchain check; with `build_image`, compile via `compile-in-builder.sh` (script-managed out-of-source cache, `fleet` 3-arch or `release` 9-arch profile, auto `.stamp` invalidation), package with `Dockerfile.package`, retag, and optionally push `candidate_tag` to `vars.CANDIDATE_REPO` (#743, #757) |
 | `deploy.yml` (Deploy) | GPU hand-over, optional candidate `image` pull, container up, health checks, GPU back (#743) |
 
 ## The host decides the server under test
@@ -100,7 +100,8 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 | `OLLAMA37_GPU_DEVICES` (default `all`) | `judge-up.sh` and `docker-compose.ci.yml`: pin CI and judge containers to one GPU UUID on mixed-GPU hosts (#743) |
 | `OLLAMA37_PORT` (default `11434`), `OLLAMA37_JUDGE_PORT` (default `11435`), `OLLAMA37_JUDGE_CONTAINER` (default `ollama37-judge`) | per-runner port/container isolation when two GPU runners share a host (#743) |
 | `OLLAMA37_CONTAINER` (default `ollama37`) | `deploy.sh`, `lib/gpu.ts`: VRAM attribution, the launch count, the prefill counts in its log |
-| `OLLAMA37_ROOT` (default: two levels above the script) | `build-image.sh`, `deploy.sh`, `gpu-yield.sh`, `launch-count.sh`: the repo root that holds `docker/` |
+| `OLLAMA37_BUILD_CACHE`, `OLLAMA37_BUILD_JOBS`, `OLLAMA37_BUILD_PROFILE`, `OLLAMA37_BUILD_CLEAN` | `compile-in-builder.sh` / `build-image.sh`: host cache root (default `~/.cache/ollama37-build`), parallel compile jobs cap, arch profile (`fleet` `37;61;86` or `release` `37..86`), and `--clean` override (#757) |
+| `OLLAMA37_ROOT` (default: two levels above the script) | `build-image.sh`, `compile-in-builder.sh`, `deploy.sh`, `gpu-yield.sh`, `launch-count.sh`: the repo root that holds `docker/` |
 | `OLLAMA37_LAUNCH_FILE` (default `/tmp/ollama37-launches`) | `launch-count.sh`, `launches.ts`: the file in the container that holds the launch count |
 | `OLLAMA37_COMPOSE_FALLBACK` (`1`) | `gpu-yield.sh`: on a host with no `OLLAMA37_SERVICE`, start the container with docker compose |
 | `OLLAMA37_DIE_MIB` (default 11441) | `models.ts`: one die's memory, for the VRAM check |

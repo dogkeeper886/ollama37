@@ -50,6 +50,8 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       build_image: ${{ inputs.build_image }}
+      build_profile: release
+      clean_cache: true
       candidate_tag: ${{ inputs.release_tag }}-rc-${{ github.run_number }}
       runner_label: ${{ inputs.runner_label }}
 
