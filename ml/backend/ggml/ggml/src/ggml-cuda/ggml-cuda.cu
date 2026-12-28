@@ -3588,6 +3588,11 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                         continue;
                     }
 
+                    if (int n_mmvq = ggml_cuda_try_fuse_mmvq_k80(cuda_ctx, cgraph, i)) {
+                        i += n_mmvq;
+                        continue;
+                    }
+
                     if (node->op == GGML_OP_MUL) {
                         if (int n_moe = ggml_cuda_try_fuse_moe_weighted_reduction(cuda_ctx, cgraph, i)) {
                             i += n_moe;

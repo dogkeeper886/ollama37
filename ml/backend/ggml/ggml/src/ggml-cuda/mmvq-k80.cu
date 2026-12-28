@@ -7,10 +7,12 @@ static constexpr int MMVQ_K80_WARPS = 4;
 // c % ny, and writes dst block c. A plain mat-vec passes ids = nullptr and a single slot.
 struct mmvq_k80_channels {
     const int32_t * ids;
-    size_t  x_stride;   // bytes between src0 experts
-    int     ny;         // prepared inputs; 1 when every slot shares one
-    int64_t y_stride;   // floats between prepared inputs
-    int64_t dst_stride; // floats between dst slots
+    size_t  x_stride;    // bytes between src0 experts
+    int     ny;          // prepared inputs; 1 when every slot shares one
+    int64_t y_stride;    // floats between prepared inputs
+    int64_t dst_stride;  // floats between dst slots
+    const float * bias;  // optional per-row (or per-expert) F32 bias (#746)
+    int64_t bias_stride; // floats between expert biases
 };
 
 // ys[i] = y[i]. ysum16[g] = sum of y over the 16 values of group g, for MXFP4's bias; skipped when
@@ -38,37 +40,17 @@ static __global__ void mmvq_k80_prep(const float * __restrict__ y, const int64_t
     }
 }
 
-// An integer below 2^23 placed in the mantissa of 2^23, minus 2^23: exact, with no int-to-float conversion.
-static __device__ __forceinline__ float mmvq_k80_magic(const uint32_t bits) {
-    return __int_as_float(0x4B000000u | bits) - 8388608.0f;
-}
-
-// Byte k of q placed in the mantissa of 2^23 by one PRMT (bytes: q.k, 0, 0, 0x4B), as a float: 2^23 + byte (#584).
-// It replaces a mask and an OR per value.
-template <int k>
-static __device__ __forceinline__ float mmvq_k80_byte(const uint32_t q) {
-    return __int_as_float(__byte_perm(q, 0x4B000000u, 0x7440 + k));
-}
-
-// The sum of 16 inputs, added in the order mmvq_k80_prep's shuffles add them, so the result is the same (#628).
-static __device__ __forceinline__ float mmvq_k80_sum16(const float4 v[4]) {
-    // value i is component i%4 of v[i/4]; the shuffles first add values i and i+8, then i and i+4, i+2, i+1
-    const float b0 = (v[0].x + v[2].x) + (v[1].x + v[3].x);
-    const float b1 = (v[0].y + v[2].y) + (v[1].y + v[3].y);
-    const float b2 = (v[0].z + v[2].z) + (v[1].z + v[3].z);
-    const float b3 = (v[0].w + v[2].w) + (v[1].w + v[3].w);
-    return (b0 + b2) + (b1 + b3);
-}
-
 // One warp computes MMVQ_K80_ROWS rows. Lane t reads 16 qs bytes of block (b0 + t/8): chunk j = (t%8)/2,
 // offset l = 16*(t%2). Low nibbles are values 64j+l.., sub-block 2j; high nibbles are 64j+32+l.., sub-block 2j+1.
 static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q4_K(
         const char * __restrict__ x, const float * __restrict__ ys,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
-    x      += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
+    const int e_id = ch.ids ? ch.ids[c] : 0;
+    x      += (size_t) e_id * ch.x_stride;
     ys     += (c % ch.ny) * ch.y_stride;
     dst    += c * ch.dst_stride;
+    const float * bias = ch.bias ? (ch.bias + (size_t) e_id * ch.bias_stride) : nullptr;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_ROWS;
     if (row0 >= nrows) {
@@ -139,18 +121,12 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q4_K
     for (int r = 0; r < MMVQ_K80_ROWS; ++r) {
         const float v = warp_reduce_sum(acc[r]);
         if (lane == 0 && row0 + r < nrows) {
-            dst[row0 + r] = v;
+            dst[row0 + r] = bias ? (v + bias[row0 + r]) : v;
         }
     }
 }
 
 static constexpr int MMVQ_K80_Q6_K_ROWS = 2; // q6_K is arithmetic-bound here; 2 rows keeps registers low (#567)
-
-// 4 bytes from a 2-byte-aligned address: a q6_K block is 210 bytes, so every other block is only 2-byte aligned.
-static __device__ __forceinline__ uint32_t mmvq_k80_ld4(const char * p) {
-    const uint16_t * q = (const uint16_t *) p;
-    return (uint32_t) __ldg(q) | ((uint32_t) __ldg(q + 1) << 16);
-}
 
 // One warp computes MMVQ_K80_Q6_K_ROWS rows, 2 blocks per step. Lane t decodes, in block (b0 + t/16) and
 // half h = (t/8)%2, the values h*128 + g*32 + l0 + k for g, k in 0..3 with l0 = 4*(t%8): their low 4 bits
@@ -160,9 +136,11 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q6_K
         const char * __restrict__ x, const float * __restrict__ ys,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
-    x   += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
+    const int e_id = ch.ids ? ch.ids[c] : 0;
+    x   += (size_t) e_id * ch.x_stride;
     ys  += (c % ch.ny) * ch.y_stride;
     dst += c * ch.dst_stride;
+    const float * bias = ch.bias ? (ch.bias + (size_t) e_id * ch.bias_stride) : nullptr;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_Q6_K_ROWS;
     if (row0 >= nrows) {
@@ -222,7 +200,7 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q6_K
     for (int r = 0; r < MMVQ_K80_Q6_K_ROWS; ++r) {
         const float v = warp_reduce_sum(acc[r]);
         if (lane == 0 && row0 + r < nrows) {
-            dst[row0 + r] = v;
+            dst[row0 + r] = bias ? (v + bias[row0 + r]) : v;
         }
     }
 }
@@ -236,9 +214,11 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q8_0
         const char * __restrict__ x, const float * __restrict__ ys,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
-    x   += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
+    const int e_id = ch.ids ? ch.ids[c] : 0;
+    x   += (size_t) e_id * ch.x_stride;
     ys  += (c % ch.ny) * ch.y_stride;
     dst += c * ch.dst_stride;
+    const float * bias = ch.bias ? (ch.bias + (size_t) e_id * ch.bias_stride) : nullptr;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_Q8_0_ROWS;
     if (row0 >= nrows) {
@@ -284,17 +264,12 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q8_0
     for (int r = 0; r < MMVQ_K80_Q8_0_ROWS; ++r) {
         const float v = warp_reduce_sum(acc[r]);
         if (lane == 0 && row0 + r < nrows) {
-            dst[row0 + r] = v;
+            dst[row0 + r] = bias ? (v + bias[row0 + r]) : v;
         }
     }
 }
 
 static constexpr int MMVQ_K80_Q5_1_ROWS = 4;
-
-// 4 bits spread to bit 4 of 4 bytes: the 5th bit of 4 q5_1 values, placed above their nibbles.
-static __device__ __forceinline__ uint32_t mmvq_k80_q5_1_high(const uint32_t bits) {
-    return (bits * 0x02040810u) & 0x10101010u;
-}
 
 // One warp computes MMVQ_K80_Q5_1_ROWS rows, 8 blocks per step. Lane t reads qs bytes 4h..4h+3 of block
 // (b0 + t/4), with h = t%4: their low nibbles are values 4h.., their high nibbles values 16+4h.., and qh holds
@@ -303,9 +278,11 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q5_1
         const char * __restrict__ x, const float * __restrict__ ys,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
-    x   += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
+    const int e_id = ch.ids ? ch.ids[c] : 0;
+    x   += (size_t) e_id * ch.x_stride;
     ys  += (c % ch.ny) * ch.y_stride;
     dst += c * ch.dst_stride;
+    const float * bias = ch.bias ? (ch.bias + (size_t) e_id * ch.bias_stride) : nullptr;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_Q5_1_ROWS;
     if (row0 >= nrows) {
@@ -352,29 +329,12 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q5_1
     for (int r = 0; r < MMVQ_K80_Q5_1_ROWS; ++r) {
         const float v = warp_reduce_sum(acc[r]);
         if (lane == 0 && row0 + r < nrows) {
-            dst[row0 + r] = v;
+            dst[row0 + r] = bias ? (v + bias[row0 + r]) : v;
         }
     }
 }
 
 static constexpr int MMVQ_K80_MXFP4_ROWS = 4;
-
-// 48 + v for the 4 MXFP4 values in the low 16 bits of q, as floats, each times its input, added to s.
-// A value's low 3 bits index its magnitude {0, 1, 2, 3, 4, 6, 8, 12} and bit 3 is its sign, so one PRMT, which
-// selects bytes by 3-bit indices, looks up 4 magnitudes at once, as m = 64 + 4*magnitude, and a second, on the
-// bits one place up, gives 0x7F for each negative value: (m ^ 0x7F) + 1 = 64 - 4*magnitude. That byte placed in
-// bits 16..23 of 0x42000000 is the float 48 + v, exactly; the caller starts s at -48 times the sum of the inputs.
-static __device__ __forceinline__ float mmvq_k80_mxfp4_dot4(const uint32_t q, const float y0, const float y1,
-        const float y2, const float y3, float s) {
-    const uint32_t m    = __byte_perm(0x4C484440u, 0x70605850u, q);
-    const uint32_t neg  = __byte_perm(0x00000000u, 0x7F7F7F7Fu, q >> 1);
-    const uint32_t code = (m ^ neg) + (neg & 0x01010101u);
-    s = fmaf(__int_as_float(__byte_perm(code, 0x42000000u, 0x7044)), y0, s);
-    s = fmaf(__int_as_float(__byte_perm(code, 0x42000000u, 0x7144)), y1, s);
-    s = fmaf(__int_as_float(__byte_perm(code, 0x42000000u, 0x7244)), y2, s);
-    s = fmaf(__int_as_float(__byte_perm(code, 0x42000000u, 0x7344)), y3, s);
-    return s;
-}
 
 // One warp computes MMVQ_K80_MXFP4_ROWS rows, 32 blocks per step, one block per lane. A block is 17 bytes, so
 // its 16 qs bytes are read as the 5 whole words that hold them and shifted into place. Byte j of qs holds
@@ -383,10 +343,12 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_mxfp
         const char * __restrict__ x, const float * __restrict__ ys, const float * __restrict__ ysum16,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
-    x      += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
+    const int e_id = ch.ids ? ch.ids[c] : 0;
+    x      += (size_t) e_id * ch.x_stride;
     ys     += (c % ch.ny) * ch.y_stride;
     ysum16 += (c % ch.ny) * (ch.y_stride / 16);
     dst    += c * ch.dst_stride;
+    const float * bias = ch.bias ? (ch.bias + (size_t) e_id * ch.bias_stride) : nullptr;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_MXFP4_ROWS;
     if (row0 >= nrows) {
@@ -434,7 +396,7 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_mxfp
     for (int r = 0; r < MMVQ_K80_MXFP4_ROWS; ++r) {
         const float v = warp_reduce_sum(acc[r]);
         if (lane == 0 && row0 + r < nrows) {
-            dst[row0 + r] = v;
+            dst[row0 + r] = bias ? (v + bias[row0 + r]) : v;
         }
     }
 }
@@ -449,9 +411,11 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_iq4_
         const char * __restrict__ x, const float * __restrict__ ys,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
-    x   += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
+    const int e_id = ch.ids ? ch.ids[c] : 0;
+    x   += (size_t) e_id * ch.x_stride;
     ys  += (c % ch.ny) * ch.y_stride;
     dst += c * ch.dst_stride;
+    const float * bias = ch.bias ? (ch.bias + (size_t) e_id * ch.bias_stride) : nullptr;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_IQ4_NL_ROWS;
     if (row0 >= nrows) {
@@ -503,7 +467,7 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_iq4_
     for (int r = 0; r < MMVQ_K80_IQ4_NL_ROWS; ++r) {
         const float v = warp_reduce_sum(acc[r]);
         if (lane == 0 && row0 + r < nrows) {
-            dst[row0 + r] = v;
+            dst[row0 + r] = bias ? (v + bias[row0 + r]) : v;
         }
     }
 }
@@ -516,9 +480,11 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q2_0
         const char * __restrict__ x, const float * __restrict__ ys,
         float * __restrict__ dst, const int ncols, const int nrows, const size_t row_bytes, const mmvq_k80_channels ch) {
     const int c = blockIdx.y;
-    x   += (size_t) (ch.ids ? ch.ids[c] : 0) * ch.x_stride;
+    const int e_id = ch.ids ? ch.ids[c] : 0;
+    x   += (size_t) e_id * ch.x_stride;
     ys  += (c % ch.ny) * ch.y_stride;
     dst += c * ch.dst_stride;
+    const float * bias = ch.bias ? (ch.bias + (size_t) e_id * ch.bias_stride) : nullptr;
     const int lane = threadIdx.x;
     const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_Q2_0_ROWS;
     if (row0 >= nrows) {
@@ -576,7 +542,7 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q2_0
     for (int r = 0; r < MMVQ_K80_Q2_0_ROWS; ++r) {
         const float v = warp_reduce_sum(acc[r]);
         if (lane == 0 && row0 + r < nrows) {
-            dst[row0 + r] = v;
+            dst[row0 + r] = bias ? (v + bias[row0 + r]) : v;
         }
     }
 }
@@ -598,13 +564,13 @@ bool ggml_cuda_should_use_mmvq_k80(const ggml_tensor * src0, const ggml_tensor *
 
 // Prepares the ny inputs (input c at src1 + c*src1_stride floats) and runs src0's kernel over nslots.
 static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const float * src1,
-        const int64_t src1_stride, const int nslots, mmvq_k80_channels ch, float * dst) {
+        const int64_t src1_stride, const int nslots, mmvq_k80_channels ch, float * dst, bool force_stage) {
     const int ncols = src0->ne[0];
     const int nrows = src0->ne[1];
     cudaStream_t stream = ctx.stream();
 
     // Every type but MXFP4 reads an input aligned for float4 where it is; q4_K sums its groups itself (#628).
-    const bool in_place = src0->type != GGML_TYPE_MXFP4 && (uintptr_t) src1 % 16 == 0 && src1_stride % 4 == 0;
+    const bool in_place = !force_stage && src0->type != GGML_TYPE_MXFP4 && (uintptr_t) src1 % 16 == 0 && src1_stride % 4 == 0;
     ggml_cuda_pool_alloc<float> ys(ctx.pool());
     ggml_cuda_pool_alloc<float> ysum16(ctx.pool()); // MXFP4's bias uses it
     const float * y = src1;
@@ -653,9 +619,10 @@ static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor *
     CUDA_CHECK(cudaGetLastError());
 }
 
-void ggml_cuda_mul_mat_vec_q_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    const mmvq_k80_channels ch = { nullptr, 0, 1, 0, 0 };
-    mmvq_k80_launch(ctx, src0, (const float *) src1->data, 0, 1, ch, (float *) dst->data);
+void ggml_cuda_mul_mat_vec_q_k80(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
+        const float * bias, int64_t bias_stride, bool force_stage) {
+    const mmvq_k80_channels ch = { nullptr, 0, 1, 0, 0, bias, bias_stride };
+    mmvq_k80_launch(ctx, src0, (const float *) src1->data, 0, 1, ch, (float *) dst->data, force_stage);
 }
 
 bool ggml_cuda_should_use_mmvq_k80_id(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids,
@@ -673,10 +640,10 @@ bool ggml_cuda_should_use_mmvq_k80_id(const ggml_tensor * src0, const ggml_tenso
 }
 
 void ggml_cuda_mul_mat_vec_q_k80_id(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1,
-        const ggml_tensor * ids, ggml_tensor * dst) {
+        const ggml_tensor * ids, ggml_tensor * dst, const float * bias, int64_t bias_stride, bool force_stage) {
     const int n_used = ids->ne[0];
-    const mmvq_k80_channels ch = { (const int32_t *) ids->data, src0->nb[2], (int) src1->ne[1], 0, (int64_t) (dst->nb[1] / sizeof(float)) };
-    mmvq_k80_launch(ctx, src0, (const float *) src1->data, src1->nb[1] / sizeof(float), n_used, ch, (float *) dst->data);
+    const mmvq_k80_channels ch = { (const int32_t *) ids->data, src0->nb[2], (int) src1->ne[1], 0, (int64_t) (dst->nb[1] / sizeof(float)), bias, bias_stride };
+    mmvq_k80_launch(ctx, src0, (const float *) src1->data, src1->nb[1] / sizeof(float), n_used, ch, (float *) dst->data, force_stage);
 }
 
 // Batch 2-MMVQ_K80_MAX_NY (#461): q4_K and q6_K for the NY inputs of a speculative-decoding check. Each block stages
