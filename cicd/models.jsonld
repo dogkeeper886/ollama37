@@ -68,7 +68,7 @@
     { "@id": "#tag/modality:tools", "@type": "DefinedTerm", "termCode": "modality:tools", "name": "Tool-calling capability", "inDefinedTermSet": { "@id": "#tags" } },
     { "@id": "#tag/modality:thinking", "@type": "DefinedTerm", "termCode": "modality:thinking", "name": "Thinking/reasoning capability", "inDefinedTermSet": { "@id": "#tags" } },
 
-    { "@id": "#tag/placement:1-die", "@type": "DefinedTerm", "termCode": "placement:1-die", "name": "Fits on one 12 GiB K80 die", "inDefinedTermSet": { "@id": "#tags" } },
+    { "@id": "#tag/placement:1-die", "@type": "DefinedTerm", "termCode": "placement:1-die", "name": "Fits on one 11-12 GiB GPU (K80 die, 1080 Ti, RTX 3060)", "inDefinedTermSet": { "@id": "#tags" } },
     { "@id": "#tag/placement:multi-die", "@type": "DefinedTerm", "termCode": "placement:multi-die", "name": "Spans multiple K80 dies (>11 GiB)", "inDefinedTermSet": { "@id": "#tags" } },
 
     {
@@ -82,7 +82,7 @@
           "identifier": "bonsai-2:9b",
           "name": "bonsai-2:9b",
           "fileSize": "3.0 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole Q2_0 and prism.hadamard (fwht.cu) coverage model.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -104,7 +104,7 @@
           "identifier": "deepseek-r1:1.5b",
           "name": "deepseek-r1:1.5b",
           "fileSize": "1.0 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole qwen2 (llama.cpp compat) and template thinking coverage model.",
           "about": [
             { "@id": "#tag/engine:llamacpp" },
@@ -122,7 +122,7 @@
           "identifier": "deepseek-r1:8b",
           "name": "deepseek-r1:8b",
           "fileSize": "4.9 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole qwen3 (Go engine) coverage model.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -159,7 +159,7 @@
           "identifier": "gemma3:270m",
           "name": "gemma3:270m",
           "fileSize": "0.3 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole Q8_0 quant and fastest 1-die gemma3 smoke check.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -177,7 +177,7 @@
           "identifier": "gemma3:4b",
           "name": "gemma3:4b",
           "fileSize": "3.1 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Smallest gemma3 Q4_K_M with built-in vision and SWA.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -215,7 +215,7 @@
           "identifier": "gemma3n:e2b",
           "name": "gemma3n:e2b",
           "fileSize": "5.2 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole gemma3n (AltUp/PLE) coverage model.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -234,7 +234,7 @@
           "identifier": "gemma4:e2b",
           "name": "gemma4:e2b",
           "fileSize": "6.7 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole gemma4 with PLE, shared KV layers, and built-in GGUF vision/audio; smallest gemma4 parser.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -257,7 +257,7 @@
           "identifier": "gemma4:12b",
           "name": "gemma4:12b",
           "fileSize": "7.0 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole gemma4uv split projector and CI audio check; 1-die dense gemma4 without PLE.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -340,7 +340,7 @@
           "identifier": "ifm/k2-horizon:7b",
           "name": "ifm/k2-horizon:7b",
           "fileSize": "5.2 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole k2-horizon architecture and k2-horizon parser coverage model.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -379,7 +379,7 @@
           "identifier": "lfm2.5-thinking:1.2b",
           "name": "lfm2.5-thinking:1.2b",
           "fileSize": "0.7 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole lfm2 dense (llama.cpp) and lfm2-thinking parser coverage model.",
           "about": [
             { "@id": "#tag/engine:llamacpp" },
@@ -398,7 +398,7 @@
           "identifier": "lfm2.5:8b",
           "name": "lfm2.5:8b",
           "fileSize": "4.8 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole lfm2moe (llama.cpp MoE) coverage model.",
           "about": [
             { "@id": "#tag/engine:llamacpp" },
@@ -417,7 +417,7 @@
           "identifier": "llama3.1:8b",
           "name": "llama3.1:8b",
           "fileSize": "4.6 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole llama (llama.cpp compat) and template tool-calling coverage model.",
           "about": [
             { "@id": "#tag/engine:llamacpp" },
@@ -435,7 +435,7 @@
           "identifier": "ministral-3:3b",
           "name": "ministral-3:3b",
           "fileSize": "2.8 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole mistral3 architecture and ministral parser coverage model.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -516,7 +516,7 @@
           "identifier": "ornith-1.5:9b",
           "name": "ornith-1.5:9b",
           "fileSize": "6.1 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Core: pinned CI judge; 1-die qwen35 dense with ornith parser and split vision.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -558,7 +558,7 @@
           "identifier": "qwen3-vl:2b",
           "name": "qwen3-vl:2b",
           "fileSize": "1.8 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole qwen3vl dense architecture and smallest qwen3-vl-thinking parser.",
           "about": [
             { "@id": "#tag/engine:go" },
@@ -598,7 +598,7 @@
           "identifier": "qwen3.5:9b",
           "name": "qwen3.5:9b",
           "fileSize": "6.1 GiB",
-          "memoryRequirements": "12 GiB",
+          "memoryRequirements": "10 GiB",
           "description": "Sole qwen35 with built-in GGUF vision and qwen3.5 parser on Q4_K_M.",
           "about": [
             { "@id": "#tag/engine:go" },

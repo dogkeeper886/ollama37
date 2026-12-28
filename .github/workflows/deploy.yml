@@ -13,6 +13,11 @@ on:
         required: false
         default: false
         type: boolean
+      image:
+        description: "Optional image override to pull and deploy (e.g. candidate tag from build.yml, #743)"
+        required: false
+        default: ""
+        type: string
       runner_label:
         description: "Which GPU testbed. sm37 = Tesla K80 (reference). sm61 = GTX 1080 Ti, sm86 = RTX 3060."
         required: false
@@ -22,6 +27,7 @@ on:
   workflow_call:
     inputs:
       restart: { required: false, default: false, type: boolean }
+      image: { required: false, default: "", type: string }
       runner_label: { required: false, default: "sm37", type: string }
 
 jobs:
@@ -31,6 +37,8 @@ jobs:
     timeout-minutes: 30
     env:
       OLLAMA37_ROOT: ${{ github.workspace }}
+      OLLAMA37_IMAGE: ${{ inputs.image }}
+      OLLAMA37_PULL: ${{ inputs.image != '' && '1' || '' }}
       RESTART: ${{ inputs.restart && '--restart' || '' }}
       # On a host with no OLLAMA37_SERVICE, bring the container up rather than wait
       # on a server nobody started -- deploy is where the container is owned.

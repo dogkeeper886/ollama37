@@ -1,0 +1,32 @@
+# Pin this Deployment to one specific card on a mixed-GPU k3s agent via
+# RuntimeClass/nvidia + NVIDIA_VISIBLE_DEVICES=<GPU-UUID>, rather than the
+# generic nvidia.com/gpu device plugin (which treats mixed cards as identical).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama37
+spec:
+  template:
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector:
+        kubernetes.io/hostname: gpu-node-1
+      tolerations:
+        - key: gpu
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      containers:
+        - name: ollama37
+          env:
+            - name: NVIDIA_VISIBLE_DEVICES
+              value: "GPU-REPLACE-WITH-UUID"
+      volumes:
+        - name: ollama-data
+          hostPath:
+            path: /var/lib/ollama/data
+            type: DirectoryOrCreate
+        - name: ollama-models
+          hostPath:
+            path: /var/lib/ollama/models
+            type: Directory

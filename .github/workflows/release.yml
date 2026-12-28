@@ -1,15 +1,16 @@
 name: Release
 
-# Full release gate (#729): build the image, deploy and health-check it, then run
-# the full catalog verification matrix (canary + 25 infer + 8 short throughput +
-# 3 core 8k throughput + 12 mcp-eval + 25 K80 launches) and produce the
-# Schema.org JSON-LD release report artifact for cicd/reports/releases/.
+# Full release gate (#729, #743): compile once (pushing a candidate image when
+# vars.CANDIDATE_REPO is configured), deploy and verify across sm37 (and
+# optionally sm61/sm86), produce Schema.org JSON-LD release report artifacts,
+# and optionally promote the verified digest (zero rebuild) to Docker Hub and
+# vars.MIRROR_REPO.
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag for the Schema.org report (e.g. v2.4.0)"
+        description: "Release tag for the Schema.org report and promoted image (e.g. v2.4.0)"
         required: true
         type: string
       build_image:
@@ -23,26 +24,45 @@ on:
         default: true
         type: boolean
       runner_label:
-        description: "Which GPU testbed. sm37 = Tesla K80 (full validation including launches)."
+        description: "Primary GPU testbed. sm37 = Tesla K80 (full validation including launches)."
         required: false
         default: "sm37"
         type: choice
         options: ["sm37", "sm61", "sm86"]
+      verify_sm61:
+        description: "Also deploy and verify the candidate image on sm61 (GTX 1080 Ti)"
+        required: false
+        default: false
+        type: boolean
+      verify_sm86:
+        description: "Also deploy and verify the candidate image on sm86 (RTX 3060)"
+        required: false
+        default: false
+        type: boolean
+      promote_image:
+        description: "Promote the verified candidate digest to Docker Hub (+ vars.MIRROR_REPO) after all gates pass"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
       build_image: ${{ inputs.build_image }}
+      candidate_tag: ${{ inputs.release_tag }}-rc-${{ github.run_number }}
       runner_label: ${{ inputs.runner_label }}
+
   deploy:
     needs: build
     uses: ./.github/workflows/deploy.yml
     with:
       restart: ${{ inputs.restart }}
+      image: ${{ needs.build.outputs.candidate_image }}
       runner_label: ${{ inputs.runner_label }}
+
   verify:
-    needs: deploy
+    needs: [build, deploy]
     uses: ./.github/workflows/verify.yml
     secrets: inherit
     with:
@@ -51,4 +71,73 @@ jobs:
       include_core_8k: true
       include_launches: true
       release_tag: ${{ inputs.release_tag }}
+      image: ${{ needs.build.outputs.candidate_image }}
       runner_label: ${{ inputs.runner_label }}
+
+  deploy_sm61:
+    needs: build
+    if: inputs.verify_sm61
+    uses: ./.github/workflows/deploy.yml
+    with:
+      restart: ${{ inputs.restart }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm61
+
+  verify_sm61:
+    needs: [build, deploy_sm61]
+    if: inputs.verify_sm61
+    uses: ./.github/workflows/verify.yml
+    secrets: inherit
+    with:
+      scope: active
+      checks: auto
+      include_core_8k: true
+      include_launches: false
+      release_tag: ${{ inputs.release_tag }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm61
+
+  deploy_sm86:
+    needs: build
+    if: inputs.verify_sm86
+    uses: ./.github/workflows/deploy.yml
+    with:
+      restart: ${{ inputs.restart }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm86
+
+  verify_sm86:
+    needs: [build, deploy_sm86]
+    if: inputs.verify_sm86
+    uses: ./.github/workflows/verify.yml
+    secrets: inherit
+    with:
+      scope: active
+      checks: auto
+      include_core_8k: true
+      include_launches: false
+      release_tag: ${{ inputs.release_tag }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm86
+
+  promote:
+    needs: [build, verify, verify_sm61, verify_sm86]
+    if: >-
+      always() && inputs.promote_image &&
+      needs.build.result == 'success' &&
+      needs.verify.result == 'success' &&
+      (needs.verify_sm61.result == 'success' || needs.verify_sm61.result == 'skipped') &&
+      (needs.verify_sm86.result == 'success' || needs.verify_sm86.result == 'skipped')
+    runs-on: [self-hosted, "${{ inputs.runner_label }}"]
+    environment: cicd-1
+    timeout-minutes: 30
+    env:
+      SOURCE_IMAGE: ${{ needs.build.outputs.candidate_digest || needs.build.outputs.candidate_image || 'dogkeeper886/ollama37:latest' }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPO || 'dogkeeper886/ollama37' }}
+      MIRROR_REPO: ${{ vars.MIRROR_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/identify-host
+      - name: Promote verified image
+        run: cicd/scripts/promote-image.sh

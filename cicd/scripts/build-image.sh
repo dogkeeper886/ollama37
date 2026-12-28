@@ -17,6 +17,10 @@
 #   OLLAMA_VERSION   required with --build; baked into the binary. A build without
 #                    it defaults to 0.0.0 and the registry answers 412 to every gated
 #                    pull, so this refuses rather than build that image.
+#   CANDIDATE_IMAGE  optional registry tag (e.g. registry/ollama37:v2.4.0-rc1). When
+#                    set with --build, tags and pushes the candidate image so other
+#                    GPU runners (sm61, sm86) can pull and verify the exact same build
+#                    before release promotion (#743).
 #   OLLAMA37_ROOT    repo root holding docker/ (default: two levels above this script)
 set -uo pipefail
 
@@ -75,6 +79,18 @@ if [ "${1:-}" = "--build" ] && [ "$failed" -eq 0 ]; then
   docker tag ollama37:latest dogkeeper886/ollama37:latest \
     && ok "retagged $(docker image inspect dogkeeper886/ollama37:latest --format '{{.Id}}' | cut -c1-19) as dogkeeper886/ollama37:latest" \
     || fail "retag"
+  if [ -n "${CANDIDATE_IMAGE:-}" ]; then
+    if docker tag ollama37:latest "$CANDIDATE_IMAGE" && docker push "$CANDIDATE_IMAGE"; then
+      digest=$(docker image inspect "$CANDIDATE_IMAGE" --format '{{index .RepoDigests 0}}' 2>/dev/null || true)
+      ok "pushed candidate $CANDIDATE_IMAGE${digest:+ ($digest)}"
+      if [ -n "${GITHUB_OUTPUT:-}" ]; then
+        echo "candidate_image=$CANDIDATE_IMAGE" >> "$GITHUB_OUTPUT"
+        [ -z "$digest" ] || echo "candidate_digest=$digest" >> "$GITHUB_OUTPUT"
+      fi
+    else
+      fail "push candidate $CANDIDATE_IMAGE"
+    fi
+  fi
   # Remove only the image this build left with no tag: the judge's image has no tag either
   # (pinned by digest), and rmi without -f refuses an image a container still uses.
   if [ -n "$old" ] && [ "$(docker image inspect "$old" --format '{{len .RepoTags}}' 2>/dev/null)" = 0 ]; then
