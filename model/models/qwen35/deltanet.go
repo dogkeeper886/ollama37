@@ -135,6 +135,8 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	default:
 		return nil, errors.New("qwen3next: missing attn_qkv/attn_gate or ssm_in projections")
 	}
+	// Put z in the graph before the conv/GDN block so the gated RMSNorm at the end sits adjacent to its activation (#745).
+	ctx.Forward(z)
 
 	var beta ml.Tensor
 	var alpha ml.Tensor
@@ -185,12 +187,9 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	if gdn.SSMNorm == nil || gdn.SSMOut == nil {
 		return nil, errors.New("qwen3next: missing linear attention ssm_norm/ssm_out projections")
 	}
+	// Put alpha and beta in the graph before the conv/GDN block so the gate prologue sits adjacent to GatedDeltaStep (#745).
+	ctx.Forward(alpha, beta)
 
-	// Compute gate: softplus(alpha + dt_bias) * -A
-	alphaBiased := alpha.Add(ctx, gdn.SSMDT)
-	alphaSoftplus := alphaBiased.Softplus(ctx)
-	gate := alphaSoftplus.Mul(ctx, gdn.SSMA)
-	gate = gate.Reshape(ctx, 1, numVHeads, nSeqTokens, nSeqs)
 	qkvMixed = qkvMixed.Permute(ctx, 1, 0, 2, 3)
 
 	// Get conv state from cache
@@ -211,9 +210,11 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 	lastConvStates := convInput.Slice(ctx, 0, nSeqTokens, nSeqTokens+convKernelSize-1, 1).Contiguous(ctx)
 	cache.UpdateConvState(ctx, layer, lastConvStates)
 
-	// Apply SSM convolution (kernel must be F32 for Metal)
+	// Apply SSM convolution (kernel must be F32 for Metal) and commit right after UpdateConvState
+	// so the CUDA backend can fuse history gather, state update, conv, and SiLU (#745).
 	convOutput := convInput.SSMConv(ctx, gdn.SSMConv1D.Weight)
 	convOutput = convOutput.SILU(ctx)
+	ctx.Forward(convOutput)
 
 	// Reshape for extraction. The SILU output is contiguous, so this is a view, not a copy (#628).
 	convQKVMix := convOutput.Reshape(ctx, qkvDim, nSeqTokens*nSeqs)
@@ -260,6 +261,12 @@ func (gdn *GatedDeltaNet) Forward(ctx ml.Context, hiddenStates, _ ml.Tensor, cac
 			kConv = kRepeated.Reshape(ctx, headKDim, numKHeads*repeatFactor, nSeqTokens, nSeqs)
 		}
 	}
+
+	// Compute gate: softplus(alpha + dt_bias) * -A right before GatedDeltaStep so the CUDA backend fuses it (#745).
+	alphaBiased := alpha.Add(ctx, gdn.SSMDT)
+	alphaSoftplus := alphaBiased.Softplus(ctx)
+	gate := alphaSoftplus.Mul(ctx, gdn.SSMA)
+	gate = gate.Reshape(ctx, 1, numVHeads, nSeqTokens, nSeqs)
 
 	// Choose computation mode based on sequence length
 	var attnOut ml.Tensor
