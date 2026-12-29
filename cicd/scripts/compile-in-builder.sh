@@ -25,7 +25,7 @@
 #   OLLAMA37_BUILD_JOBS      parallel build jobs cap (default: nproc)
 #   OLLAMA37_CUDA_ARCHS      optional CMAKE_CUDA_ARCHITECTURES override
 #   OLLAMA37_CCACHE_REMOTE   optional HTTP remote ccache URL (e.g. http://192.168.1.7:8080;
-#                            auto-appends |layout=bazel|connect-timeout=500|keep-alive=true
+#                            auto-appends |layout=bazel|connect-timeout=1500|keep-alive=true
 #                            when no '|' options are present; non-fatal fallback if offline)
 #   OLLAMA37_CCACHE_MAXSIZE  local ccache cap (default: 10G)
 #   OLLAMA37_NO_CCACHE       1 = disable ccache even when installed in builder
@@ -309,7 +309,7 @@ if [ -n "$CCACHE_REMOTE" ]; then
   if [[ "$CCACHE_REMOTE" == *"|"* ]]; then
     CCACHE_REMOTE_SPEC="$CCACHE_REMOTE"
   else
-    CCACHE_REMOTE_SPEC="${CCACHE_REMOTE%/}|layout=bazel|connect-timeout=500|keep-alive=true"
+    CCACHE_REMOTE_SPEC="${CCACHE_REMOTE%/}|layout=bazel|connect-timeout=1500|keep-alive=true"
   fi
 fi
 
@@ -317,6 +317,7 @@ echo "compile-in-builder: version=${OLLAMA_VERSION} archs=${CUDA_ARCHS} jobs=${B
 
 t0=$(date +%s)
 docker run --rm \
+  --network=host \
   --user "$(id -u):$(id -g)" \
   -v "$ROOT:/src" \
   -v "$CACHE_ROOT:/cache" \
