@@ -1168,8 +1168,18 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 		// Selective MoE expert offload (#753): when an MoE model overflows VRAM under automatic
 		// placement, keep attention, KV cache, norms, shared FFN, and output on the GPU and spill
 		// only routed expert tensors (ffn_*_exps) to host RAM for the layers that don't fit.
+		// Because fullLayers already overflowed all GPUs in gl, spread baseLayers across every
+		// GPU with free VRAM rather than letting assignLayers stop at the first die that holds
+		// baseLayers alone (#779).
 		if libraryGpuLayers.Sum() < len(fullLayers) && s.moe && s.options.NumGPU < 0 && !requireFull && hasExperts {
-			baseGpuLayers := assignLayers(baseLayers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe)
+			spreadLastGPU := lastUsedGPU
+			for i := len(gl) - 1; i > spreadLastGPU; i-- {
+				if gl[i].FreeMemory > 0 {
+					spreadLastGPU = i
+					break
+				}
+			}
+			baseGpuLayers := assignLayers(baseLayers, gl, requireFull, s.options.NumGPU, spreadLastGPU, s.moe)
 			if baseGpuLayers.Sum() > libraryGpuLayers.Sum() {
 				remaining := make(map[ml.DeviceID]uint64, len(gl))
 				for _, g := range gl {
