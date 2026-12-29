@@ -79,6 +79,11 @@ type BackendParams struct {
 	// ProjectorPath is an optional separate vision projector GGUF whose tensors
 	// and vision metadata are loaded alongside the model's
 	ProjectorPath string
+
+	// HostExpertLayers lists repeating layer indices whose routed MoE expert
+	// tensors stay in host RAM while attention, KV cache, norms, and shared FFN
+	// remain on the GPU (#753).
+	HostExpertLayers []int
 }
 
 var backends = make(map[string]func(string, BackendParams) (Backend, error))

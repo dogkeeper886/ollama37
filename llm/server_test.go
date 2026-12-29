@@ -202,7 +202,7 @@ func TestLLMServerFitGPU(t *testing.T) {
 				s.mem.GPUs[i].Cache = make([]uint64, s.totalLayers)
 			}
 
-			gpuLayers, err := s.createLayout(systemInfo, gpus, s.mem, tt.requireFull, 0)
+			gpuLayers, _, err := s.createLayout(systemInfo, gpus, s.mem, tt.requireFull, 0, nil)
 			if err != tt.expectedErr {
 				t.Fatalf("fitGPU returned error: %v", err)
 			}
@@ -210,6 +210,97 @@ func TestLLMServerFitGPU(t *testing.T) {
 				t.Errorf("fitGPU assigned %v, want %v", gpuLayers, tt.expected)
 			}
 		})
+	}
+}
+
+func TestSelectiveMoEExpertOffload(t *testing.T) {
+	minMemory := 457 * format.MebiByte
+	systemInfo := ml.SystemInfo{TotalMemory: 32 * format.GibiByte, FreeMemory: 24 * format.GibiByte}
+	gpu0 := ml.DeviceInfo{
+		DeviceID:    ml.DeviceID{ID: "gpu0", Library: "CUDA"},
+		TotalMemory: 2 * format.GibiByte,
+		FreeMemory:  uint64(950*format.MebiByte + minMemory),
+	}
+
+	makeServer := func(numGPU int) *ollamaServer {
+		return &ollamaServer{
+			llmServer: llmServer{
+				options:     api.Options{Runner: api.Runner{NumGPU: numGPU}},
+				totalLayers: 5, // 4 repeating blocks (0..3) + output (4)
+			},
+			moe: true,
+		}
+	}
+
+	// 4 repeating layers: 50 MiB attention/dense + 400 MiB routed experts each; output: 100 MiB.
+	// Total = 1900 MiB (> 950 MiB VRAM), base = 300 MiB (fits easily with 650 MiB left -> 1 expert layer fits).
+	memPass1 := &ml.BackendMemory{
+		ExpertWeights: []uint64{400 * format.MebiByte, 400 * format.MebiByte, 400 * format.MebiByte, 400 * format.MebiByte, 0},
+		CPU: ml.DeviceMemory{
+			Weights: []uint64{450 * format.MebiByte, 450 * format.MebiByte, 450 * format.MebiByte, 450 * format.MebiByte, 100 * format.MebiByte},
+			Cache:   make([]uint64, 5),
+		},
+		GPUs: []ml.DeviceMemory{{
+			DeviceID: gpu0.DeviceID,
+			Weights:  make([]uint64, 5),
+			Cache:    make([]uint64, 5),
+		}},
+	}
+
+	s := makeServer(-1)
+	gpuLayers, hostExperts, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
+	if err != nil {
+		t.Fatalf("pass 1 error: %v", err)
+	}
+	if gpuLayers.Sum() != 5 {
+		t.Fatalf("pass 1 placed %d GPU layers, want 5 (%v)", gpuLayers.Sum(), gpuLayers)
+	}
+	wantHost := []int{0, 1, 2}
+	if fmt.Sprint(hostExperts) != fmt.Sprint(wantHost) {
+		t.Fatalf("pass 1 hostExperts = %v, want %v", hostExperts, wantHost)
+	}
+
+	// Pass 2 invariance: once layers 0,1,2 experts live in HostWeights, Weights[0..2] hold only base (50 MiB).
+	memPass2 := &ml.BackendMemory{
+		HostWeights:   3 * 400 * format.MebiByte,
+		ExpertWeights: memPass1.ExpertWeights,
+		CPU: ml.DeviceMemory{
+			Weights: make([]uint64, 5),
+			Cache:   make([]uint64, 5),
+		},
+		GPUs: []ml.DeviceMemory{{
+			DeviceID: gpu0.DeviceID,
+			Weights:  []uint64{50 * format.MebiByte, 50 * format.MebiByte, 50 * format.MebiByte, 450 * format.MebiByte, 100 * format.MebiByte},
+			Cache:    make([]uint64, 5),
+		}},
+	}
+	gpuLayers2, hostExperts2, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass2, false, 0, hostExperts)
+	if err != nil {
+		t.Fatalf("pass 2 error: %v", err)
+	}
+	if gpuLayers2.Hash() != gpuLayers.Hash() || fmt.Sprint(hostExperts2) != fmt.Sprint(wantHost) {
+		t.Fatalf("pass 2 drifted: layers=%v hostExperts=%v, want layers=%v hostExperts=%v", gpuLayers2, hostExperts2, gpuLayers, wantHost)
+	}
+
+	// When full model fits in VRAM, no experts are offloaded.
+	bigGPU := gpu0
+	bigGPU.FreeMemory = uint64(3*format.GibiByte + minMemory)
+	gpuLayersFull, hostExpertsFull, err := s.createLayout(systemInfo, []ml.DeviceInfo{bigGPU}, memPass1, false, 0, nil)
+	if err != nil {
+		t.Fatalf("full fit error: %v", err)
+	}
+	if gpuLayersFull.Sum() != 5 || len(hostExpertsFull) != 0 {
+		t.Fatalf("full fit = layers %d hostExperts %v, want 5 and empty", gpuLayersFull.Sum(), hostExpertsFull)
+	}
+
+	// Explicit num_gpu disables selective expert offload.
+	sExplicit := makeServer(2)
+	_, hostExplicit, err := sExplicit.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
+	if err != nil {
+		t.Fatalf("explicit num_gpu error: %v", err)
+	}
+	if len(hostExplicit) != 0 {
+		t.Fatalf("explicit num_gpu hostExperts = %v, want empty", hostExplicit)
 	}
 }
 

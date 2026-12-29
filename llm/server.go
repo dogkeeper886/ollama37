@@ -586,8 +586,9 @@ type LoadRequest struct {
 	KvSize         int
 	KvCacheType    string
 	NumThreads     int
-	GPULayers      ml.GPULayersList
-	MultiUserCache bool
+	GPULayers        ml.GPULayersList
+	HostExpertLayers []int
+	MultiUserCache   bool
 
 	// Legacy fields - not used with the Ollama engine
 	ProjectorPath string
@@ -811,7 +812,7 @@ func (s *ollamaServer) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus 
 	pastAllocations := make(map[uint64]struct{})
 	var backoff float32
 
-	gpuLayers, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff)
+	gpuLayers, hostExpertLayers, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -824,10 +825,11 @@ func (s *ollamaServer) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus 
 
 nextOperation:
 	for operation := LoadOperationFit; operation < LoadOperationCommit; operation++ {
-		slog.Info("starting memory allocation phase", "operation", operation.String(), "layers", gpuLayers)
+		slog.Info("starting memory allocation phase", "operation", operation.String(), "layers", gpuLayers, "host_expert_layers", len(hostExpertLayers))
 	nextLoad:
 		for {
 			s.loadRequest.GPULayers = gpuLayers
+			s.loadRequest.HostExpertLayers = hostExpertLayers
 			resp, err := s.initModel(ctx, s.loadRequest, operation)
 			if err != nil {
 				return nil, err
@@ -836,24 +838,28 @@ nextOperation:
 			resp.Memory.Log(slog.LevelDebug)
 			slog.Debug("memory", "success", resp.Success, "required", resp.Memory)
 
-			pastAllocations[gpuLayers.Hash()] = struct{}{}
+			pastAllocations[layoutHash(gpuLayers, hostExpertLayers)] = struct{}{}
 			s.mem = &resp.Memory
 
 			for {
-				newGPULayers, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff)
+				newGPULayers, newHostExperts, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, hostExpertLayers)
 				if err != nil {
 					return nil, err
 				}
 
-				slog.Debug("new layout created", "layers", newGPULayers)
+				slog.Debug("new layout created", "layers", newGPULayers, "host_expert_layers", len(newHostExperts))
 
 				// We get additional memory information over time, which will reduce the number of
-				// layers that can fit, so fewer layers is actually better. As long as we haven't seen
-				// this layout before and it doesn't have more layers than the last one, we can keep
-				// trying to see if we can do better.
-				if _, ok := pastAllocations[newGPULayers.Hash()]; !ok && newGPULayers.Sum() <= gpuLayers.Sum() {
-					slog.Info("adjusting layer allocation for better fit", "old_layers", gpuLayers.Sum(), "new_layers", newGPULayers.Sum())
+				// layers that can fit, so fewer GPU layers (or more MoE expert layers moved to host
+				// RAM at the same GPU layer count) is strictly tighter.
+				tighter := newGPULayers.Sum() < gpuLayers.Sum() ||
+					(newGPULayers.Sum() == gpuLayers.Sum() && len(newHostExperts) >= len(hostExpertLayers))
+				if _, ok := pastAllocations[layoutHash(newGPULayers, newHostExperts)]; !ok && tighter {
+					slog.Info("adjusting layer allocation for better fit",
+						"old_layers", gpuLayers.Sum(), "new_layers", newGPULayers.Sum(),
+						"old_host_experts", len(hostExpertLayers), "new_host_experts", len(newHostExperts))
 					gpuLayers = newGPULayers
+					hostExpertLayers = newHostExperts
 					continue nextLoad
 				}
 
@@ -869,12 +875,12 @@ nextOperation:
 				// This alternate strategy does not introduce the possibility of loops with the overall
 				// state machine, as it exits this code block either with a successful result, moving
 				// to the next operation or the original number of layers offloaded.
-				if s.options.NumGPU < 0 && newGPULayers.Sum()-gpuLayers.Sum() > 1 {
+				if s.options.NumGPU < 0 && len(hostExpertLayers) == 0 && len(newHostExperts) == 0 && newGPULayers.Sum()-gpuLayers.Sum() > 1 {
 					for i := newGPULayers.Sum() - 1; i >= gpuLayers.Sum(); i-- {
 						slog.Debug("exploring intermediate layers", "layer", i)
 
 						s.options.NumGPU = i
-						newGPULayers, err = s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff)
+						newGPULayers, newHostExperts, err = s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, hostExpertLayers)
 						s.options.NumGPU = -1
 						if err != nil {
 							return nil, err
@@ -882,6 +888,7 @@ nextOperation:
 						slog.Debug("new layout created", "layers", newGPULayers)
 
 						s.loadRequest.GPULayers = newGPULayers
+						s.loadRequest.HostExpertLayers = newHostExperts
 						resp, err = s.initModel(ctx, s.loadRequest, operation)
 						if err != nil {
 							return nil, err
@@ -891,7 +898,7 @@ nextOperation:
 						slog.Debug("memory", "success", resp.Success, "required", resp.Memory)
 
 						if resp.Success {
-							verifyGPULayers, err := s.createLayout(systemInfo, gpus, &resp.Memory, requireFull, backoff)
+							verifyGPULayers, _, err := s.createLayout(systemInfo, gpus, &resp.Memory, requireFull, backoff, newHostExperts)
 							if err != nil {
 								return nil, err
 							}
@@ -900,6 +907,7 @@ nextOperation:
 
 							if newGPULayers.Sum() <= verifyGPULayers.Sum() {
 								gpuLayers = newGPULayers
+								hostExpertLayers = newHostExperts
 
 								// Since we are going backwards (increasing the number of layers), ensure that
 								// we can come back down if needed
@@ -938,7 +946,8 @@ nextOperation:
 	}
 
 	s.loadRequest.GPULayers = gpuLayers
-	slog.Info("loading model weights into memory", "operation", "commit", "layers", gpuLayers)
+	s.loadRequest.HostExpertLayers = hostExpertLayers
+	slog.Info("loading model weights into memory", "operation", "commit", "layers", gpuLayers, "host_expert_layers", len(hostExpertLayers))
 	resp, err := s.initModel(ctx, s.loadRequest, LoadOperationCommit)
 	if err != nil {
 		return nil, err
@@ -973,43 +982,73 @@ func uniqueDeviceIDs(gpuLayers ml.GPULayersList) []ml.DeviceID {
 	return devices
 }
 
+func layoutHash(gpuLayers ml.GPULayersList, hostExpertLayers []int) uint64 {
+	h := gpuLayers.Hash()
+	for _, l := range hostExpertLayers {
+		h ^= uint64(l+1)*0x9e3779b97f4a7c15 + (h << 6) + (h >> 2)
+	}
+	return h
+}
+
 // createLayout uses the current best view of memory requirements and creates a layout of model layers on GPUs.
 // It does this by:
 // - Calculating how much space each layer requires
 // - Calculating how much space each GPU has available for layers, based on free memory and space occupied by the graph
-// - Assigning layers
+// - Assigning layers (and, for MoE models that exceed VRAM, selectively offloading routed experts to host RAM)
 // - Ensuring that we don't exceed limits, such as requirements about partial offloading or system memory
-func (s *ollamaServer) createLayout(systemInfo ml.SystemInfo, systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32) (ml.GPULayersList, error) {
+func (s *ollamaServer) createLayout(systemInfo ml.SystemInfo, systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, error) {
 	if memory == nil {
 		memory = &ml.BackendMemory{CPU: ml.DeviceMemory{
 			Weights: make([]uint64, s.totalLayers),
 			Cache:   make([]uint64, s.totalLayers),
 		}}
 	}
-	gpuLayers, layers, err := s.buildLayout(systemGPUs, memory, requireFull, backoff)
+	gpuLayers, hostExperts, fullLayers, baseLayers, err := s.buildLayout(systemGPUs, memory, requireFull, backoff, prevHostExperts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	err = s.verifyLayout(systemInfo, memory, requireFull, gpuLayers, layers)
+	err = s.verifyLayout(systemInfo, memory, requireFull, gpuLayers, hostExperts, prevHostExperts, fullLayers, baseLayers)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return gpuLayers, nil
+	return gpuLayers, hostExperts, nil
 }
 
-func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32) (ml.GPULayersList, []uint64, error) {
+func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, []uint64, []uint64, error) {
 	gpus := append(make([]ml.DeviceInfo, 0, len(systemGPUs)), systemGPUs...)
 	sort.Sort(sort.Reverse(ml.ByFreeMemory(gpus)))
 
-	layers := make([]uint64, len(memory.CPU.Weights))
-	for i := range layers {
+	n := len(memory.CPU.Weights)
+	fullLayers := make([]uint64, n)
+	baseLayers := make([]uint64, n)
+	hasExperts := false
+	for i := range n {
+		var cur uint64
 		for j := range memory.GPUs {
-			layers[i] += memory.GPUs[j].Weights[i]
-			layers[i] += memory.GPUs[j].Cache[i]
+			cur += memory.GPUs[j].Weights[i]
+			cur += memory.GPUs[j].Cache[i]
 		}
-		layers[i] += memory.CPU.Weights[i]
-		layers[i] += memory.CPU.Cache[i]
-		logutil.Trace("layer to assign", "layer", i, "size", format.HumanBytes2(layers[i]))
+		cur += memory.CPU.Weights[i]
+		cur += memory.CPU.Cache[i]
+
+		var exp uint64
+		if i < len(memory.ExpertWeights) {
+			exp = memory.ExpertWeights[i]
+		}
+		if exp > 0 {
+			hasExperts = true
+		}
+
+		if slices.Contains(prevHostExperts, i) {
+			baseLayers[i] = cur
+			fullLayers[i] = cur + exp
+		} else {
+			fullLayers[i] = cur
+			if cur > exp {
+				baseLayers[i] = cur - exp
+			}
+		}
+		logutil.Trace("layer to assign", "layer", i, "size", format.HumanBytes2(fullLayers[i]), "base", format.HumanBytes2(baseLayers[i]))
 	}
 
 	// Per-GPU memory rollup. When a hybrid model (e.g. qwen35) under-reports
@@ -1030,22 +1069,8 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 	}
 
 	gpuLayers := ml.GPULayersList{}
+	var hostExperts []int
 	for _, gl := range ml.ByLibrary(gpus) {
-		// lastUsedGPU pins the layout floor: assignLayers won't try fewer
-		// GPUs than this. The original predicate was `memory.GPUs[j].Graph != 0`,
-		// which over-pinned: any transient graph spillover (e.g. compute
-		// graph briefly placed on a 3rd GPU during convergence) would
-		// permanently lock that GPU into the layout, even when later
-		// iterations had data showing fewer would fit. See #138.
-		//
-		// Refined predicate: pin only when a GPU has been assigned actual
-		// layer data (weights or cache). A pure-graph allocation is a
-		// trial-balloon that should not influence the floor; a layer
-		// assignment reflects the runner having decided the GPU is
-		// genuinely needed. This still protects models that don't fit on
-		// fewer GPUs (e.g. qwen3-vl:30b ~19 GiB needs 2+ K80 dies — the
-		// ratchet correctly maintains lastUsedGPU>=1 once layers land
-		// there) while letting the planner shrink past transient ghosts.
 		lastUsedGPU := 0
 		for i := range gl {
 			found := false
@@ -1091,22 +1116,84 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 			"last_used_gpu", lastUsedGPU,
 			"n_gpus_in_library", len(gl))
 
-		libraryGpuLayers := assignLayers(layers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe)
+		libraryGpuLayers := assignLayers(fullLayers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe)
+		var libraryHostExperts []int
+
+		// Selective MoE expert offload (#753): when an MoE model overflows VRAM under automatic
+		// placement, keep attention, KV cache, norms, shared FFN, and output on the GPU and spill
+		// only routed expert tensors (ffn_*_exps) to host RAM for the layers that don't fit.
+		if libraryGpuLayers.Sum() < len(fullLayers) && s.moe && s.options.NumGPU < 0 && !requireFull && hasExperts {
+			baseGpuLayers := assignLayers(baseLayers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe)
+			if baseGpuLayers.Sum() > libraryGpuLayers.Sum() {
+				remaining := make(map[ml.DeviceID]uint64, len(gl))
+				for _, g := range gl {
+					remaining[g.DeviceID] = g.FreeMemory
+				}
+				layerOwner := make(map[int]ml.DeviceID, baseGpuLayers.Sum())
+				for _, g := range baseGpuLayers {
+					for _, l := range g.Layers {
+						layerOwner[l] = g.DeviceID
+						if remaining[g.DeviceID] > baseLayers[l] {
+							remaining[g.DeviceID] -= baseLayers[l]
+						} else {
+							remaining[g.DeviceID] = 0
+						}
+					}
+				}
+				for i := len(fullLayers) - 1; i >= 0; i-- {
+					if i >= len(memory.ExpertWeights) || memory.ExpertWeights[i] == 0 {
+						continue
+					}
+					owner, onGPU := layerOwner[i]
+					if !onGPU {
+						continue
+					}
+					if remaining[owner] >= memory.ExpertWeights[i] {
+						remaining[owner] -= memory.ExpertWeights[i]
+					} else {
+						libraryHostExperts = append(libraryHostExperts, i)
+					}
+				}
+				slices.Sort(libraryHostExperts)
+				libraryGpuLayers = baseGpuLayers
+			}
+		}
+
 		if libraryGpuLayers.Sum() > gpuLayers.Sum() {
 			gpuLayers = libraryGpuLayers
+			hostExperts = libraryHostExperts
 		}
 		slog.Debug("buildLayout: library result",
 			"library", gl[0].Library,
 			"layers_placed", libraryGpuLayers.Sum(),
+			"host_expert_layers", len(libraryHostExperts),
 			"gpus_used", len(libraryGpuLayers))
 	}
-	return gpuLayers, layers, nil
+	return gpuLayers, hostExperts, fullLayers, baseLayers, nil
 }
 
 // verifyLayout ensures that we don't exceed limits, such as requirements about partial offloading or system memory
-func (s *ollamaServer) verifyLayout(systemInfo ml.SystemInfo, memory *ml.BackendMemory, requireFull bool, gpuLayers ml.GPULayersList, layers []uint64) error {
+func (s *ollamaServer) verifyLayout(systemInfo ml.SystemInfo, memory *ml.BackendMemory, requireFull bool, gpuLayers ml.GPULayersList, hostExperts, prevHostExperts []int, fullLayers, baseLayers []uint64) error {
+	// Static host weights exclude previously offloaded experts so we can substitute the new hostExperts total.
+	staticHostWeights := memory.HostWeights
+	for _, i := range prevHostExperts {
+		if i < len(memory.ExpertWeights) {
+			if staticHostWeights > memory.ExpertWeights[i] {
+				staticHostWeights -= memory.ExpertWeights[i]
+			} else {
+				staticHostWeights = 0
+			}
+		}
+	}
+	var newHostExpertBytes uint64
+	for _, i := range hostExperts {
+		if i < len(memory.ExpertWeights) {
+			newHostExpertBytes += memory.ExpertWeights[i]
+		}
+	}
+
 	// These sizes will only increase as we go through additional iterations and get additional information.
-	cpuSize := memory.InputWeights + memory.HostWeights + memory.CPU.Graph
+	cpuSize := memory.InputWeights + staticHostWeights + newHostExpertBytes + memory.CPU.Graph
 	var vramSize uint64
 	for _, gl := range gpuLayers {
 		for _, gpu := range memory.GPUs {
@@ -1118,20 +1205,24 @@ func (s *ollamaServer) verifyLayout(systemInfo ml.SystemInfo, memory *ml.Backend
 	}
 
 nextLayer:
-	for i := range layers {
+	for i := range fullLayers {
 		for _, g := range gpuLayers {
 			for _, gl := range g.Layers {
 				if i == gl {
-					vramSize += layers[i]
+					if slices.Contains(hostExperts, i) {
+						vramSize += baseLayers[i]
+					} else {
+						vramSize += fullLayers[i]
+					}
 					continue nextLayer
 				}
 			}
 		}
-		cpuSize += layers[i]
+		cpuSize += fullLayers[i]
 	}
 
 	if requireFull {
-		if gpuLayers.Sum() < len(layers) && (s.options.NumGPU < 0 || gpuLayers.Sum() < s.options.NumGPU) {
+		if gpuLayers.Sum() < len(fullLayers) && (s.options.NumGPU < 0 || gpuLayers.Sum() < s.options.NumGPU) {
 			return ErrLoadRequiredFull
 		}
 

@@ -113,6 +113,9 @@ type Backend struct {
 	// layers is the backend used for repeating layers
 	layers map[int]layerDevice
 
+	// hostExpertLayers lists repeating layer indices whose routed MoE experts live in host RAM (#753)
+	hostExpertLayers []int
+
 	// requiredMemory is the cumulative memory allocations needed by the backend
 	requiredMemory *ml.BackendMemory
 
@@ -242,6 +245,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 	requiredMemory.CPU.Library = C.GoString(props.library)
 	requiredMemory.CPU.Weights = make([]uint64, blocks+1)
 	requiredMemory.CPU.Cache = make([]uint64, blocks+1)
+	requiredMemory.ExpertWeights = make([]uint64, blocks+1)
 
 	// create list of buffer types for each gpu
 	var gpuDeviceBufferTypes []deviceBufferType
@@ -318,7 +322,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 
 	// contexts are shared by tensors of the same buffer type
 	ctxs := make(map[C.ggml_backend_buffer_type_t]*C.struct_ggml_context)
-	createTensor := func(t tensor, bts []C.ggml_backend_buffer_type_t, layer int) *C.struct_ggml_tensor {
+	createTensor := func(t tensor, bts []C.ggml_backend_buffer_type_t, layer int) uint64 {
 		for _, bt := range bts {
 			if _, ok := ctxs[bt]; !ok {
 				ctxs[bt] = C.ggml_init(C.struct_ggml_init_params{
@@ -337,7 +341,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			cname := C.CString(name)
 			defer C.free(unsafe.Pointer(cname))
 			if tt := C.ggml_get_tensor(ctxs[bt], cname); tt != nil {
-				return tt
+				return 0
 			}
 
 			kind := t.source.Kind
@@ -364,10 +368,10 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			}
 
 			//nolint:staticcheck // TODO: check if buffer type supports this tensor
-			return tt
+			return uint64(size)
 		}
 
-		return nil
+		return 0
 	}
 
 	contains := func(s string, parts ...string) bool {
@@ -379,6 +383,10 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		}
 
 		return false
+	}
+
+	isRoutedExpertTensor := func(name string) bool {
+		return strings.Contains(name, ".ffn_") && strings.Contains(name, "_exps.")
 	}
 
 	for _, t := range items {
@@ -421,7 +429,15 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			}
 
 			if layerIndex >= 0 {
-				createTensor(tensor{source: t}, layers[layerIndex].bts, layerIndex)
+				if isRoutedExpertTensor(t.Name) {
+					if slices.Contains(params.HostExpertLayers, layerIndex) {
+						requiredMemory.ExpertWeights[layerIndex] += createTensor(tensor{source: t}, input.bts, hostLayer)
+					} else {
+						requiredMemory.ExpertWeights[layerIndex] += createTensor(tensor{source: t}, layers[layerIndex].bts, layerIndex)
+					}
+				} else {
+					createTensor(tensor{source: t}, layers[layerIndex].bts, layerIndex)
+				}
 			} else {
 				// load all other tensors on the cpu
 				createTensor(tensor{source: t}, input.bts, -1)
@@ -557,7 +573,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			}
 			return m
 		}(),
-		requiredMemory: &requiredMemory,
+		hostExpertLayers: slices.Clone(params.HostExpertLayers),
+		requiredMemory:   &requiredMemory,
 		btDeviceMemory: btDeviceMemory,
 		hadamard:       hadamard,
 		maxGraphNodes:  maxGraphNodes,
@@ -609,6 +626,9 @@ func (b *Backend) Load(ctx context.Context, progress func(float32)) error {
 		slog.Info("offloading output layer to ACCEL")
 	}
 	slog.Info(fmt.Sprintf("offloaded %d/%d layers to GPU", gpuLayers, len(b.layers)+1))
+	if len(b.hostExpertLayers) > 0 {
+		slog.Info("offloaded MoE routed experts to host RAM", "layers", len(b.hostExpertLayers), "host_expert_layers", b.hostExpertLayers)
+	}
 
 	var doneBytes atomic.Uint64
 	var totalBytes uint64
