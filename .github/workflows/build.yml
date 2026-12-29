@@ -60,6 +60,7 @@ jobs:
     env:
       OLLAMA37_ROOT: ${{ github.workspace }}
       OLLAMA_VERSION: ${{ vars.OLLAMA_VERSION }}
+      RUNNER_LABEL: ${{ inputs.runner_label || 'sm37' }}
       OLLAMA37_BUILD_PROFILE: ${{ inputs.build_profile || 'fleet' }}
       OLLAMA37_BUILD_CLEAN: ${{ inputs.clean_cache && '1' || '0' }}
       CANDIDATE_IMAGE: ${{ (inputs.candidate_tag != '' && vars.CANDIDATE_REPO != '') && format('{0}:{1}', vars.CANDIDATE_REPO, inputs.candidate_tag) || '' }}
