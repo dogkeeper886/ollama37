@@ -175,6 +175,16 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		}
 		items = append(slices.Clip(items), projTensors...)
 	}
+	if params.DraftPath != "" {
+		draftTensors, src, err := loadDraft(params.DraftPath, meta.KV())
+		if err != nil {
+			return nil, fmt.Errorf("loading draft model: %w", err)
+		}
+		for _, t := range draftTensors {
+			sources[t.Name] = src
+		}
+		items = append(slices.Clip(items), draftTensors...)
+	}
 
 	once.Do(func() {
 		slog.Info(

@@ -34,11 +34,16 @@ func newDraft(c fs.Config) *Draft {
 	pattern := c.Bools("draft.attention.sliding_window_pattern")
 	kvHeads := c.Ints("draft.attention.head_count_kv")
 	var numKVHeads, numGlobalKVHeads int
-	for i, h := range kvHeads {
-		if i < len(pattern) && pattern[i] {
-			numKVHeads = int(h)
-		} else {
-			numGlobalKVHeads = int(h)
+	if len(kvHeads) == 0 {
+		h := int(c.Uint("draft.attention.head_count_kv"))
+		numKVHeads, numGlobalKVHeads = h, h
+	} else {
+		for i, h := range kvHeads {
+			if i < len(pattern) && pattern[i] {
+				numKVHeads = int(h)
+			} else {
+				numGlobalKVHeads = int(h)
+			}
 		}
 	}
 	return &Draft{
@@ -71,6 +76,9 @@ func (d *Draft) Forward(ctx ml.Context, target *TextModel, tokens, h, positions 
 		donor, cacheType := last, cacheTypeCausal
 		if d.isLocal(i) {
 			donor, cacheType = last-1, cacheTypeSWA
+		}
+		if mapped, ok := target.kvDonorMap[donor]; ok {
+			donor = mapped
 		}
 		cache.SetLayer(donor)
 		cache.SetLayerType(cacheType)

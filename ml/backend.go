@@ -80,6 +80,10 @@ type BackendParams struct {
 	// and vision metadata are loaded alongside the model's
 	ProjectorPath string
 
+	// DraftPath is an optional separate MTP drafter GGUF (application/vnd.ollama.image.draft)
+	// whose metadata and tensors are folded under draft.* without rewriting files on disk (#762).
+	DraftPath string
+
 	// HostExpertLayers lists repeating layer indices whose routed MoE expert
 	// tensors stay in host RAM while attention, KV cache, norms, and shared FFN
 	// remain on the GPU (#753).
