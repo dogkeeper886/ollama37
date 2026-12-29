@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { converse, countedRequest, generate, load, loadDefault, offload, showModel, toolRounds, unload, type ModelShow } from './ollama.js';
 import { launchesText, prompt, promptsFor } from './prompts.js';
 import { Menu } from './mcp.js';
-import { mcpServers } from './config.js';
+import { config, mcpServers } from './config.js';
+import { loadCatalog } from './catalog.js';
 import { launchCount, prefillCounts, serverVram } from './gpu.js';
 import { fits, inWindow, launches, newTurnOnly, onGpu, placement, schemaErrors, toolsInPrompt } from './check.js';
 import { sizeOptions } from './args.js';
@@ -61,10 +62,14 @@ export async function runThroughputStage(run: Run, model: string, opts: Throughp
   const ownCtx = Number(prompt(opts.promptName).options.num_ctx ?? 0) || undefined;
   const numCtx = opts.numCtx ?? ownCtx;
   const options = sizeOptions(numCtx, opts.numBatch);
+  const catalogEntry = loadCatalog().byIdentifier.get(model);
+  const oversized = catalogEntry !== undefined && config.maxVramGib !== undefined && catalogEntry.memoryGib > config.maxVramGib;
   // A model may keep weights in host RAM by design, as qwen4 keeps its n-gram table (#646), so the GPU share
   // it holds at the server's default window is the bar a long window must keep (#663).
+  // Models whose catalog memory requirement exceeds this card's VRAM ceiling spill experts by design (#774),
+  // so skip the extra 4k default load and require any GPU residency (gpu > 0) instead of matching a 4k bar.
   let bar = opts.defaultGpuBar ?? 100;
-  if (ownCtx && opts.defaultGpuBar === undefined) {
+  if (ownCtx && !oversized && opts.defaultGpuBar === undefined) {
     await loadDefault(model, sizeOptions(undefined, opts.numBatch));
     bar = await offload(model);
   }
@@ -80,7 +85,7 @@ export async function runThroughputStage(run: Run, model: string, opts: Throughp
   r.metrics.gpuPct = gpu;
   r.metrics.vramMib = `${vram.totalMib}/${vram.dies}die`;
   if (numCtx) r.checks.window = inWindow(r.metrics.inTokens, numCtx);
-  if (ownCtx) r.checks.gpu = onGpu(gpu, bar);
+  if (ownCtx) r.checks.gpu = onGpu(gpu, bar, oversized);
 }
 
 async function launchesPerToken(model: string): Promise<number> {

@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { config } from './config.js';
 
-export type CatalogSetName = 'core' | 'coverage' | 'throughput' | 'mcp' | 'retired';
+export type CatalogSetName = 'core' | 'coverage' | 'throughput' | 'mcp' | 'moe-64k' | 'retired';
 
 export interface CatalogTag {
   id: string;
@@ -50,7 +50,7 @@ interface RawNode {
   itemListElement?: (RawNode | Ref)[];
 }
 
-const REQUIRED_SETS: CatalogSetName[] = ['core', 'coverage', 'throughput', 'mcp', 'retired'];
+const REQUIRED_SETS: CatalogSetName[] = ['core', 'coverage', 'throughput', 'mcp', 'moe-64k', 'retired'];
 const MEM_RE = /^([0-9]+(?:\.[0-9]+)?)\s*GiB$/;
 
 /** Parse a Schema.org memoryRequirements value like "12 GiB" into GiB. */
@@ -173,7 +173,7 @@ export function selectModels(opts: SelectOptions = {}): CatalogModel[] {
   if (opts.anyTag?.length) {
     list = list.filter((m) => opts.anyTag!.some((t) => m.tags.includes(t)));
   }
-  const budget = opts.maxVramGib ?? config.maxVramGib;
+  const budget = opts.maxVramGib ?? (set === 'moe-64k' ? undefined : config.maxVramGib);
   if (budget !== undefined) {
     list = list.filter((m) => m.memoryGib <= budget);
   }
