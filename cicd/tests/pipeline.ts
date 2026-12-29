@@ -5,9 +5,9 @@
  * window-changing checks (8k throughput, mcp-eval) while weights stay hot in OS
  * page cache, unloads once, and grades all replies in one judge pass.
  *
- *   npx tsx pipeline.ts [--scope core|coverage|active|throughput|mcp|all]
+ *   npx tsx pipeline.ts [--scope core|coverage|active|throughput|mcp|moe-64k|all]
  *                       [--tag code1,code2] [--models "a b"]
- *                       [--checks infer,throughput,throughput-8k,launches,mcp | all | auto]
+ *                       [--checks infer,throughput,throughput-8k,throughput-64k,launches,mcp | all | auto]
  *                       [--num-ctx N] [--num-batch N] [--update] [--dry-run]
  *                       [--output results/pipeline.json]
  */
@@ -84,13 +84,21 @@ try {
           }
 
           let defaultGpuBar: number | undefined;
-          if (stages.has('throughput-8k') && loadedDefault && !numBatch) {
+          if ((stages.has('throughput-8k') || stages.has('throughput-64k')) && loadedDefault && !numBatch) {
             defaultGpuBar = await offload(model);
           }
 
           if (stages.has('throughput-8k')) {
             await runThroughputStage(run, model, {
               promptName: 'farewell-summary',
+              numCtx,
+              numBatch,
+              defaultGpuBar,
+            });
+          }
+          if (stages.has('throughput-64k')) {
+            await runThroughputStage(run, model, {
+              promptName: 'farewell-summary-64k',
               numCtx,
               numBatch,
               defaultGpuBar,

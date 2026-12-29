@@ -779,6 +779,18 @@
       ]
     },
     {
+      "@id": "#set/moe-64k",
+      "@type": "ItemList",
+      "name": "moe-64k",
+      "description": "Large (>= 26B) MoE models tracked at 64k context (including single-card VRAM-spilled runs on sm61/sm86).",
+      "itemListElement": [
+        { "@id": "#model/flint-1.1" },
+        { "@id": "#model/gemma4-26b" },
+        { "@id": "#model/ornith-1.5-35b" },
+        { "@id": "#model/qwen4-35b-a3b-q4_K_M" }
+      ]
+    },
+    {
       "@id": "#set/retired",
       "@type": "ItemList",
       "name": "retired",

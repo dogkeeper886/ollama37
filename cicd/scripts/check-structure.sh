@@ -120,7 +120,7 @@ else:
                 if tid not in tags:
                     errors.append("model %s references unknown tag %r" % (ident, tid))
 
-required_sets = ("core", "coverage", "throughput", "mcp", "retired")
+required_sets = ("core", "coverage", "throughput", "mcp", "moe-64k", "retired")
 sets = {}
 for sname in required_sets:
     elems = raw_sets.get(sname)
@@ -142,10 +142,10 @@ for sname in required_sets:
 active = sets["core"] | sets["coverage"]
 for mid in sorted(sets["core"] & sets["coverage"]):
     errors.append("model %s is in both core and coverage" % mid)
-for sname in ("core", "coverage", "throughput", "mcp"):
+for sname in ("core", "coverage", "throughput", "mcp", "moe-64k"):
     for mid in sorted(sets["retired"] & sets[sname]):
         errors.append("model %s is in both retired and %s" % (mid, sname))
-for sname in ("throughput", "mcp"):
+for sname in ("throughput", "mcp", "moe-64k"):
     for mid in sorted(sets[sname] - active):
         errors.append("model %s in #set/%s is not in core or coverage" % (mid, sname))
 for mid in sorted(set(models_by_id.keys()) - (active | sets["retired"])):
@@ -195,6 +195,7 @@ valid_tech = {
     "launches",
     "throughput:speech-rewrite",
     "throughput:farewell-summary",
+    "throughput:farewell-summary-64k",
     "mcp-eval",
 }
 prefix = "../../models.jsonld"

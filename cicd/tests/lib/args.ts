@@ -5,11 +5,12 @@
 import { config } from './config.js';
 import { loadCatalog, modelIdentifiers, selectModels, type Catalog, type CatalogSetName } from './catalog.js';
 
-export type CheckStage = 'infer' | 'throughput' | 'throughput-8k' | 'launches' | 'mcp';
+export type CheckStage = 'infer' | 'throughput' | 'throughput-8k' | 'throughput-64k' | 'launches' | 'mcp';
 export type ScopeName = CatalogSetName | 'active' | 'all';
 
 const ALL_STAGES: CheckStage[] = ['infer', 'throughput', 'throughput-8k', 'launches', 'mcp'];
-const VALID_SCOPES: ScopeName[] = ['core', 'coverage', 'active', 'throughput', 'mcp', 'retired', 'all'];
+const VALID_STAGES: CheckStage[] = ['infer', 'throughput', 'throughput-8k', 'throughput-64k', 'launches', 'mcp'];
+const VALID_SCOPES: ScopeName[] = ['core', 'coverage', 'active', 'throughput', 'mcp', 'moe-64k', 'retired', 'all'];
 
 const ENV_SET: Record<keyof typeof config.modelLists, CatalogSetName | 'active'> = {
   OLLAMA37_MODELS: 'active',
@@ -72,7 +73,7 @@ export function tagsArg(catalog: Catalog = loadCatalog()): string[] {
 export type ChecksSpec = { mode: 'auto' } | { mode: 'explicit'; stages: CheckStage[] };
 
 /**
- * --checks <infer,throughput,throughput-8k,launches,mcp | all | auto>.
+ * --checks <infer,throughput,throughput-8k,throughput-64k,launches,mcp | all | auto>.
  * Default: "infer" (safe on any host without TestLink or GGML_CUDA_LAUNCH_COUNT).
  */
 export function checksArg(): ChecksSpec {
@@ -83,12 +84,12 @@ export function checksArg(): ChecksSpec {
   if (parts.length === 0) throw new Error('--checks must name at least one stage');
   const seen = new Set<CheckStage>();
   for (const p of parts) {
-    if (!ALL_STAGES.includes(p as CheckStage)) {
-      throw new Error(`--checks must be a list of ${ALL_STAGES.join(', ')}, "all", or "auto", got "${p}"`);
+    if (!VALID_STAGES.includes(p as CheckStage)) {
+      throw new Error(`--checks must be a list of ${VALID_STAGES.join(', ')}, "all", or "auto", got "${p}"`);
     }
     seen.add(p as CheckStage);
   }
-  return { mode: 'explicit', stages: ALL_STAGES.filter((s) => seen.has(s)) };
+  return { mode: 'explicit', stages: VALID_STAGES.filter((s) => seen.has(s)) };
 }
 
 export interface PipelineStep {
@@ -121,6 +122,7 @@ export function resolvePipelinePlan(catalog: Catalog = loadCatalog()): { scope: 
   const mcpSet = new Set(catalog.sets.mcp.map((m) => m.identifier));
   const steps: PipelineStep[] = models.map((model) => {
     if (checks.mode === 'explicit') return { model, stages: checks.stages };
+    if (scope === 'moe-64k') return { model, stages: ['throughput-64k'] };
     const stages: CheckStage[] = ['infer'];
     if (tpSet.has(model)) stages.push('throughput');
     if (mcpSet.has(model)) stages.push('mcp');

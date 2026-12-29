@@ -145,14 +145,19 @@ export function pipelineReport(run: Run, t: Tally, extras: PipelineExtras, error
     const replies = run.results.filter((r) => r.model === model);
     const shortTp = replies.find((r) => r.prompt === 'speech-rewrite');
     const longTp = replies.find((r) => r.prompt === 'farewell-summary');
-    const inferReplies = replies.filter((r) => r.prompt !== 'speech-rewrite' && r.prompt !== 'farewell-summary');
+    const long64kTp = replies.find((r) => r.prompt === 'farewell-summary-64k');
+    const inferReplies = replies.filter(
+      (r) => r.prompt !== 'speech-rewrite' && r.prompt !== 'farewell-summary' && r.prompt !== 'farewell-summary-64k',
+    );
     const launch = extras.launchRows.find((r) => r.model === model);
     const evals = extras.evalRows.filter((r) => r.model === model);
     const modelErrors = run.errors.filter((e) => e.model === model).map((e) => e.error);
     return [model, {
       ...(inferReplies.length ? { infer: { pass: inferReplies.every((r) => r.pass), replies: inferReplies } } : {}),
       ...(launch ? { launches: launch } : {}),
-      ...(shortTp || longTp ? { throughput: { ...(shortTp ? { short: shortTp } : {}), ...(longTp ? { long8k: longTp } : {}) } } : {}),
+      ...(shortTp || longTp || long64kTp
+        ? { throughput: { ...(shortTp ? { short: shortTp } : {}), ...(longTp ? { long8k: longTp } : {}), ...(long64kTp ? { long64k: long64kTp } : {}) } }
+        : {}),
       ...(evals.length ? { mcp: { pass: evals.every((r) => !r.error && r.grading?.summary.pass_rate === 1), cases: evals } } : {}),
       ...(modelErrors.length ? { errors: modelErrors } : {}),
     }];

@@ -45,6 +45,15 @@ prompts:
     options: { temperature: 0, seed: 42, num_predict: 100, num_ctx: 12288 }
     judge: broken
 
+  # Same ~8k prompt inside a 64k KV window for oversized-MoE regression tracking (#774).
+  farewell-summary-64k:
+    text_file: prompts/farewell.txt
+    task: >-
+      Summarize the address above in plain English. Keep its main warnings and advice
+      in the order it gives them. Output only the summary.
+    options: { temperature: 0, seed: 42, num_predict: 100, num_ctx: 65536 }
+    judge: broken
+
   # Model-specific paths, run by models.ts for the models each one names.
 
   # The image path of gemma4:12b (#367), ornith-1.5 (#480) and muse-glimmer (#481).

@@ -97,9 +97,15 @@ export function placement(vram: DieUsage, model: string): { resident: Verdict; d
 export const inWindow = (inTokens: number, numCtx: number): Verdict =>
   ({ pass: inTokens < numCtx, reason: `${inTokens} of ${numCtx} tokens` });
 
-/** A long window spilled to CPU measures the CPU, not the card: it must keep the GPU share of the default window. */
-export const onGpu = (gpu: number, bar: number): Verdict =>
-  ({ pass: gpu > 0 && gpu >= bar, reason: `${gpu}% on GPU, ${bar}% at the default window` });
+/**
+ * A long window spilled to CPU measures the CPU, not the card: it must keep the GPU share of the default window.
+ * When `allowSpill` is true (model exceeds the card's VRAM ceiling by design, #774), any GPU residency (`gpu > 0`)
+ * passes so expected KV-growth expert offload does not false-fail while full-CPU fallback still fails.
+ */
+export const onGpu = (gpu: number, bar: number, allowSpill = false): Verdict =>
+  allowSpill
+    ? { pass: gpu > 0, reason: `${gpu}% on GPU (oversized for card)` }
+    : { pass: gpu > 0 && gpu >= bar, reason: `${gpu}% on GPU, ${bar}% at the default window` };
 
 /** A model's launches per token against its stored baseline: more means a fusion may be off. */
 export function launches(measured: number, base: number | undefined): Verdict {

@@ -10,11 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Catalog scope when models is empty (active = core + coverage)"
+        description: "Catalog scope when models is empty (active = core + coverage; moe-64k = >=26B MoE 64k suite)"
         required: false
         default: "active"
         type: choice
-        options: ["active", "core", "coverage", "throughput", "mcp", "all"]
+        options: ["active", "core", "coverage", "throughput", "mcp", "moe-64k", "all"]
       tag:
         description: "Optional comma-separated catalog tag filter (e.g. kernel:fwht or parser:qwen3.8,parser:qwen4)"
         required: false
@@ -24,7 +24,7 @@ on:
         required: false
         type: string
       checks:
-        description: "Comma-separated stages: infer,throughput,throughput-8k,mcp | auto | all"
+        description: "Comma-separated stages: infer,throughput,throughput-8k,throughput-64k,mcp | auto | all"
         required: false
         default: "auto"
         type: string
@@ -122,7 +122,7 @@ jobs:
           need_canary="false"
           if [ "$INCLUDE_CORE_8K" = "true" ] || [ "$pipe_checks" = "auto" ] \
              || [[ ",$pipe_checks," == *",infer,"* ]] || [[ ",$pipe_checks," == *",throughput,"* ]] \
-             || [[ ",$pipe_checks," == *",throughput-8k,"* ]]; then
+             || [[ ",$pipe_checks," == *",throughput-8k,"* ]] || [[ ",$pipe_checks," == *",throughput-64k,"* ]]; then
             need_canary="true"
           fi
 

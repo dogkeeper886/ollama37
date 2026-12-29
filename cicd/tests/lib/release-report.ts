@@ -14,6 +14,7 @@ export type StageTechnique =
   | 'launches'
   | 'throughput:speech-rewrite'
   | 'throughput:farewell-summary'
+  | 'throughput:farewell-summary-64k'
   | 'mcp-eval';
 
 export interface PropertyValue {
@@ -85,6 +86,7 @@ export interface ModelSummary {
   launches?: { pass: boolean; perToken: number; baseline?: number };
   short?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number };
   long8k?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number; gpuPct?: number };
+  long64k?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number; gpuPct?: number };
   mcp?: { pass: boolean; passed: number; total: number };
 }
 
@@ -214,9 +216,13 @@ export function ingestArtifacts(
   const ingestReplies = (replies: RawReply[]) => {
     const byModelInfer = new Map<string, RawReply[]>();
     for (const r of replies) {
-      if (r.prompt === 'speech-rewrite' || r.prompt === 'farewell-summary') {
+      if (r.prompt === 'speech-rewrite' || r.prompt === 'farewell-summary' || r.prompt === 'farewell-summary-64k') {
         const { ref, slug } = aboutRef(r.model);
-        const tech: StageTechnique = r.prompt === 'speech-rewrite' ? 'throughput:speech-rewrite' : 'throughput:farewell-summary';
+        const tech: StageTechnique = r.prompt === 'speech-rewrite'
+          ? 'throughput:speech-rewrite'
+          : r.prompt === 'farewell-summary'
+            ? 'throughput:farewell-summary'
+            : 'throughput:farewell-summary-64k';
         const props: PropertyValue[] = [prop('pass', r.pass)];
         if (r.metrics?.prefillTps !== undefined) props.push(prop('prefillTps', r.metrics.prefillTps, 'tok/s'));
         if (r.metrics?.decodeTps !== undefined) props.push(prop('decodeTps', r.metrics.decodeTps, 'tok/s'));
@@ -423,6 +429,16 @@ export function summarizeReport(doc: ReleaseReportDoc, catalog: Catalog = loadCa
         outTokens: getNum(props, 'outTokens'),
         gpuPct: getNum(props, 'gpuPct'),
       };
+    } else if (obs.measurementTechnique === 'throughput:farewell-summary-64k') {
+      const decode = getNum(props, 'decodeTps') ?? (typeof obs.value === 'object' ? obs.value.value : 0);
+      row.long64k = {
+        pass,
+        prefillTps: getNum(props, 'prefillTps') ?? 0,
+        decodeTps: decode,
+        inTokens: getNum(props, 'inTokens'),
+        outTokens: getNum(props, 'outTokens'),
+        gpuPct: getNum(props, 'gpuPct'),
+      };
     } else if (obs.measurementTechnique === 'mcp-eval' && typeof obs.value === 'object') {
       row.mcp = { pass, passed: obs.value.value, total: obs.value.maxValue ?? obs.value.value };
     }
@@ -445,6 +461,8 @@ export interface ModelDiff {
   shortDecodePct?: number;
   longPrefillPct?: number;
   longDecodePct?: number;
+  long64kPrefillPct?: number;
+  long64kDecodePct?: number;
   mcpDelta?: number;
 }
 
@@ -460,7 +478,7 @@ const pctDelta = (a: number | undefined, b: number | undefined): number | undefi
 
 const rowPass = (s: ModelSummary | undefined): boolean => {
   if (!s) return true;
-  return (s.infer?.pass ?? true) && (s.launches?.pass ?? true) && (s.short?.pass ?? true) && (s.long8k?.pass ?? true) && (s.mcp?.pass ?? true);
+  return (s.infer?.pass ?? true) && (s.launches?.pass ?? true) && (s.short?.pass ?? true) && (s.long8k?.pass ?? true) && (s.long64k?.pass ?? true) && (s.mcp?.pass ?? true);
 };
 
 /** Diff two release reports with configurable throughput regression threshold (default 5%). */
@@ -497,6 +515,8 @@ export function diffReports(baseDoc: ReleaseReportDoc, headDoc: ReleaseReportDoc
     const shortDecodePct = pctDelta(base?.short?.decodeTps, head?.short?.decodeTps);
     const longPrefillPct = pctDelta(base?.long8k?.prefillTps, head?.long8k?.prefillTps);
     const longDecodePct = pctDelta(base?.long8k?.decodeTps, head?.long8k?.decodeTps);
+    const long64kPrefillPct = pctDelta(base?.long64k?.prefillTps, head?.long64k?.prefillTps);
+    const long64kDecodePct = pctDelta(base?.long64k?.decodeTps, head?.long64k?.decodeTps);
     const mcpDelta = base?.mcp && head?.mcp ? head.mcp.passed - base.mcp.passed : undefined;
 
     let failed = !rowPass(head);
@@ -523,6 +543,8 @@ export function diffReports(baseDoc: ReleaseReportDoc, headDoc: ReleaseReportDoc
       ['short decode', shortDecodePct],
       ['8k prefill', longPrefillPct],
       ['8k decode', longDecodePct],
+      ['64k prefill', long64kPrefillPct],
+      ['64k decode', long64kDecodePct],
     ] as [string, number | undefined][]) {
       if (pct !== undefined && pct <= -thresholdPct) {
         regressed = true;
@@ -533,7 +555,7 @@ export function diffReports(baseDoc: ReleaseReportDoc, headDoc: ReleaseReportDoc
     }
 
     const status: DiffStatus = failed ? 'FAIL' : regressed ? 'REGRESSED' : improved ? 'IMPROVED' : 'UNCHANGED';
-    rows.push({ model, status, reasons, base, head, launchDelta, shortPrefillPct, shortDecodePct, longPrefillPct, longDecodePct, mcpDelta });
+    rows.push({ model, status, reasons, base, head, launchDelta, shortPrefillPct, shortDecodePct, longPrefillPct, longDecodePct, long64kPrefillPct, long64kDecodePct, mcpDelta });
   }
 
   return {
@@ -586,26 +608,28 @@ const envLine = (r: ReportNode): string => {
 };
 
 function matrixTable(rows: ModelSummary[]): string[] {
+  const has64k = rows.some((s) => s.long64k !== undefined);
   return [
-    '| Model | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) | MCP |',
-    '| :--- | :---: | ---: | :---: | :---: | :---: |',
+    `| Model | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
+    `| :--- | :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
     ...rows.map((s) =>
-      `| \`${s.model}\` | ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} | ${fmtMcp(s)} |`,
+      `| \`${s.model}\` | ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} |${has64k ? ` ${fmtPair(s.long64k)} |` : ''} ${fmtMcp(s)} |`,
     ),
   ];
 }
 
 function diffTable(rows: ModelDiff[], thresh: number): string[] {
+  const has64k = rows.some((d) => d.head?.long64k !== undefined || d.base?.long64k !== undefined);
   return [
-    '| Model | Status | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) | MCP |',
-    '| :--- | :---: | :---: | ---: | :---: | :---: | :---: |',
+    `| Model | Status | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
+    `| :--- | :---: | :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
     ...rows.map((d) => {
       const badge = d.isNew && d.status === 'FAIL'
         ? '**NEW (FAIL)**'
         : d.status === 'FAIL' || d.status === 'REGRESSED'
           ? `**${d.status}**`
           : d.status;
-      return `| \`${d.model}\` | ${badge} | ${fmtInfer(d.head)} | ${fmtLaunch(d.head, d.launchDelta)} | ${fmtPair(d.head?.short, d.shortPrefillPct, d.shortDecodePct, thresh)} | ${fmtPair(d.head?.long8k, d.longPrefillPct, d.longDecodePct, thresh)} | ${fmtMcp(d.head, d.base)} |`;
+      return `| \`${d.model}\` | ${badge} | ${fmtInfer(d.head)} | ${fmtLaunch(d.head, d.launchDelta)} | ${fmtPair(d.head?.short, d.shortPrefillPct, d.shortDecodePct, thresh)} | ${fmtPair(d.head?.long8k, d.longPrefillPct, d.longDecodePct, thresh)} |${has64k ? ` ${fmtPair(d.head?.long64k, d.long64kPrefillPct, d.long64kDecodePct, thresh)} |` : ''} ${fmtMcp(d.head, d.base)} |`;
     }),
   ];
 }
@@ -698,6 +722,7 @@ export function renderReleaseMarkdown(
       if (f.launches && !f.launches.pass) reasons.push(`launches ${f.launches.perToken}`);
       if (f.short && !f.short.pass) reasons.push('short throughput failed');
       if (f.long8k && !f.long8k.pass) reasons.push('8k throughput failed');
+      if (f.long64k && !f.long64k.pass) reasons.push('64k throughput failed');
       if (f.mcp && !f.mcp.pass) reasons.push(`mcp ${f.mcp.passed}/${f.mcp.total}`);
       lines.push(`| \`${f.model}\` | **FAIL** | ${reasons.join('; ')} |`);
     }
@@ -736,23 +761,22 @@ export function renderReleaseMarkdown(
 
 /** Render a single model's trajectory across releases (Layer 4 trend lens). */
 export function renderModelTrendMarkdown(model: string, docs: ReleaseReportDoc[], catalog: Catalog = loadCatalog()): string {
+  const entries = docs
+    .map((doc) => ({ report: reportHeader(doc).report, s: summarizeReport(doc, catalog).get(model) }))
+    .filter((e): e is { report: ReportNode; s: ModelSummary } => e.s !== undefined);
+  const has64k = entries.some((e) => e.s.long64k !== undefined);
   const lines: string[] = [
     `# Model Trend — \`${model}\``,
     '',
-    '| Release | Commit | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) | MCP |',
-    '| :--- | :--- | :---: | ---: | :---: | :---: | :---: |',
+    `| Release | Commit | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
+    `| :--- | :--- | :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
   ];
-  let count = 0;
-  for (const doc of docs) {
-    const { report } = reportHeader(doc);
-    const s = summarizeReport(doc, catalog).get(model);
-    if (!s) continue;
-    count++;
+  for (const { report, s } of entries) {
     lines.push(
-      `| \`${report.reportNumber}\` | \`${report.about.identifier}\` | ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} | ${fmtMcp(s)} |`,
+      `| \`${report.reportNumber}\` | \`${report.about.identifier}\` | ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} |${has64k ? ` ${fmtPair(s.long64k)} |` : ''} ${fmtMcp(s)} |`,
     );
   }
-  if (count === 0) lines.push(`| _no recorded runs for \`${model}\`_ | — | — | — | — | — | — |`);
+  if (entries.length === 0) lines.push(`| _no recorded runs for \`${model}\`_ | — | — | — | — | — |${has64k ? ' — |' : ''} — |`);
   lines.push('');
   return lines.join('\n');
 }
