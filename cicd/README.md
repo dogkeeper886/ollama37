@@ -6,7 +6,7 @@ Before an image ships, CI answers one question: does this build still produce la
 
 | Layer | Tool | Holds |
 |---|---|---|
-| Shell | bash, `cicd/scripts/` | build the image, deploy the container and health-check it, hand the GPU over and back, start and remove the judge's server, turn the GPU launch count on and off, the canary, the structure check |
+| Shell | bash, `cicd/scripts/` | load per-card env on mixed-GPU hosts, build the image, deploy the container and health-check it, hand the GPU over and back, start and remove the judge's server, turn the GPU launch count on and off, the canary, the structure check |
 | Library | TypeScript, `cicd/tests/lib/` | the only call to the model, the script check, the judge, the prompt loader, the run wrapper |
 | Tests | four scripts, `cicd/tests/` | a prompt name or an eval case × a model list, nothing else |
 | Workflow | GitHub Actions, `.github/workflows/` | wiring only |
@@ -91,14 +91,15 @@ In CI:
 
 ## The host decides the server under test
 
-Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; template: [`runner.env.example`](runner.env.example)) names its own. The runner reads it only at start, so restart its service after a change:
+Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; template: [`runner.env.example`](runner.env.example)) names its own. The runner reads it only at start, so restart its service after a change. On a mixed-GPU host carrying multiple card labels on one runner (e.g. `sm61` and `sm86`), keep shared host settings in `.env` and put per-card overrides in `${OLLAMA37_CARDS_DIR:-/etc/ollama37/cards}/${RUNNER_LABEL}.env` — `cicd/scripts/load-card-env.sh` (run by `.github/actions/identify-host`) exports that card's file into `$GITHUB_ENV` and fails closed if a cards directory is active but the card file is missing (#756). Single-tier hosts (`sm37`) without a cards directory skip it unchanged:
 
 | Knob | Read by |
 |---|---|
+| `OLLAMA37_CARDS_DIR` (default `/etc/ollama37/cards`) | `load-card-env.sh` (via `identify-host`): directory of `<RUNNER_LABEL>.env` per-card overrides on single-runner mixed-GPU hosts; absent = no-op (#756) |
 | `OLLAMA37_SERVICE`, `OLLAMA37_YIELD_SERVICE` | systemd GPU hand-over; unset = touch no systemd units |
 | `OLLAMA37_YIELD_K8S_DEPLOY`, `OLLAMA37_YIELD_K8S_NS` | k3s GPU hand-over (`kubectl scale` Deployment to 0/1 in namespace, default `llm`, #743) |
 | `OLLAMA37_GPU_DEVICES` (default `all`) | `judge-up.sh` and `docker-compose.ci.yml`: pin CI and judge containers to one GPU UUID on mixed-GPU hosts (#743) |
-| `OLLAMA37_PORT` (default `11434`), `OLLAMA37_JUDGE_PORT` (default `11435`), `OLLAMA37_JUDGE_CONTAINER` (default `ollama37-judge`) | per-runner port/container isolation when two GPU runners share a host (#743) |
+| `OLLAMA37_PORT` (default `11434`), `OLLAMA37_JUDGE_PORT` (default `11435`), `OLLAMA37_JUDGE_CONTAINER` (default `ollama37-judge`) | per-card port/container isolation on mixed-GPU hosts (#743, #756) |
 | `OLLAMA37_CONTAINER` (default `ollama37`) | `deploy.sh`, `lib/gpu.ts`: VRAM attribution, the launch count, the prefill counts in its log |
 | `OLLAMA37_BUILD_CACHE`, `OLLAMA37_BUILD_JOBS`, `OLLAMA37_BUILD_PROFILE`, `OLLAMA37_BUILD_CLEAN`, `OLLAMA37_BUILDER`, `OLLAMA37_CCACHE_REMOTE`, `OLLAMA37_CCACHE_MAXSIZE`, `OLLAMA37_NO_CCACHE` | `compile-in-builder.sh` / `build-image.sh`: host cache root (default `~/.cache/ollama37-build`), parallel compile jobs cap, arch profile (`fleet` `37;61;86` or `release` `37..86`), `--clean` override, builder image ref, and optional local + HTTP `bazel-remote` `ccache` across `main` and `ref/upstream-k80` (#757, #759) |
 | `OLLAMA37_ROOT` (default: two levels above the script) | `build-image.sh`, `compile-in-builder.sh`, `deploy.sh`, `gpu-yield.sh`, `launch-count.sh`: the repo root that holds `docker/` |

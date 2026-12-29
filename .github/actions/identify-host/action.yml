@@ -1,13 +1,19 @@
 name: Identify host
 description: >
-  Record which self-hosted runner and which GPUs a job actually ran on, into the step
+  Load per-card environment overrides on single-runner mixed-GPU hosts (#756) and
+  record which self-hosted runner and which GPUs a job actually ran on, into the step
   summary and the log. Makes every result attributable to a specific testbed instead of
   "self-hosted".
 
 runs:
   using: composite
   steps:
-    - shell: bash
+    - name: Load per-card environment
+      shell: bash
+      run: cicd/scripts/load-card-env.sh
+
+    - name: Report host and GPUs
+      shell: bash
       run: |
         set -u
 
@@ -57,6 +63,9 @@ runs:
         emit "| | |"
         emit "|---|---|"
         emit "| Runner | \`${RUNNER_NAME:-?}\` |"
+        if [ -n "${RUNNER_LABEL:-}" ]; then
+          emit "| Card | \`${RUNNER_LABEL}\` |"
+        fi
         emit "| OS / arch | \`${RUNNER_OS:-?} ${RUNNER_ARCH:-?}\` · \`$(uname -sr)\` |"
 
         if [ "${#gpus[@]}" -eq 0 ]; then

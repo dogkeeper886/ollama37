@@ -136,6 +136,7 @@ jobs:
     env:
       SOURCE_IMAGE: ${{ needs.build.outputs.candidate_digest || needs.build.outputs.candidate_image || 'dogkeeper886/ollama37:latest' }}
       RELEASE_TAG: ${{ inputs.release_tag }}
+      RUNNER_LABEL: ${{ inputs.runner_label || 'sm37' }}
       DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPO || 'dogkeeper886/ollama37' }}
       MIRROR_REPO: ${{ vars.MIRROR_REPO }}
     steps:

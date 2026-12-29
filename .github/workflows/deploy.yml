@@ -40,6 +40,7 @@ jobs:
       OLLAMA37_IMAGE: ${{ inputs.image }}
       OLLAMA37_PULL: ${{ inputs.image != '' && '1' || '' }}
       RESTART: ${{ inputs.restart && '--restart' || '' }}
+      RUNNER_LABEL: ${{ inputs.runner_label || 'sm37' }}
       # On a host with no OLLAMA37_SERVICE, bring the container up rather than wait
       # on a server nobody started -- deploy is where the container is owned.
       OLLAMA37_COMPOSE_FALLBACK: "1"
