@@ -356,6 +356,33 @@ func (a ByFreeMemory) Less(i, j int) bool {
 	return a[i].FreeMemory < a[j].FreeMemory
 }
 
+// BySchedulingPreference sorts GPUs for layer placement (#778):
+// Reverse() yields discrete GPUs with usable VRAM first, ordered by descending
+// compute capability (ComputeMajor, ComputeMinor) and then descending FreeMemory.
+// On homogeneous hosts where all GPUs share the same compute capability, this is
+// identical to ByFreeMemory.
+type BySchedulingPreference []DeviceInfo
+
+func (a BySchedulingPreference) Len() int      { return len(a) }
+func (a BySchedulingPreference) Swap(i, j int) { a[i], a[j] = a[j], a[i] }
+func (a BySchedulingPreference) Less(i, j int) bool {
+	if a[i].Integrated != a[j].Integrated {
+		return a[i].Integrated
+	}
+	iUsable := a[i].FreeMemory > a[i].MinimumMemory()
+	jUsable := a[j].FreeMemory > a[j].MinimumMemory()
+	if iUsable != jUsable {
+		return !iUsable
+	}
+	if a[i].ComputeMajor != a[j].ComputeMajor {
+		return a[i].ComputeMajor < a[j].ComputeMajor
+	}
+	if a[i].ComputeMinor != a[j].ComputeMinor {
+		return a[i].ComputeMinor < a[j].ComputeMinor
+	}
+	return a[i].FreeMemory < a[j].FreeMemory
+}
+
 func ByLibrary(l []DeviceInfo) [][]DeviceInfo {
 	resp := [][]DeviceInfo{}
 	libs := []string{}
