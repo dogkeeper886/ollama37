@@ -304,6 +304,134 @@ func TestSelectiveMoEExpertOffload(t *testing.T) {
 	}
 }
 
+func TestSelectiveMoEExpertOffloadMultiGPU(t *testing.T) {
+	minMemory := 457 * format.MebiByte
+	systemInfo := ml.SystemInfo{TotalMemory: 64 * format.GibiByte, FreeMemory: 48 * format.GibiByte}
+	makeGPU := func(id string, freeMiB uint64) ml.DeviceInfo {
+		var free uint64
+		if freeMiB > 0 {
+			free = freeMiB*format.MebiByte + uint64(minMemory)
+		}
+		return ml.DeviceInfo{
+			DeviceID:    ml.DeviceID{ID: id, Library: "CUDA"},
+			TotalMemory: 2 * format.GibiByte,
+			FreeMemory:  free,
+		}
+	}
+
+	// 6 repeating layers (50 MiB base + 400 MiB experts = 450 MiB each) + 100 MiB output = 2800 MiB total.
+	// Base total = 400 MiB (fits easily on 1 GPU of 950 MiB, which previously trapped #753 on 1 die, #779).
+	makeMem := func(gpus []ml.DeviceInfo) *ml.BackendMemory {
+		devMems := make([]ml.DeviceMemory, len(gpus))
+		for i, g := range gpus {
+			devMems[i] = ml.DeviceMemory{
+				DeviceID: g.DeviceID,
+				Weights:  make([]uint64, 7),
+				Cache:    make([]uint64, 7),
+			}
+		}
+		return &ml.BackendMemory{
+			ExpertWeights: []uint64{
+				400 * format.MebiByte, 400 * format.MebiByte, 400 * format.MebiByte,
+				400 * format.MebiByte, 400 * format.MebiByte, 400 * format.MebiByte,
+				0,
+			},
+			CPU: ml.DeviceMemory{
+				Weights: []uint64{
+					450 * format.MebiByte, 450 * format.MebiByte, 450 * format.MebiByte,
+					450 * format.MebiByte, 450 * format.MebiByte, 450 * format.MebiByte,
+					100 * format.MebiByte,
+				},
+				Cache: make([]uint64, 7),
+			},
+			GPUs: devMems,
+		}
+	}
+
+	s := &ollamaServer{
+		llmServer: llmServer{
+			options:     api.Options{Runner: api.Runner{NumGPU: -1}},
+			totalLayers: 7,
+		},
+		moe: true,
+	}
+
+	// 2-die rig (1900 MiB total < 2800 MiB full): must spread base across BOTH dies and keep
+	// experts on both dies instead of leaving GPU 1 empty.
+	gpus2 := []ml.DeviceInfo{makeGPU("gpu0", 950), makeGPU("gpu1", 950)}
+	gpuLayers2, hostExperts2, err := s.createLayout(systemInfo, gpus2, makeMem(gpus2), false, 0, nil)
+	if err != nil {
+		t.Fatalf("2-die pass 1 error: %v", err)
+	}
+	if gpuLayers2.Sum() != 7 {
+		t.Fatalf("2-die placed %d layers, want 7 (%v)", gpuLayers2.Sum(), gpuLayers2)
+	}
+	if len(gpuLayers2) != 2 || len(gpuLayers2[0].Layers) == 0 || len(gpuLayers2[1].Layers) == 0 {
+		t.Fatalf("2-die did not spread across both GPUs: %v", gpuLayers2)
+	}
+	// With ~750 MiB remaining on each GPU after base, each GPU keeps 1 expert layer -> 2 GPU / 4 host.
+	// Wait: GPU0 holds 4 base layers (200 MiB -> 750 MiB left -> 1 expert), GPU1 holds 2 base + output (200 MiB -> 750 MiB left -> 1 expert),
+	// so 2 expert layers stay on GPU (vs 1 on a single die) and 4 spill to host.
+	if len(hostExperts2) > 4 {
+		t.Fatalf("2-die hostExperts = %v (len %d), want <= 4 (both dies should retain experts)", hostExperts2, len(hostExperts2))
+	}
+
+	// Pass 2 convergence invariance on 2-die rig.
+	memPass2 := makeMem(gpus2)
+	memPass2.CPU.Weights = make([]uint64, 7)
+	memPass2.HostWeights = uint64(len(hostExperts2)) * 400 * format.MebiByte
+	hostSet := map[int]bool{}
+	for _, l := range hostExperts2 {
+		hostSet[l] = true
+	}
+	for gi, gl := range gpuLayers2 {
+		for _, l := range gl.Layers {
+			if l == 6 {
+				memPass2.GPUs[gi].Weights[l] = 100 * format.MebiByte
+			} else if hostSet[l] {
+				memPass2.GPUs[gi].Weights[l] = 50 * format.MebiByte
+			} else {
+				memPass2.GPUs[gi].Weights[l] = 450 * format.MebiByte
+			}
+		}
+	}
+	gpuLayers2b, hostExperts2b, err := s.createLayout(systemInfo, gpus2, memPass2, false, 0, hostExperts2)
+	if err != nil {
+		t.Fatalf("2-die pass 2 error: %v", err)
+	}
+	if gpuLayers2b.Hash() != gpuLayers2.Hash() || fmt.Sprint(hostExperts2b) != fmt.Sprint(hostExperts2) {
+		t.Fatalf("2-die pass 2 drifted: layers=%v hostExperts=%v, want layers=%v hostExperts=%v", gpuLayers2b, hostExperts2b, gpuLayers2, hostExperts2)
+	}
+
+	// 3-die rig (2400 MiB total < 2800 MiB full): must spread across all 3 GPUs and keep more experts on GPU.
+	gpus3 := []ml.DeviceInfo{makeGPU("gpu0", 800), makeGPU("gpu1", 800), makeGPU("gpu2", 800)}
+	gpuLayers3, hostExperts3, err := s.createLayout(systemInfo, gpus3, makeMem(gpus3), false, 0, nil)
+	if err != nil {
+		t.Fatalf("3-die error: %v", err)
+	}
+	if gpuLayers3.Sum() != 7 || len(gpuLayers3) != 3 {
+		t.Fatalf("3-die did not spread across all 3 GPUs: %v", gpuLayers3)
+	}
+	for _, gl := range gpuLayers3 {
+		if len(gl.Layers) == 0 {
+			t.Fatalf("3-die left a GPU empty: %v", gpuLayers3)
+		}
+	}
+	if len(hostExperts3) >= len(hostExperts2) {
+		t.Fatalf("3-die hostExperts = %v (len %d), expected fewer host experts than 2-die (%d)", hostExperts3, len(hostExperts3), len(hostExperts2))
+	}
+
+	// Trailing GPU with 0 free memory must be skipped cleanly (no empty GPULayers entry).
+	gpusZero := []ml.DeviceInfo{makeGPU("gpu0", 950), makeGPU("gpu1", 950), makeGPU("gpu2", 0)}
+	gpuLayersZero, _, err := s.createLayout(systemInfo, gpusZero, makeMem(gpusZero), false, 0, nil)
+	if err != nil {
+		t.Fatalf("zero-mem trailing GPU error: %v", err)
+	}
+	if len(gpuLayersZero) != 2 {
+		t.Fatalf("zero-mem trailing GPU should be excluded, got %v", gpuLayersZero)
+	}
+}
+
 func TestLLMServerCompletionFormat(t *testing.T) {
 	// This test was written to fix an already deployed issue. It is a bit
 	// of a mess, and but it's good enough, until we can refactoring the
