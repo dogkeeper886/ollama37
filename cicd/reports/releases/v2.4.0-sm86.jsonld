@@ -1,0 +1,1103 @@
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@id": "#report",
+      "@type": "Report",
+      "reportNumber": "v2.4.0-sm86",
+      "name": "ollama37 v2.4.0 (sm86) test report",
+      "datePublished": "2026-12-29T09:33:09.503Z",
+      "about": {
+        "@type": "SoftwareApplication",
+        "name": "ollama37",
+        "softwareVersion": "v2.4.0",
+        "identifier": "40a4094"
+      },
+      "additionalProperty": [
+        {
+          "@type": "PropertyValue",
+          "name": "runner",
+          "value": "sm86"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "vramPerDieMib",
+          "value": 12288,
+          "unitText": "MiB"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "judge",
+          "value": "ornith-1.5:9b"
+        },
+        {
+          "@type": "PropertyValue",
+          "name": "canary",
+          "value": "pass"
+        }
+      ],
+      "mainEntity": {
+        "@id": "#observations"
+      }
+    },
+    {
+      "@id": "#observations",
+      "@type": "ItemList",
+      "itemListElement": [
+        {
+          "@id": "#obs/bonsai-2-9b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/bonsai-2-9b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3250,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/bonsai-2-9b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/bonsai-2-9b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 93.65,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 1812.05,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 93.65,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 879,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 83,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 3250,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-1.5b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-1.5b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2082,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/deepseek-r1-8b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/deepseek-r1-8b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6448,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-270m/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-270m"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 876,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3-4b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3-4b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5012,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma3n-e2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma3n-e2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2554,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-12b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-12b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "fail",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass,image:pass,audio:fail"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 9422,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "failedChecks",
+              "value": "content: expected \"small step\" is missing"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-12b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-12b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 34.69,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 1041.44,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 34.69,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 873,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 9442,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-e2b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-e2b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/gemma4-e2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/gemma4-e2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2732,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ifm-k2-horizon-7b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ifm-k2-horizon-7b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ifm-k2-horizon-7b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ifm-k2-horizon-7b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 7608,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-8b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-8b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6336,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-thinking-1.2b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-thinking-1.2b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 21,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:4/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/lfm2.5-thinking-1.2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/lfm2.5-thinking-1.2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2112,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 19,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:2/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6762,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/llama3.1-8b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/llama3.1-8b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 58.79,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 1595.3,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 58.79,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 873,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 100,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6762,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ministral-3-3b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ministral-3-3b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 19,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:2/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ministral-3-3b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ministral-3-3b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5148,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 20,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:3/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass,image:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5894,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/throughput-farewell-summary",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "throughput:farewell-summary",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 52.1,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 1617.11,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 52.1,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 7340,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 87,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6030,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/ornith-1.5-9b/throughput-speech-rewrite",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/ornith-1.5-9b"
+          },
+          "measurementTechnique": "throughput:speech-rewrite",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 56.77,
+            "unitText": "tok/s"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prefillTps",
+              "value": 1688.88,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "decodeTps",
+              "value": 56.77,
+              "unitText": "tok/s"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "inTokens",
+              "value": 879,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "outTokens",
+              "value": 100,
+              "unitText": "tokens"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "gpuPct",
+              "value": 87,
+              "unitText": "%"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 5894,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-2b/mcp-eval",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-2b"
+          },
+          "measurementTechnique": "mcp-eval",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": {
+            "@type": "QuantitativeValue",
+            "value": 20,
+            "maxValue": 21,
+            "unitText": "checks"
+          },
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": false
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "cases",
+              "value": "cache-reuse-messages:3/4,list-projects-chat:8/8,list-projects-messages:9/9"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3-vl-2b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3-vl-2b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 2986,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        },
+        {
+          "@id": "#obs/qwen3.5-9b/models",
+          "@type": "Observation",
+          "observationAbout": {
+            "@id": "../../models.jsonld#model/qwen3.5-9b"
+          },
+          "measurementTechnique": "models",
+          "observationDate": "2026-12-29T09:33:09.503Z",
+          "value": "pass",
+          "additionalProperty": [
+            {
+              "@type": "PropertyValue",
+              "name": "pass",
+              "value": true
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "prompts",
+              "value": "short-answer:pass"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "vramMib",
+              "value": 6472,
+              "unitText": "MiB"
+            },
+            {
+              "@type": "PropertyValue",
+              "name": "dies",
+              "value": 1,
+              "unitText": "dies"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
