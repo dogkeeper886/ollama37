@@ -1062,7 +1062,7 @@ func (s *ollamaServer) createLayout(systemInfo ml.SystemInfo, systemGPUs []ml.De
 
 func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, []uint64, []uint64, error) {
 	gpus := append(make([]ml.DeviceInfo, 0, len(systemGPUs)), systemGPUs...)
-	sort.Sort(sort.Reverse(ml.ByFreeMemory(gpus)))
+	sort.Sort(sort.Reverse(ml.BySchedulingPreference(gpus)))
 
 	n := len(memory.CPU.Weights)
 	fullLayers := make([]uint64, n)
@@ -1162,7 +1162,7 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 			"last_used_gpu", lastUsedGPU,
 			"n_gpus_in_library", len(gl))
 
-		libraryGpuLayers := assignLayers(fullLayers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe)
+		libraryGpuLayers := assignLayers(fullLayers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe, true)
 		var libraryHostExperts []int
 
 		// Selective MoE expert offload (#753): when an MoE model overflows VRAM under automatic
@@ -1170,7 +1170,8 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 		// only routed expert tensors (ffn_*_exps) to host RAM for the layers that don't fit.
 		// Because fullLayers already overflowed all GPUs in gl, spread baseLayers across every
 		// GPU with free VRAM rather than letting assignLayers stop at the first die that holds
-		// baseLayers alone (#779).
+		// baseLayers alone (#779). Order GPUs slowest-to-fastest so greedyFit places the top
+		// layers and output head on the fastest GPU while still spreading baseLayers evenly.
 		if libraryGpuLayers.Sum() < len(fullLayers) && s.moe && s.options.NumGPU < 0 && !requireFull && hasExperts {
 			spreadLastGPU := lastUsedGPU
 			for i := len(gl) - 1; i > spreadLastGPU; i-- {
@@ -1179,7 +1180,14 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 					break
 				}
 			}
-			baseGpuLayers := assignLayers(baseLayers, gl, requireFull, s.options.NumGPU, spreadLastGPU, s.moe)
+			spreadGPUs := gl
+			if isHeterogeneousGPUs(gl[:spreadLastGPU+1]) {
+				spreadGPUs = make([]ml.DeviceInfo, spreadLastGPU+1)
+				for i := range spreadGPUs {
+					spreadGPUs[i] = gl[spreadLastGPU-i]
+				}
+			}
+			baseGpuLayers := assignLayers(baseLayers, spreadGPUs, requireFull, s.options.NumGPU, spreadLastGPU, s.moe, false)
 			if baseGpuLayers.Sum() > libraryGpuLayers.Sum() {
 				remaining := make(map[ml.DeviceID]uint64, len(gl))
 				for _, g := range gl {
@@ -1311,10 +1319,18 @@ nextLayer:
 	return nil
 }
 
-// assignLayers packs the maximum number of layers onto the smallest set of GPUs and comes up with a layer assignment
-func assignLayers(layers []uint64, gpus []ml.DeviceInfo, requireFull bool, requestedLayers int, lastUsedGPU int, moe bool) (gpuLayers ml.GPULayersList) {
+// assignLayers packs the maximum number of layers onto the smallest set of GPUs and comes up with a layer assignment.
+// When packFastFirst is true and the active GPU set spans multiple compute tiers, faster tiers are filled first
+// from the top layers (including the output head) before spilling remaining layers to slower tiers (#778).
+func assignLayers(layers []uint64, gpus []ml.DeviceInfo, requireFull bool, requestedLayers int, lastUsedGPU int, moe bool, packFastFirst bool) (gpuLayers ml.GPULayersList) {
 	// If we can't fit everything then prefer offloading layers other than the output layer
 	var withOutput ml.GPULayersList
+	fit := func(ls []uint64, active []ml.DeviceInfo, req int, force bool) ml.GPULayersList {
+		if packFastFirst && isHeterogeneousGPUs(active) {
+			return findBestFitHeterogeneous(ls, active, req, force)
+		}
+		return findBestFit(ls, active, req, force)
+	}
 	for try := range 2 {
 		// requestedLayers may be -1 if nothing was requested
 		requestedLayers = min(len(layers), requestedLayers)
@@ -1323,7 +1339,7 @@ func assignLayers(layers []uint64, gpus []ml.DeviceInfo, requireFull bool, reque
 			for i := lastUsedGPU; i < len(gpus); i++ {
 				// Try to pack things into as few GPUs as possible
 				forceRequest := i == len(gpus)-1 && !requireFull
-				gpuLayers = findBestFit(layers, gpus[:i+1], requestedLayers, forceRequest)
+				gpuLayers = fit(layers, gpus[:i+1], requestedLayers, forceRequest)
 				slog.Debug("assignLayers: fit attempt",
 					"n_gpus_tried", i+1,
 					"layers_placed", gpuLayers.Sum(),
@@ -1335,7 +1351,7 @@ func assignLayers(layers []uint64, gpus []ml.DeviceInfo, requireFull bool, reque
 				}
 			}
 		} else {
-			gpuLayers = findBestFit(layers, gpus, requestedLayers, !requireFull)
+			gpuLayers = fit(layers, gpus, requestedLayers, !requireFull)
 		}
 
 		// We only stop if we've gotten all of the layers - even if we got requestedLayers, we still
@@ -1393,6 +1409,75 @@ func findBestFit(layers []uint64, gpus []ml.DeviceInfo, requestedLayers int, for
 		}
 	}
 	return bestAssignments
+}
+
+func isHeterogeneousGPUs(gpus []ml.DeviceInfo) bool {
+	if len(gpus) < 2 {
+		return false
+	}
+	maj, min := gpus[0].ComputeMajor, gpus[0].ComputeMinor
+	for _, g := range gpus[1:] {
+		if g.ComputeMajor != maj || g.ComputeMinor != min {
+			return true
+		}
+	}
+	return false
+}
+
+// findBestFitHeterogeneous assigns layers across GPUs ordered by descending compute tier (#778).
+// Faster tiers are packed to full available capacity from the top layers (keeping the output head
+// on the fastest GPU) before spilling remaining bottom layers onto slower tiers, where GPUs within
+// the final tier still balance evenly via findBestFit.
+func findBestFitHeterogeneous(layers []uint64, gpus []ml.DeviceInfo, requestedLayers int, forceRequest bool) ml.GPULayersList {
+	var tiers [][]ml.DeviceInfo
+	for _, g := range gpus {
+		if len(tiers) == 0 {
+			tiers = append(tiers, []ml.DeviceInfo{g})
+			continue
+		}
+		last := tiers[len(tiers)-1][0]
+		if g.ComputeMajor == last.ComputeMajor && g.ComputeMinor == last.ComputeMinor {
+			tiers[len(tiers)-1] = append(tiers[len(tiers)-1], g)
+		} else {
+			tiers = append(tiers, []ml.DeviceInfo{g})
+		}
+	}
+
+	var result ml.GPULayersList
+	remEnd := len(layers)
+	remReq := requestedLayers
+	for ti, tier := range tiers {
+		if remEnd == 0 || (requestedLayers >= 0 && remReq == 0) {
+			break
+		}
+		subLayers := layers[:remEnd]
+		var assigned ml.GPULayersList
+		if ti < len(tiers)-1 {
+			assigned = greedyFit(subLayers, tier, 1.0, remReq)
+			if assigned.Sum() == len(subLayers) && len(tier) > 1 {
+				assigned = findBestFit(subLayers, tier, remReq, false)
+			}
+		} else {
+			assigned = findBestFit(subLayers, tier, remReq, forceRequest)
+		}
+		placed := assigned.Sum()
+		if placed == 0 {
+			continue
+		}
+		// Drop any empty device entries before prepending so layer order stays contiguous bottom->top.
+		var nonEmpty ml.GPULayersList
+		for _, g := range assigned {
+			if len(g.Layers) > 0 {
+				nonEmpty = append(nonEmpty, g)
+			}
+		}
+		result = append(nonEmpty, result...)
+		remEnd -= placed
+		if remReq >= 0 {
+			remReq -= placed
+		}
+	}
+	return result
 }
 
 // greedyFit assigns layers incrementally to GPUs, spilling over as each runs out of free space

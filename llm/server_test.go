@@ -432,6 +432,119 @@ func TestSelectiveMoEExpertOffloadMultiGPU(t *testing.T) {
 	}
 }
 
+func TestHeterogeneousGPUPreference(t *testing.T) {
+	minMemory := uint64(457 * format.MebiByte)
+	systemInfo := ml.SystemInfo{TotalMemory: 64 * format.GibiByte, FreeMemory: 48 * format.GibiByte}
+
+	// Simulate sm37-sm61: 2x K80 (sm_37, 11.2 GiB free) + 1x GTX 1080 Ti (sm_61, 10.5 GiB free).
+	k80a := ml.DeviceInfo{
+		DeviceID:     ml.DeviceID{ID: "k80-0", Library: "CUDA"},
+		ComputeMajor: 3, ComputeMinor: 7,
+		TotalMemory: 11441 * format.MebiByte,
+		FreeMemory:  11200*format.MebiByte + minMemory,
+	}
+	k80b := ml.DeviceInfo{
+		DeviceID:     ml.DeviceID{ID: "k80-1", Library: "CUDA"},
+		ComputeMajor: 3, ComputeMinor: 7,
+		TotalMemory: 11441 * format.MebiByte,
+		FreeMemory:  11200*format.MebiByte + minMemory,
+	}
+	ti := ml.DeviceInfo{
+		DeviceID:     ml.DeviceID{ID: "1080ti", Library: "CUDA"},
+		ComputeMajor: 6, ComputeMinor: 1,
+		TotalMemory: 11170 * format.MebiByte,
+		FreeMemory:  10100*format.MebiByte + minMemory,
+	}
+	gpus := []ml.DeviceInfo{k80a, k80b, ti}
+
+	makeMem := func(layerWeights []uint64) *ml.BackendMemory {
+		n := len(layerWeights)
+		devMems := make([]ml.DeviceMemory, len(gpus))
+		for i, g := range gpus {
+			devMems[i] = ml.DeviceMemory{DeviceID: g.DeviceID, Weights: make([]uint64, n), Cache: make([]uint64, n)}
+		}
+		return &ml.BackendMemory{
+			CPU:  ml.DeviceMemory{Weights: layerWeights, Cache: make([]uint64, n)},
+			GPUs: devMems,
+		}
+	}
+
+	// 1-die model (6 GiB): must land on 1080 Ti, not K80.
+	layers1 := make([]uint64, 6)
+	for i := range layers1 {
+		layers1[i] = 1000 * format.MebiByte
+	}
+	s1 := &ollamaServer{llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: 6}}
+	gl1, _, err := s1.createLayout(systemInfo, gpus, makeMem(layers1), false, 0, nil)
+	if err != nil {
+		t.Fatalf("1-die error: %v", err)
+	}
+	if len(gl1) != 1 || gl1[0].ID != "1080ti" {
+		t.Fatalf("1-die model landed on %v, want 1080ti only", gl1)
+	}
+
+	// 2-die model (16 GiB): must use 1080 Ti + 1x K80, not 2x K80.
+	layers2 := make([]uint64, 16)
+	for i := range layers2 {
+		layers2[i] = 1000 * format.MebiByte
+	}
+	s2 := &ollamaServer{llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: 16}}
+	gl2, _, err := s2.createLayout(systemInfo, gpus, makeMem(layers2), false, 0, nil)
+	if err != nil {
+		t.Fatalf("2-die error: %v", err)
+	}
+	if len(gl2) != 2 {
+		t.Fatalf("2-die model used %d GPUs (%v), want 2", len(gl2), gl2)
+	}
+	hasTi := false
+	for _, g := range gl2 {
+		if g.ID == "1080ti" {
+			hasTi = true
+		}
+	}
+	if !hasTi {
+		t.Fatalf("2-die model skipped 1080ti: %v", gl2)
+	}
+	// Output head (layer 15) must live on 1080 Ti, and 1080 Ti should be packed to its full 10 GiB
+	// (10 layers) before spilling only 6 layers to K80.
+	var tiLayers2, k80Layers2 []int
+	for _, g := range gl2 {
+		if g.ID == "1080ti" {
+			tiLayers2 = g.Layers
+		} else {
+			k80Layers2 = append(k80Layers2, g.Layers...)
+		}
+	}
+	if len(tiLayers2) != 10 || tiLayers2[len(tiLayers2)-1] != 15 {
+		t.Fatalf("2-die 1080ti layers = %v, want 10 top layers ending at 15", tiLayers2)
+	}
+	if len(k80Layers2) != 6 {
+		t.Fatalf("2-die k80 layers = %v, want 6", k80Layers2)
+	}
+
+	// 3-die model (24 GiB across 32.5 GiB total): 1080 Ti must pack 10 top layers (including output 23)
+	// and the two K80 dies must balance the remaining 14 bottom layers (7 + 7).
+	layers3 := make([]uint64, 24)
+	for i := range layers3 {
+		layers3[i] = 1000 * format.MebiByte
+	}
+	s3 := &ollamaServer{llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: 24}}
+	gl3, _, err := s3.createLayout(systemInfo, gpus, makeMem(layers3), false, 0, nil)
+	if err != nil {
+		t.Fatalf("3-die error: %v", err)
+	}
+	if len(gl3) != 3 || gl3.Sum() != 24 {
+		t.Fatalf("3-die layout = %v, want 3 GPUs totaling 24 layers", gl3)
+	}
+	lastGPU := gl3[len(gl3)-1]
+	if lastGPU.ID != "1080ti" || len(lastGPU.Layers) != 10 || lastGPU.Layers[len(lastGPU.Layers)-1] != 23 {
+		t.Fatalf("3-die top GPU = %v, want 1080ti with 10 layers ending at 23", lastGPU)
+	}
+	if len(gl3[0].Layers) != 7 || len(gl3[1].Layers) != 7 {
+		t.Fatalf("3-die K80 balance = %d + %d, want 7 + 7 (%v)", len(gl3[0].Layers), len(gl3[1].Layers), gl3)
+	}
+}
+
 func TestLLMServerCompletionFormat(t *testing.T) {
 	// This test was written to fix an already deployed issue. It is a bit
 	// of a mess, and but it's good enough, until we can refactoring the
