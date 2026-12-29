@@ -140,20 +140,38 @@ func (p *Progress) Decode(seq, tokens int, elapsed time.Duration) {
 // decode_tokens=1 decode_elapsed=0s decode_tps=0, and a short one overstates the
 // rate a little. Correcting it here would make the log contradict the API.
 func Summary(seq int, reason string, prefillTokens int, prefillElapsed time.Duration, decodeTokens int, decodeElapsed time.Duration) {
+	SummaryWithCache(seq, reason, -1, -1, prefillTokens, prefillElapsed, decodeTokens, decodeElapsed)
+}
+
+// SummaryWithCache logs a request's completion line including whole-prompt and
+// cache-reused token counts when non-negative, while keeping all existing fields
+// identical for backwards compatibility.
+func SummaryWithCache(seq int, reason string, promptTokens, cachedTokens, prefillTokens int, prefillElapsed time.Duration, decodeTokens int, decodeElapsed time.Duration) {
 	if reason == "" {
 		// llm.DoneReason.String() has no text for a closed connection.
 		reason = "closed"
 	}
 
-	slog.Info("completion",
+	args := []any{
 		"seq", seq,
 		"reason", reason,
+	}
+	if promptTokens >= 0 {
+		args = append(args, "prompt_tokens", promptTokens)
+	}
+	if cachedTokens >= 0 {
+		args = append(args, "cached_tokens", cachedTokens)
+	}
+	args = append(args,
 		"prefill_tokens", prefillTokens,
 		"prefill_elapsed", prefillElapsed.Round(time.Millisecond),
 		"prefill_tps", rate(prefillTokens, prefillElapsed),
 		"decode_tokens", decodeTokens,
 		"decode_elapsed", decodeElapsed.Round(time.Millisecond),
-		"decode_tps", rate(decodeTokens, decodeElapsed))
+		"decode_tps", rate(decodeTokens, decodeElapsed),
+	)
+
+	slog.Info("completion", args...)
 }
 
 // due reports whether this phase may print now, and records the marks a later

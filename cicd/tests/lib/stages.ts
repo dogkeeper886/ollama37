@@ -135,8 +135,9 @@ async function runEvalCase(model: string, c: EvalCase, show: ModelShow, all: Men
   const t = await toolRounds(model, c.endpoint, [c.prompt, ...(c.followUp ? [c.followUp] : [])], menu, o);
 
   const answered = t.rounds.filter((r) => !r.error);
-  const prefilled = await prefillCounts(since, answered.length);
-  const rounds = answered.map((r, i) => ({ ...r, prefilled: prefilled?.[i] }));
+  const needsLogPrefill = answered.some((r) => r.prefilled === undefined);
+  const logPrefilled = needsLogPrefill ? await prefillCounts(since, answered.length) : undefined;
+  const rounds = answered.map((r, i) => ({ ...r, prefilled: r.prefilled ?? logPrefilled?.[i] }));
   const reuse = newTurnOnly(rounds);
   const schemaOf = (name: string) => menu.tools.find((x) => x.function.name === name)?.function.parameters ?? {};
   const menuInPrompt = toolsInPrompt(answered[0]?.promptTokens, alone.rounds[0]?.error ? undefined : alone.rounds[0]?.promptTokens, menu.tools.length);

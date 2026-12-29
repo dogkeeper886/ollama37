@@ -13,6 +13,7 @@ import (
 	"github.com/ollama/ollama/ml"
 	"github.com/ollama/ollama/model"
 	"github.com/ollama/ollama/model/input"
+	"github.com/ollama/ollama/runner/common"
 )
 
 type InputCache struct {
@@ -36,6 +37,7 @@ type InputCache struct {
 	// the slot, up to hostBudget bytes (#608).
 	host       []*hostEntry
 	hostBudget int64
+	telemetry  *common.Telemetry
 }
 
 // hostEntry is a slot's cache in host memory, with the inputs it holds.
@@ -323,6 +325,7 @@ func (c *InputCache) saveSlot(slot *InputCacheSlot) {
 		c.host = slices.Delete(c.host, oldest, oldest+1)
 	}
 	c.host = append(c.host, &hostEntry{inputs: slices.Clone(slot.Inputs), snapshot: snap, lastUsed: time.Now()})
+	c.telemetry.RecordHostCacheSave(uint64(max(0, snap.Size())), uint64(max(0, used)))
 	slog.Info("host cache: saved slot", "slot", slot.Id, "inputs", n, "runs", snap.Runs(), "MiB", snap.Size()>>20,
 		"elapsed", time.Since(start), "saved", len(c.host), "used_MiB", used>>20)
 }
@@ -354,6 +357,7 @@ func (c *InputCache) loadEntry(slot *InputCacheSlot, e *hostEntry) bool {
 	}
 	slot.Inputs = slices.Clone(e.inputs)
 	e.lastUsed = time.Now()
+	c.telemetry.RecordHostCacheLoad(len(e.inputs))
 	slog.Info("host cache: loaded slot", "slot", slot.Id, "inputs", len(e.inputs), "elapsed", time.Since(start))
 	return true
 }

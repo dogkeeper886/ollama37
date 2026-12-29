@@ -101,6 +101,7 @@ type Sequence struct {
 	samplingDuration         time.Duration
 	numPredicted             int
 	numPromptInputs          int
+	numCached                int
 
 	// numPrefilled counts prompt tokens this sequence actually pushed through a
 	// batch. It is not numPromptInputs, which is the whole prompt as it arrived —
@@ -352,6 +353,9 @@ type Server struct {
 	// current progress on loading the model
 	progress float32
 
+	// telemetry tracks live in-flight progress and runner cache/MTP counters
+	telemetry common.Telemetry
+
 	// number of simultaneous requests to handle
 	parallel int
 
@@ -454,12 +458,14 @@ func (s *Server) removeSequence(seqIndex int, reason llm.DoneReason) {
 			prefillElapsed = time.Since(seq.startedAt)
 		}
 
-		common.Summary(seqIndex, reason.String(), seq.numPrefilled, prefillElapsed,
+		common.SummaryWithCache(seqIndex, reason.String(), seq.numPromptInputs, seq.numCached, seq.numPrefilled, prefillElapsed,
 			seq.numPredicted, decodeElapsed)
 		if s.drafts > 0 {
+			s.telemetry.RecordMTPDrafts(seq.draftProposed, seq.draftAccepted)
 			slog.Info("mtp: drafts", "seq", seqIndex, "per_step", s.drafts, "proposed", seq.draftProposed, "accepted", seq.draftAccepted)
 		}
 	}
+	s.telemetry.SeqDone(seqIndex)
 
 	seq.doneReason = reason
 	close(seq.responses)
@@ -827,7 +833,9 @@ func (s *Server) computeBatch(activeBatch batchState) {
 				// computed yet — and a sequence queued behind another batch for longer
 				// than the report floor would otherwise open with tokens=0 tps=0.
 				if seq.numPrefilled > 0 {
-					seq.progress.Prefill(i, seq.numPrefilled, len(seq.inputs)+numPending, time.Since(seq.startedAt))
+					elapsed := time.Since(seq.startedAt)
+					seq.progress.Prefill(i, seq.numPrefilled, len(seq.inputs)+numPending, elapsed)
+					s.telemetry.PrefillUpdate(i, seq.numPrefilled, len(seq.inputs)+numPending, elapsed)
 				}
 				seq.numPrefilled += numPending
 			}
@@ -894,6 +902,7 @@ func (s *Server) computeBatch(activeBatch batchState) {
 			// This engine measures prefill as time-to-first-token, so it includes
 			// waiting for a batch slot, not just compute.
 			seq.progress.PrefillDone(i, seq.numPrefilled, seq.processingDuration)
+			s.telemetry.PrefillDone(i)
 		}
 
 		// if done processing the prompt, generate an embedding and return
@@ -927,7 +936,9 @@ func (s *Server) computeBatch(activeBatch batchState) {
 			s.seqs[i].samplingDuration += samplingDuration
 			// Reported here rather than in the loop above so samplingDuration is the
 			// current one — this is the same expression the API reports as EvalDuration.
-			seq.progress.Decode(i, seq.numPredicted, seq.lastUpdatedAt.Sub(seq.startedAt)-seq.samplingDuration)
+			decodeElapsed := seq.lastUpdatedAt.Sub(seq.startedAt) - seq.samplingDuration
+			seq.progress.Decode(i, seq.numPredicted, decodeElapsed)
+			s.telemetry.DecodeUpdate(i, seq.numPredicted, decodeElapsed)
 		}
 	}
 }
@@ -1195,6 +1206,7 @@ func (s *Server) completion(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, fmt.Sprintf("Failed to load cache: %v", err), http.StatusInternalServerError)
 				return
 			}
+			seq.numCached = max(0, seq.numPromptInputs-len(seq.inputs))
 
 			s.seqs[i] = seq
 			s.cond.Signal()
@@ -1227,13 +1239,21 @@ func (s *Server) completion(w http.ResponseWriter, r *http.Request) {
 
 				flusher.Flush()
 			} else {
+				cached := seq.numCached
+				slotID := 0
+				if seq.cache != nil {
+					slotID = seq.cache.Id
+				}
 				if err := json.NewEncoder(w).Encode(&llm.CompletionResponse{
-					Done:               true,
-					DoneReason:         seq.doneReason,
-					PromptEvalCount:    seq.numPromptInputs,
-					PromptEvalDuration: seq.processingDuration,
-					EvalCount:          seq.numPredicted,
-					EvalDuration:       seq.lastUpdatedAt.Sub(seq.startedAt) - seq.samplingDuration,
+					Done:                  true,
+					DoneReason:            seq.doneReason,
+					PromptEvalCount:       seq.numPromptInputs,
+					PromptEvalCachedCount: &cached,
+					PromptPrefillCount:    seq.numPrefilled,
+					PromptEvalDuration:    seq.processingDuration,
+					EvalCount:             seq.numPredicted,
+					EvalDuration:          seq.lastUpdatedAt.Sub(seq.startedAt) - seq.samplingDuration,
+					CacheSlot:             slotID,
 				}); err != nil {
 					http.Error(w, fmt.Sprintf("failed to encode final response: %v", err), http.StatusInternalServerError)
 				}
@@ -1319,6 +1339,13 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		Progress: s.progress,
 	}); err != nil {
 		http.Error(w, fmt.Sprintf("failed to encode response: %v", err), http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(s.telemetry.Snapshot()); err != nil {
+		http.Error(w, fmt.Sprintf("failed to encode metrics: %v", err), http.StatusInternalServerError)
 	}
 }
 
@@ -1508,6 +1535,7 @@ func (s *Server) allocModel(
 	if err != nil {
 		return err
 	}
+	s.cache.telemetry = &s.telemetry
 	slog.Info("allocModel: input cache created", "duration_sec", time.Since(cacheStart).Seconds())
 
 	if !s.cache.enabled && parallel > 1 {
@@ -1753,6 +1781,7 @@ func Execute(args []string) error {
 	mux.HandleFunc("POST /embedding", server.embeddings)
 	mux.HandleFunc("POST /completion", server.completion)
 	mux.HandleFunc("GET /health", server.health)
+	mux.HandleFunc("GET /metrics", server.metrics)
 
 	httpServer := http.Server{
 		Handler: mux,

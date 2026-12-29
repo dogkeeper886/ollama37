@@ -602,10 +602,11 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 				Response:  cr.Content,
 				Done:      cr.Done,
 				Metrics: api.Metrics{
-					PromptEvalCount:    cr.PromptEvalCount,
-					PromptEvalDuration: cr.PromptEvalDuration,
-					EvalCount:          cr.EvalCount,
-					EvalDuration:       cr.EvalDuration,
+					PromptEvalCount:       cr.PromptEvalCount,
+					PromptEvalCachedCount: cr.PromptEvalCachedCount,
+					PromptEvalDuration:    cr.PromptEvalDuration,
+					EvalCount:             cr.EvalCount,
+					EvalDuration:          cr.EvalDuration,
 				},
 			}
 
@@ -637,6 +638,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 				res.DoneReason = cr.DoneReason.String()
 				res.TotalDuration = time.Since(checkpointStart)
 				res.LoadDuration = checkpointLoaded.Sub(checkpointStart)
+				s.recordCompletion(c, req.Model, cr, res.LoadDuration)
 
 				if !req.Raw {
 					tokens, err := r.Tokenize(c.Request.Context(), prompt+sb.String())
@@ -659,6 +661,9 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 
 			ch <- res
 		}); err != nil {
+			if errors.Is(err, context.Canceled) {
+				s.recordClientAbort(req.Model)
+			}
 			var serr api.StatusError
 			if errors.As(err, &serr) {
 				ch <- gin.H{"error": serr.ErrorMessage, "status": serr.StatusCode}
@@ -1584,6 +1589,7 @@ func (s *Server) GenerateRoutes(rc *ollama.Registry) (http.Handler, error) {
 	// Inference
 	r.GET("/api/ps", s.PsHandler)
 	r.GET("/api/metrics", s.MetricsHandler)
+	r.GET("/metrics", s.PrometheusMetricsHandler)
 	r.POST("/api/generate", s.GenerateHandler)
 	r.POST("/api/chat", s.ChatHandler)
 	r.POST("/api/embed", s.EmbedHandler)
@@ -2215,16 +2221,18 @@ func (s *Server) ChatHandler(c *gin.Context) {
 					Message:   api.Message{Role: "assistant", Content: r.Content},
 					Done:      r.Done,
 					Metrics: api.Metrics{
-						PromptEvalCount:    r.PromptEvalCount,
-						PromptEvalDuration: r.PromptEvalDuration,
-						EvalCount:          r.EvalCount,
-						EvalDuration:       r.EvalDuration,
+						PromptEvalCount:       r.PromptEvalCount,
+						PromptEvalCachedCount: r.PromptEvalCachedCount,
+						PromptEvalDuration:    r.PromptEvalDuration,
+						EvalCount:             r.EvalCount,
+						EvalDuration:          r.EvalDuration,
 					},
 				}
 				if r.Done {
 					res.DoneReason = r.DoneReason.String()
 					res.TotalDuration = time.Since(checkpointStart)
 					res.LoadDuration = checkpointLoaded.Sub(checkpointStart)
+					s.recordCompletion(c, req.Model, r, res.LoadDuration)
 				}
 
 				if builtinParser != nil {
@@ -2304,6 +2312,9 @@ func (s *Server) ChatHandler(c *gin.Context) {
 				if structuredOutputsState == structuredOutputsState_ReadyToApply && strings.Contains(err.Error(), "context canceled") && c.Request.Context().Err() == nil {
 					// only ignores error if it's a context cancellation due to setting structured outputs
 				} else {
+					if errors.Is(err, context.Canceled) {
+						s.recordClientAbort(req.Model)
+					}
 					var serr api.StatusError
 					if errors.As(err, &serr) {
 						ch <- gin.H{"error": serr.ErrorMessage, "status": serr.StatusCode}

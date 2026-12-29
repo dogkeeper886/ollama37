@@ -18,6 +18,7 @@ import (
 	"github.com/ollama/ollama/llm"
 	"github.com/ollama/ollama/logutil"
 	"github.com/ollama/ollama/ml"
+	"github.com/ollama/ollama/runner/common"
 )
 
 func TestMain(m *testing.M) {
@@ -806,4 +807,7 @@ func (s *mockLlm) GetDeviceInfos(ctx context.Context) []ml.DeviceInfo { return n
 func (s *mockLlm) HasExited() bool                                    { return false }
 func (s *mockLlm) GetActiveDeviceIDs() []ml.DeviceID                  { return nil }
 func (s *mockLlm) Engine() string                                     { return "mock" }
-func (s *mockLlm) MemoryBreakdown() *ml.BackendMemory                 { return nil }
+func (s *mockLlm) MemoryBreakdown() *ml.BackendMemory { return nil }
+func (s *mockLlm) RunnerMetrics(ctx context.Context) (*common.TelemetrySnapshot, error) {
+	return nil, nil
+}

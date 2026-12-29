@@ -35,6 +35,7 @@ import (
 	"github.com/ollama/ollama/logutil"
 	"github.com/ollama/ollama/ml"
 	"github.com/ollama/ollama/model"
+	"github.com/ollama/ollama/runner/common"
 )
 
 type filteredEnv []string
@@ -87,6 +88,8 @@ type LlamaServer interface {
 	// MemoryBreakdown returns the per-device weights/cache/graph breakdown if the
 	// backend tracks it, or nil if only a total is available (e.g. llamacpp engine).
 	MemoryBreakdown() *ml.BackendMemory
+	// RunnerMetrics pulls the runner subprocess's live telemetry snapshot over loopback.
+	RunnerMetrics(ctx context.Context) (*common.TelemetrySnapshot, error)
 }
 
 // llmServer is an instance of a runner hosting a single model
@@ -1463,6 +1466,31 @@ func (s *llmServer) Ping(ctx context.Context) error {
 	return nil
 }
 
+// RunnerMetrics fetches live prefill/decode progress and runner-side cache/MTP
+// counters from the runner subprocess on loopback.
+func (s *llmServer) RunnerMetrics(ctx context.Context) (*common.TelemetrySnapshot, error) {
+	if s.cmd != nil && s.cmd.ProcessState != nil {
+		return nil, fmt.Errorf("runner process exited")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/metrics", s.port), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("runner /metrics returned %d", resp.StatusCode)
+	}
+	var snap common.TelemetrySnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
 func (s *llmServer) WaitUntilRunning(ctx context.Context) error {
 	stallDuration := envconfig.LoadTimeout()    // If no progress happens
 	stallTimer := time.Now().Add(stallDuration) // give up if we stall
@@ -1607,13 +1635,16 @@ func (d DoneReason) String() string {
 }
 
 type CompletionResponse struct {
-	Content            string        `json:"content"`
-	DoneReason         DoneReason    `json:"done_reason"`
-	Done               bool          `json:"done"`
-	PromptEvalCount    int           `json:"prompt_eval_count"`
-	PromptEvalDuration time.Duration `json:"prompt_eval_duration"`
-	EvalCount          int           `json:"eval_count"`
-	EvalDuration       time.Duration `json:"eval_duration"`
+	Content               string        `json:"content"`
+	DoneReason            DoneReason    `json:"done_reason"`
+	Done                  bool          `json:"done"`
+	PromptEvalCount       int           `json:"prompt_eval_count"`
+	PromptEvalCachedCount *int          `json:"prompt_eval_cached_count,omitempty"`
+	PromptPrefillCount    int           `json:"prompt_prefill_count,omitempty"`
+	PromptEvalDuration    time.Duration `json:"prompt_eval_duration"`
+	EvalCount             int           `json:"eval_count"`
+	EvalDuration          time.Duration `json:"eval_duration"`
+	CacheSlot             int           `json:"cache_slot,omitempty"`
 }
 
 // Completion is the bridge between Go and the runner subprocess
