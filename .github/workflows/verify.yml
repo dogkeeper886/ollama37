@@ -52,11 +52,11 @@ on:
         default: ""
         type: string
       runner_label:
-        description: "Which GPU testbed. sm37 = Tesla K80 (reference). sm61 = GTX 1080 Ti, sm86 = RTX 3060."
+        description: "Which GPU testbed (sm37 = 4-die K80, sm37-2die = 2-die K80, sm61 = 1080 Ti, sm86 = 3060, or mixed sm37-sm61/sm37-sm86)."
         required: false
         default: "sm37"
         type: choice
-        options: ["sm37", "sm61", "sm86"]
+        options: ["sm37", "sm37-2die", "sm61", "sm86", "sm37-sm61", "sm37-sm86"]
   workflow_call:
     inputs:
       scope: { required: false, default: "active", type: string }

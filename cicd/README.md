@@ -97,8 +97,9 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 |---|---|
 | `OLLAMA37_CARDS_DIR` (default `/etc/ollama37/cards`) | `load-card-env.sh` (via `identify-host`): directory of `<RUNNER_LABEL>.env` per-card overrides on single-runner mixed-GPU hosts; absent = no-op (#756) |
 | `OLLAMA37_SERVICE`, `OLLAMA37_YIELD_SERVICE` | systemd GPU hand-over; unset = touch no systemd units |
-| `OLLAMA37_YIELD_K8S_DEPLOY`, `OLLAMA37_YIELD_K8S_NS` | k3s GPU hand-over (`kubectl scale` Deployment to 0/1 in namespace, default `llm`, #743) |
-| `OLLAMA37_GPU_DEVICES` (default `all`) | `judge-up.sh` and `docker-compose.ci.yml`: pin CI and judge containers to one GPU UUID on mixed-GPU hosts (#743) |
+| `OLLAMA37_YIELD_K8S_DEPLOY`, `OLLAMA37_YIELD_K8S_NS` | k3s GPU hand-over (`kubectl scale` one or more comma/space-separated Deployments to 0/1 in namespace, default `llm`, #743, #776) |
+| `OLLAMA37_COMPOSE_MANAGED` (`1`) | `gpu-yield.sh` / `gpu-restore.sh`: start/stop the CI docker compose container even without k3s yield (#776) |
+| `OLLAMA37_GPU_DEVICES` (default `all`), `OLLAMA37_JUDGE_GPU_DEVICES` | `judge-up.sh` and `docker-compose.ci.yml`: pin CI and judge containers via `NVIDIA_VISIBLE_DEVICES` to one or comma-separated GPU UUIDs, with optional judge-only fast-GPU override (#743, #776) |
 | `OLLAMA37_PORT` (default `11434`), `OLLAMA37_JUDGE_PORT` (default `11435`), `OLLAMA37_JUDGE_CONTAINER` (default `ollama37-judge`) | per-card port/container isolation on mixed-GPU hosts (#743, #756) |
 | `OLLAMA37_CONTAINER` (default `ollama37`) | `deploy.sh`, `lib/gpu.ts`: VRAM attribution, the launch count, the prefill counts in its log |
 | `OLLAMA37_BUILD_CACHE`, `OLLAMA37_BUILD_JOBS`, `OLLAMA37_BUILD_PROFILE`, `OLLAMA37_BUILD_CLEAN`, `OLLAMA37_BUILDER`, `OLLAMA37_CCACHE_REMOTE`, `OLLAMA37_CCACHE_MAXSIZE`, `OLLAMA37_NO_CCACHE` | `compile-in-builder.sh` / `build-image.sh`: host cache root (default `~/.cache/ollama37-build`), parallel compile jobs cap, arch profile (`fleet` `37;61;86` or `release` `37..86`), `--clean` override, builder image ref, and optional local + HTTP `bazel-remote` `ccache` across `main` and `ref/upstream-k80` (#757, #759) |
