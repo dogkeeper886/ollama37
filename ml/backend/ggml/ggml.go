@@ -246,7 +246,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 	// create list of buffer types for each gpu
 	var gpuDeviceBufferTypes []deviceBufferType
 	requiredMemory.GPUs = make([]ml.DeviceMemory, len(gpus))
-	keplerOnly := len(gpus) > 0
+	allCUDA := len(gpus) > 0
+	hasKepler := false
 	for i, d := range gpus {
 		bt := C.ggml_backend_dev_buffer_type(d)
 		gpuDeviceBufferTypes = append(gpuDeviceBufferTypes, deviceBufferType{
@@ -260,8 +261,10 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		C.ggml_backend_dev_get_props(d, &props)
 		requiredMemory.GPUs[i].ID = C.GoString(props.id)
 		requiredMemory.GPUs[i].Library = C.GoString(props.library)
-		if requiredMemory.GPUs[i].Library != "CUDA" || props.compute_major >= 5 {
-			keplerOnly = false
+		if requiredMemory.GPUs[i].Library != "CUDA" {
+			allCUDA = false
+		} else if props.compute_major < 5 {
+			hasKepler = true
 		}
 		requiredMemory.GPUs[i].Weights = make([]uint64, blocks+1)
 		requiredMemory.GPUs[i].Cache = make([]uint64, blocks+1)
@@ -473,8 +476,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		C._Bool(true),
 		C._Bool(params.AllocMemory),
 	)
-	if keplerOnly {
-		// the dies prefill consecutive batches at once (#617)
+	if allCUDA && (hasKepler || len(gpus) > 1) {
+		// multi-GPU CUDA rigs (including K80 dies and mixed rigs) prefill consecutive batches at once (#617, #752)
 		C.ggml_backend_sched_set_overlap(sched, true)
 	}
 
@@ -532,8 +535,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		allocMemory:       params.AllocMemory,
 		flashAttention:    params.FlashAttention,
 		attnScoreBytes:    int64(envconfig.AttnChunkMiB()) << 20,
-		groupHeads:        keplerOnly,
-		gatedDeltaStep:    keplerOnly,
+		groupHeads:        allCUDA,
+		gatedDeltaStep:    allCUDA,
 		meta:              meta,
 		tensorLoadTargets: targets,
 		tensors:           tensors,
