@@ -164,8 +164,26 @@ type MessagesResponse struct {
 
 // Usage contains token usage information
 type Usage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens          int  `json:"input_tokens"`
+	CacheReadInputTokens *int `json:"cache_read_input_tokens,omitempty"`
+	OutputTokens         int  `json:"output_tokens"`
+}
+
+// UsageFromMetrics separates whole-prompt tokens into uncached input_tokens and
+// cache_read_input_tokens per the Anthropic Messages API specification.
+func UsageFromMetrics(m api.Metrics) Usage {
+	total := max(0, m.PromptEvalCount)
+	var cached *int
+	cachedVal := 0
+	if m.PromptEvalCachedCount != nil {
+		cachedVal = min(max(0, *m.PromptEvalCachedCount), total)
+		cached = &cachedVal
+	}
+	return Usage{
+		InputTokens:          total - cachedVal,
+		CacheReadInputTokens: cached,
+		OutputTokens:         max(0, m.EvalCount),
+	}
 }
 
 // Streaming event types
@@ -220,8 +238,9 @@ type MessageDelta struct {
 
 // DeltaUsage contains cumulative token usage
 type DeltaUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens          int  `json:"input_tokens"`
+	CacheReadInputTokens *int `json:"cache_read_input_tokens,omitempty"`
+	OutputTokens         int  `json:"output_tokens"`
 }
 
 // MessageStopEvent signals the end of the message
@@ -502,10 +521,7 @@ func ToMessagesResponse(id string, r api.ChatResponse) MessagesResponse {
 		Model:      r.Model,
 		Content:    content,
 		StopReason: stopReason,
-		Usage: Usage{
-			InputTokens:  r.Metrics.PromptEvalCount,
-			OutputTokens: r.Metrics.EvalCount,
-		},
+		Usage:      UsageFromMetrics(r.Metrics),
 	}
 }
 
@@ -533,9 +549,10 @@ type StreamConverter struct {
 	ID              string
 	Model           string
 	firstWrite      bool
-	contentIndex    int
-	inputTokens     int
-	outputTokens    int
+	contentIndex         int
+	inputTokens          int
+	cacheReadInputTokens *int
+	outputTokens         int
 	thinkingStarted bool
 	thinkingDone    bool
 	textStarted     bool
@@ -578,8 +595,9 @@ func (c *StreamConverter) Start() []StreamEvent {
 				Model:   c.Model,
 				Content: []ContentBlock{},
 				Usage: Usage{
-					InputTokens:  c.inputTokens,
-					OutputTokens: 0,
+					InputTokens:          c.inputTokens,
+					CacheReadInputTokens: c.cacheReadInputTokens,
+					OutputTokens:         0,
 				},
 			},
 		},
@@ -591,7 +609,9 @@ func (c *StreamConverter) Process(r api.ChatResponse) []StreamEvent {
 	var events []StreamEvent
 
 	if c.firstWrite {
-		c.inputTokens = r.Metrics.PromptEvalCount
+		u := UsageFromMetrics(r.Metrics)
+		c.inputTokens = u.InputTokens
+		c.cacheReadInputTokens = u.CacheReadInputTokens
 		events = append(events, c.Start()...)
 	}
 
@@ -769,8 +789,10 @@ func (c *StreamConverter) Process(r api.ChatResponse) []StreamEvent {
 			})
 		}
 
-		c.inputTokens = r.Metrics.PromptEvalCount
-		c.outputTokens = r.Metrics.EvalCount
+		u := UsageFromMetrics(r.Metrics)
+		c.inputTokens = u.InputTokens
+		c.cacheReadInputTokens = u.CacheReadInputTokens
+		c.outputTokens = u.OutputTokens
 		stopReason := mapStopReason(r.DoneReason, len(c.toolCallsSent) > 0)
 
 		events = append(events, StreamEvent{
@@ -781,8 +803,9 @@ func (c *StreamConverter) Process(r api.ChatResponse) []StreamEvent {
 					StopReason: stopReason,
 				},
 				Usage: DeltaUsage{
-					InputTokens:  c.inputTokens,
-					OutputTokens: c.outputTokens,
+					InputTokens:          c.inputTokens,
+					CacheReadInputTokens: c.cacheReadInputTokens,
+					OutputTokens:         c.outputTokens,
 				},
 			},
 		})

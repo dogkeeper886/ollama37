@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ollama/ollama/api"
@@ -20,6 +21,7 @@ import (
 	"github.com/ollama/ollama/llm"
 	"github.com/ollama/ollama/logutil"
 	"github.com/ollama/ollama/ml"
+	metricsstore "github.com/ollama/ollama/server/internal/metrics"
 	"github.com/ollama/ollama/types/model"
 )
 
@@ -39,7 +41,9 @@ type Scheduler struct {
 	expiredCh     chan *runnerRef
 	unloadedCh    chan any
 
-	metrics *serverMetrics
+	metrics      *serverMetrics
+	store        *metricsstore.Store
+	nextRunnerID atomic.Uint64
 
 	// loadedMu protects loaded and activeLoading
 	loadedMu sync.Mutex
@@ -78,6 +82,7 @@ func InitScheduler(ctx context.Context) *Scheduler {
 		getSystemInfoFn: discover.GetSystemInfo,
 		waitForRecovery: 5 * time.Second,
 		metrics:         &serverMetrics{},
+		store:           metricsstore.NewStore(metricsstore.DefaultMaxSessions),
 	}
 	sched.loadFn = sched.load
 	return sched
@@ -348,7 +353,9 @@ func (s *Scheduler) processCompleted(ctx context.Context) {
 					runnersSnapshot = append(runnersSnapshot, r)
 				}
 				finished := s.waitForVRAMRecovery(runner, runnersSnapshot)
+				s.snapshotRunnerTelemetry(runner)
 				runner.unload()
+				s.store.DropRunner(runner.id)
 				s.metrics.evictionsTotal.Add(1)
 				delete(s.loaded, runner.modelPath)
 				s.loadedMu.Unlock()
@@ -529,6 +536,8 @@ iGPUScan:
 	}
 
 	runner := &runnerRef{
+		id:              s.nextRunnerID.Add(1),
+		loadStart:       loadStart,
 		model:           req.model,
 		modelPath:       req.model.ModelPath,
 		llama:           llama,
@@ -572,6 +581,9 @@ iGPUScan:
 		}
 		runner.refCount++
 		runner.loading = false
+		if runner.model != nil && !runner.loadStart.IsZero() {
+			s.store.RecordModelLoad(runner.model.ShortName, time.Since(runner.loadStart))
+		}
 		go func() {
 			<-req.ctx.Done()
 			slog.Debug("context for request finished")
@@ -627,6 +639,9 @@ func (s *Scheduler) updateFreeSpace(allGpus []ml.DeviceInfo) {
 
 // TODO consolidate sched_types.go
 type runnerRef struct {
+	id        uint64
+	loadStart time.Time
+
 	refMu    sync.Mutex
 	refCount uint // prevent unloading if > 0
 

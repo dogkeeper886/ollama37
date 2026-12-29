@@ -2,14 +2,18 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/ollama/ollama/llm"
 	"github.com/ollama/ollama/ml"
+	metricsstore "github.com/ollama/ollama/server/internal/metrics"
 )
 
 // serverMetrics holds atomic counters for server-wide events that are otherwise
@@ -23,12 +27,22 @@ type serverMetrics struct {
 	evictionsTotal  atomic.Uint64 // runner unloaded — counts both idle-timer expirations and make-room evictions
 }
 
+// LiveActivity captures any currently running prefill or decode phase.
+type LiveActivity struct {
+	Prefill *metricsstore.LivePrefill `json:"prefill,omitempty"`
+	Decode  *metricsstore.LiveDecode  `json:"decode,omitempty"`
+}
+
 // MetricsResponse is the JSON payload returned by GET /api/metrics.
 type MetricsResponse struct {
-	GPUs   []GPUMetrics   `json:"gpus"`
-	Models []ModelMetrics `json:"models"`
-	Errors ErrorCounters  `json:"errors"`
-	Totals ServerTotals   `json:"totals"`
+	GPUs     []GPUMetrics                 `json:"gpus"`
+	Models   []ModelMetrics               `json:"models"`
+	Errors   ErrorCounters                `json:"errors"`
+	Totals   ServerTotals                 `json:"totals"`
+	Tokens   []metricsstore.ModelTotals   `json:"tokens,omitempty"`
+	Sessions []metricsstore.SessionTotals `json:"sessions,omitempty"`
+	LastTurn *metricsstore.LastTurn       `json:"last_turn,omitempty"`
+	Live     *LiveActivity                `json:"live,omitempty"`
 }
 
 type GPUMetrics struct {
@@ -92,7 +106,7 @@ type ServerTotals struct {
 	GPUCount     int `json:"gpu_count"`
 }
 
-func (s *Server) MetricsHandler(c *gin.Context) {
+func (s *Server) collectMetricsSnapshot(ctx context.Context) ([]GPUMetrics, []ModelMetrics, *metricsstore.LivePrefill, *metricsstore.LiveDecode) {
 	s.sched.loadedMu.Lock()
 	runners := make([]*runnerRef, 0, len(s.sched.loaded))
 	for _, r := range s.sched.loaded {
@@ -105,14 +119,14 @@ func (s *Server) MetricsHandler(c *gin.Context) {
 	// the GPU list is populated even when no model is loaded, which is the
 	// state most operators check first. Cap with a short timeout so a slow
 	// discovery cannot hang the endpoint.
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+	discCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
 	runnersForDiscovery := make([]ml.FilteredRunnerDiscovery, 0, len(runners))
 	for _, r := range runners {
 		runnersForDiscovery = append(runnersForDiscovery, r)
 	}
-	devices := s.sched.getGpuFn(ctx, runnersForDiscovery)
+	devices := s.sched.getGpuFn(discCtx, runnersForDiscovery)
 
 	gpus := make([]GPUMetrics, 0, len(devices))
 	for _, d := range devices {
@@ -146,6 +160,8 @@ func (s *Server) MetricsHandler(c *gin.Context) {
 	}
 
 	models := make([]ModelMetrics, 0, len(runners))
+	var livePrefill *metricsstore.LivePrefill
+	var liveDecode *metricsstore.LiveDecode
 	for _, r := range runners {
 		if r.llama == nil || r.model == nil {
 			continue
@@ -172,18 +188,133 @@ func (s *Server) MetricsHandler(c *gin.Context) {
 			m.VRAMBreakdown = perGPUBreakdown(mem)
 		}
 		models = append(models, m)
+
+		if lp, ld := s.sched.pollRunnerTelemetry(ctx, r); lp != nil || ld != nil {
+			if lp != nil && (livePrefill == nil || lp.UpdatedAt.After(livePrefill.UpdatedAt)) {
+				livePrefill = lp
+			}
+			if ld != nil && (liveDecode == nil || ld.UpdatedAt.After(liveDecode.UpdatedAt)) {
+				liveDecode = ld
+			}
+		}
 	}
 
 	attributeGPUUsage(gpus, models)
+	return gpus, models, livePrefill, liveDecode
+}
+
+func (s *Scheduler) snapshotRunnerTelemetry(r *runnerRef) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	s.pollRunnerTelemetry(ctx, r)
+}
+
+func (s *Scheduler) pollRunnerTelemetry(ctx context.Context, r *runnerRef) (*metricsstore.LivePrefill, *metricsstore.LiveDecode) {
+	if s == nil || r == nil || r.llama == nil || r.model == nil || r.loading {
+		return nil, nil
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	snap, err := r.llama.RunnerMetrics(pollCtx)
+	if err != nil || snap == nil {
+		return nil, nil
+	}
+	rs := metricsstore.RunnerSnapshot{
+		HostCacheSaves:          snap.HostCacheSaves,
+		HostCacheSavedBytes:     snap.HostCacheSavedBytes,
+		HostCacheLoads:          snap.HostCacheLoads,
+		HostCacheRestoredTokens: snap.HostCacheRestoredTokens,
+		HostCacheUsedBytes:      snap.HostCacheUsedBytes,
+		MTPDraftsProposed:       snap.MTPDraftsProposed,
+		MTPDraftsAccepted:       snap.MTPDraftsAccepted,
+	}
+	s.store.ObserveRunner(r.id, r.model.ShortName, rs)
+
+	var lp *metricsstore.LivePrefill
+	if snap.Prefill != nil && snap.Prefill.Active {
+		lp = &metricsstore.LivePrefill{
+			Model:      r.model.ShortName,
+			Active:     true,
+			TokensDone: snap.Prefill.TokensDone,
+			Remaining:  snap.Prefill.Remaining,
+			ElapsedSec: snap.Prefill.ElapsedSec,
+			SpeedTPS:   snap.Prefill.SpeedTPS,
+			UpdatedAt:  snap.Prefill.UpdatedAt,
+		}
+	}
+	var ld *metricsstore.LiveDecode
+	if snap.Decode != nil && snap.Decode.Active {
+		ld = &metricsstore.LiveDecode{
+			Model:      r.model.ShortName,
+			Active:     true,
+			TokensDone: snap.Decode.TokensDone,
+			ElapsedSec: snap.Decode.ElapsedSec,
+			SpeedTPS:   snap.Decode.SpeedTPS,
+			UpdatedAt:  snap.Decode.UpdatedAt,
+		}
+	}
+	return lp, ld
+}
+
+func (s *Server) recordCompletion(c *gin.Context, modelName string, cr llm.CompletionResponse, loadDur time.Duration) {
+	if s == nil || s.sched == nil || s.sched.store == nil {
+		return
+	}
+	sessionID := ""
+	if c != nil {
+		sessionID = strings.TrimSpace(c.GetHeader("X-Ollama-Session-Id"))
+	}
+	if sessionID == "" {
+		sessionID = fmt.Sprintf("slot:%d", cr.CacheSlot)
+	}
+	cached := 0
+	if cr.PromptEvalCachedCount != nil {
+		cached = max(0, *cr.PromptEvalCachedCount)
+	}
+	prefill := cr.PromptPrefillCount
+	if prefill <= 0 && cr.PromptEvalCount > cached {
+		prefill = cr.PromptEvalCount - cached
+	}
+	s.sched.store.RecordCompletion(metricsstore.CompletionEvent{
+		Model:           modelName,
+		SessionID:       sessionID,
+		Reason:          cr.DoneReason.String(),
+		PromptTokens:    cr.PromptEvalCount,
+		CachedTokens:    cached,
+		PrefillTokens:   prefill,
+		PrefillDuration: cr.PromptEvalDuration,
+		DecodeTokens:    cr.EvalCount,
+		DecodeDuration:  cr.EvalDuration,
+		LoadDuration:    loadDur,
+		CompletedAt:     time.Now(),
+	})
+}
+
+func (s *Server) recordClientAbort(modelName string) {
+	if s == nil || s.sched == nil || s.sched.store == nil {
+		return
+	}
+	s.sched.store.RecordClientAbort(modelName)
+}
+
+func (s *Server) MetricsHandler(c *gin.Context) {
+	gpus, models, livePrefill, liveDecode := s.collectMetricsSnapshot(c.Request.Context())
+	storeSnap := s.sched.store.Snapshot()
+
+	var live *LiveActivity
+	if livePrefill != nil || liveDecode != nil {
+		live = &LiveActivity{Prefill: livePrefill, Decode: liveDecode}
+	}
 
 	c.JSON(http.StatusOK, MetricsResponse{
-		GPUs:   gpus,
-		Models: models,
-		Errors: s.sched.metrics.snapshot(),
-		Totals: ServerTotals{
-			LoadedModels: len(runners),
-			GPUCount:     len(devices),
-		},
+		GPUs:     gpus,
+		Models:   models,
+		Errors:   s.sched.metrics.snapshot(),
+		Totals:   ServerTotals{LoadedModels: len(models), GPUCount: len(gpus)},
+		Tokens:   storeSnap.Models,
+		Sessions: storeSnap.Sessions,
+		LastTurn: storeSnap.LastTurn,
+		Live:     live,
 	})
 }
 

@@ -59,10 +59,15 @@ type CompleteChunkChoice struct {
 	FinishReason *string `json:"finish_reason"`
 }
 
+type PromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens        int                  `json:"prompt_tokens"`
+	CompletionTokens    int                  `json:"completion_tokens"`
+	TotalTokens         int                  `json:"total_tokens"`
+	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
 }
 
 type ResponseFormat struct {
@@ -222,11 +227,17 @@ func NewError(code int, message string) ErrorResponse {
 
 // ToUsage converts an api.ChatResponse to Usage
 func ToUsage(r api.ChatResponse) Usage {
-	return Usage{
+	u := Usage{
 		PromptTokens:     r.Metrics.PromptEvalCount,
 		CompletionTokens: r.Metrics.EvalCount,
 		TotalTokens:      r.Metrics.PromptEvalCount + r.Metrics.EvalCount,
 	}
+	if r.Metrics.PromptEvalCachedCount != nil {
+		u.PromptTokensDetails = &PromptTokensDetails{
+			CachedTokens: max(0, *r.Metrics.PromptEvalCachedCount),
+		}
+	}
+	return u
 }
 
 func toolCallId() string {
@@ -311,11 +322,17 @@ func ToChunk(id string, r api.ChatResponse, toolCallSent bool) ChatCompletionChu
 
 // ToUsageGenerate converts an api.GenerateResponse to Usage
 func ToUsageGenerate(r api.GenerateResponse) Usage {
-	return Usage{
+	u := Usage{
 		PromptTokens:     r.Metrics.PromptEvalCount,
 		CompletionTokens: r.Metrics.EvalCount,
 		TotalTokens:      r.Metrics.PromptEvalCount + r.Metrics.EvalCount,
 	}
+	if r.Metrics.PromptEvalCachedCount != nil {
+		u.PromptTokensDetails = &PromptTokensDetails{
+			CachedTokens: max(0, *r.Metrics.PromptEvalCachedCount),
+		}
+	}
+	return u
 }
 
 // ToCompletion converts an api.GenerateResponse to Completion

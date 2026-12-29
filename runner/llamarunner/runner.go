@@ -89,6 +89,7 @@ type Sequence struct {
 	generationDuration time.Duration
 	numDecoded         int
 	numPromptInputs    int
+	numCached          int
 
 	// numPrefilled counts prompt tokens this sequence actually pushed through a
 	// batch. It is not numPromptInputs, which is the whole prompt as it arrived —
@@ -297,6 +298,9 @@ type Server struct {
 	// current progress on loading the model
 	progress float32
 
+	// telemetry tracks live in-flight progress for GET /metrics
+	telemetry common.Telemetry
+
 	// number of simultaneous requests to handle
 	parallel int
 
@@ -372,8 +376,9 @@ func (s *Server) removeSequence(seqIndex int, reason llm.DoneReason) {
 	// client hung up mid-generation. Embeddings have neither phase to report, and a
 	// sequence removed before it computed anything has nothing to say.
 	if !seq.embeddingOnly && (seq.numPrefilled > 0 || seq.numPredicted > 0) {
-		common.Summary(seqIndex, reason.String(), seq.numPrefilled, seq.processingDuration, seq.numPredicted, seq.generationDuration)
+		common.SummaryWithCache(seqIndex, reason.String(), seq.numPromptInputs, seq.numCached, seq.numPrefilled, seq.processingDuration, seq.numPredicted, seq.generationDuration)
 	}
+	s.telemetry.SeqDone(seqIndex)
 
 	seq.doneReason = reason
 	close(seq.responses)
@@ -551,6 +556,7 @@ func (s *Server) processBatch(tokenBatch *llama.Batch, embedBatch *llama.Batch) 
 			if numPending > 0 {
 				seq.numPrefilled += numPending
 				seq.progress.Prefill(i, seq.numPrefilled, len(seq.inputs), seq.processingDuration)
+				s.telemetry.PrefillUpdate(i, seq.numPrefilled, len(seq.inputs), seq.processingDuration)
 				s.cache.SaveCheckpoint(seq.cache, false)
 			}
 			continue
@@ -565,6 +571,7 @@ func (s *Server) processBatch(tokenBatch *llama.Batch, embedBatch *llama.Batch) 
 			// are prefill even though this pass goes on to sample
 			seq.numPrefilled += numPending
 			seq.progress.PrefillDone(i, seq.numPrefilled, seq.processingDuration)
+			s.telemetry.PrefillDone(i)
 			s.cache.SaveCheckpoint(seq.cache, true)
 		}
 
@@ -587,6 +594,7 @@ func (s *Server) processBatch(tokenBatch *llama.Batch, embedBatch *llama.Batch) 
 
 		seq.numPredicted++
 		seq.progress.Decode(i, seq.numPredicted, seq.generationDuration)
+		s.telemetry.DecodeUpdate(i, seq.numPredicted, seq.generationDuration)
 
 		// if it's an end of sequence token, break
 		if s.model.TokenIsEog(token) {
@@ -757,6 +765,7 @@ func (s *Server) completion(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, fmt.Sprintf("Failed to load cache: %v", err), http.StatusInternalServerError)
 				return
 			}
+			seq.numCached = max(0, seq.numPromptInputs-len(seq.inputs))
 
 			// Add to queue and wake up background inference goroutine
 			s.seqs[i] = seq
@@ -806,13 +815,21 @@ func (s *Server) completion(w http.ResponseWriter, r *http.Request) {
 				// - PromptEvalDuration: time to process prompt (Tesla K80)
 				// - EvalCount: tokens generated
 				// - EvalDuration: time to generate tokens (Tesla K80)
+				cached := seq.numCached
+				slotID := 0
+				if seq.cache != nil {
+					slotID = seq.cache.Id
+				}
 				if err := json.NewEncoder(w).Encode(&llm.CompletionResponse{
-					Done:               true,
-					DoneReason:         seq.doneReason,
-					PromptEvalCount:    seq.numPromptInputs,
-					PromptEvalDuration: seq.processingDuration,
-					EvalCount:          seq.numDecoded,
-					EvalDuration:       seq.generationDuration,
+					Done:                  true,
+					DoneReason:            seq.doneReason,
+					PromptEvalCount:       seq.numPromptInputs,
+					PromptEvalCachedCount: &cached,
+					PromptPrefillCount:    seq.numPrefilled,
+					PromptEvalDuration:    seq.processingDuration,
+					EvalCount:             seq.numDecoded,
+					EvalDuration:          seq.generationDuration,
+					CacheSlot:             slotID,
 				}); err != nil {
 					http.Error(w, fmt.Sprintf("failed to encode final response: %v", err), http.StatusInternalServerError)
 				}
@@ -896,6 +913,13 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		Progress: s.progress,
 	}); err != nil {
 		http.Error(w, fmt.Sprintf("failed to encode response: %v", err), http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(s.telemetry.Snapshot()); err != nil {
+		http.Error(w, fmt.Sprintf("failed to encode metrics: %v", err), http.StatusInternalServerError)
 	}
 }
 
@@ -1079,6 +1103,7 @@ func Execute(args []string) error {
 	mux.HandleFunc("/embedding", server.embeddings)
 	mux.HandleFunc("/completion", server.completion)
 	mux.HandleFunc("/health", server.health)
+	mux.HandleFunc("/metrics", server.metrics)
 
 	httpServer := http.Server{
 		Handler: mux,

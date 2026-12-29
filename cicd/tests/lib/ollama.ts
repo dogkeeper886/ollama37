@@ -280,8 +280,12 @@ export interface Round {
   round: number;
   /** Which user message this round answers: 1 for the prompt, 2 for the follow-up. */
   userTurn: number;
-  /** The whole prompt, cached or not (#466): prompt_eval_count, or input_tokens on /v1/messages. */
+  /** The whole prompt, cached or not: prompt_eval_count on /api/chat, or input_tokens + cache_read_input_tokens on /v1/messages. */
   promptTokens: number;
+  /** Prompt tokens served from cache when reported by the API (#709). */
+  cachedTokens?: number;
+  /** Uncached prompt tokens prefilled by the server when reported by the API (#709). */
+  prefilled?: number;
   outputTokens: number;
   doneReason: string;
   content: string;
@@ -373,7 +377,10 @@ function chatTalk(model: string, text: string, tools: Tool[] | undefined, o: Rou
       // The turn goes back as a client sends it: its thinking too, so the renderer decides what to keep.
       turn = { role: 'assistant', content, thinking, tool_calls: toolCalls.map((c) => ({ function: { name: c.name, arguments: c.arguments } })) };
       const doneReason = end ? end.done_reason ?? '' : 'the stream ended without a done chunk';
-      return { lines, round: { promptTokens: end?.prompt_eval_count ?? 0, outputTokens: end?.eval_count ?? 0, doneReason, content, thinking, toolCalls } };
+      const promptTokens = end?.prompt_eval_count ?? 0;
+      const cachedTokens = (end as { prompt_eval_cached_count?: number } | undefined)?.prompt_eval_cached_count;
+      const prefilled = cachedTokens !== undefined ? Math.max(0, promptTokens - cachedTokens) : undefined;
+      return { lines, round: { promptTokens, cachedTokens, prefilled, outputTokens: end?.eval_count ?? 0, doneReason, content, thinking, toolCalls } };
     },
     reply(results) {
       messages.push(turn, ...results.map(({ result }): Message => ({ role: 'tool', content: result.content, tool_name: result.name })));
@@ -423,6 +430,8 @@ function messagesTalk(model: string, text: string, tools: Tool[] | undefined, o:
       const lines = raw.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
       blocks = [];
       let promptTokens = 0, outputTokens = 0, doneReason = '';
+      let cachedTokens: number | undefined;
+      let prefilled: number | undefined;
       for (const line of lines) {
         const e = JSON.parse(line);
         if (e.type === 'error') throw new Error(`/v1/messages stream error: ${e.error?.message ?? line}`);
@@ -439,7 +448,11 @@ function messagesTalk(model: string, text: string, tools: Tool[] | undefined, o:
           else if (d.type === 'signature_delta') b.signature += d.signature ?? '';
           else if (d.type === 'input_json_delta') b.input += d.partial_json ?? '';
         } else if (e.type === 'message_delta') {
-          promptTokens = e.usage?.input_tokens ?? 0;
+          const uncached = e.usage?.input_tokens ?? 0;
+          const cached = typeof e.usage?.cache_read_input_tokens === 'number' ? e.usage.cache_read_input_tokens : undefined;
+          cachedTokens = cached;
+          promptTokens = uncached + (cached ?? 0);
+          prefilled = cached !== undefined ? uncached : undefined;
           outputTokens = e.usage?.output_tokens ?? 0;
           doneReason = e.delta?.stop_reason ?? '';
         }
@@ -448,7 +461,7 @@ function messagesTalk(model: string, text: string, tools: Tool[] | undefined, o:
       return {
         lines,
         round: {
-          promptTokens, outputTokens, doneReason,
+          promptTokens, cachedTokens, prefilled, outputTokens, doneReason,
           content: of('text').map((b) => b.text).join(''),
           thinking: of('thinking').map((b) => b.thinking).join(''),
           toolCalls: of('tool_use').map((b) => ({ id: b.id, name: b.name, arguments: inputOf(b) })),
