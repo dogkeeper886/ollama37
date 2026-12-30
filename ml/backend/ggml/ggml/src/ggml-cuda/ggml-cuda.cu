@@ -736,6 +736,12 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
 
     ggml_cuda_k80_clock_free(*this);
+    if (moe_copy_done != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(moe_copy_done));
+    }
+    if (moe_copy_stream != nullptr) {
+        CUDA_CHECK(cudaStreamDestroy(moe_copy_stream));
+    }
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
@@ -3032,6 +3038,48 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
     CUDA_CHECK(cudaMemcpyAsync((char *)tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
 }
 
+static void ggml_backend_cuda_ensure_moe_copy_stream(ggml_backend_cuda_context * cuda_ctx) {
+    if (cuda_ctx->moe_copy_stream == nullptr) {
+        ggml_cuda_set_device(cuda_ctx->device);
+        CUDA_CHECK(cudaStreamCreateWithFlags(&cuda_ctx->moe_copy_stream, cudaStreamNonBlocking));
+    }
+    if (cuda_ctx->moe_copy_done == nullptr) {
+        ggml_cuda_set_device(cuda_ctx->device);
+        CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_copy_done, cudaEventDisableTiming));
+    }
+}
+
+static void ggml_backend_cuda_wait_moe_copy(ggml_backend_cuda_context * cuda_ctx) {
+    if (cuda_ctx->moe_pending_slot_map != nullptr) {
+        ggml_cuda_set_device(cuda_ctx->device);
+        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_copy_done, 0));
+        cuda_ctx->moe_pending_slot_map = nullptr;
+    }
+}
+
+static void ggml_backend_cuda_moe_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+
+    GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
+
+    ggml_cuda_set_device(cuda_ctx->device);
+    ggml_backend_cuda_ensure_moe_copy_stream(cuda_ctx);
+    CUDA_CHECK(cudaMemcpyAsync((char *)tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->moe_copy_stream));
+}
+
+static void ggml_backend_cuda_moe_copy_record(ggml_backend_t backend, const ggml_tensor * slot_map) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+
+    ggml_cuda_set_device(cuda_ctx->device);
+    ggml_backend_cuda_ensure_moe_copy_stream(cuda_ctx);
+    if (cuda_ctx->moe_pending_slot_map != nullptr && cuda_ctx->moe_pending_slot_map != slot_map) {
+        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_copy_done, 0));
+    }
+    CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_copy_done, cuda_ctx->moe_copy_stream));
+    cuda_ctx->moe_pending_slot_map = slot_map;
+}
+
 static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
@@ -3100,6 +3148,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
 static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
+    ggml_backend_cuda_wait_moe_copy(cuda_ctx);
     CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
 
     GGML_UNUSED(backend);
@@ -3559,6 +3608,10 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
 
+                if (cuda_ctx->moe_pending_slot_map != nullptr && node->op == GGML_OP_GET_ROWS && node->src[0] == cuda_ctx->moe_pending_slot_map) {
+                    ggml_backend_cuda_wait_moe_copy(cuda_ctx);
+                }
+
                 if (ggml_is_empty(node) || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_VIEW || node->op == GGML_OP_PERMUTE || node->op == GGML_OP_NONE) {
                     continue;
                 }
@@ -3843,6 +3896,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     // or previous graph capture failure.
     // Also disable for multi-gpu for now. TO DO investigate
     if (disable_cuda_graphs_due_to_env
+        || cuda_ctx->moe_pending_slot_map != nullptr
         || cuda_ctx->cuda_graph->disable_due_to_gpu_arch
         || cuda_ctx->cuda_graph->disable_due_to_too_many_updates
         || cuda_ctx->cuda_graph->disable_due_to_failed_graph_capture) {
@@ -4724,6 +4778,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_unregister_host_buffer") == 0) {
         return (void *)ggml_backend_cuda_unregister_host_buffer;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_set_tensor_async") == 0) {
+        return (void *)ggml_backend_cuda_moe_set_tensor_async;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_copy_record") == 0) {
+        return (void *)ggml_backend_cuda_moe_copy_record;
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;

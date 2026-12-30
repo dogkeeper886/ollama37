@@ -375,8 +375,14 @@ func (r *TextRouter) Forward(ctx ml.Context, hiddenState ml.Tensor, opts *TextOp
 	expertScores := r.Proj.Forward(ctx, x)
 	// Softmax over experts
 	routingWeights = expertScores.Softmax(ctx)
-	// TopK expert selection
+	// TopK expert selection + weight normalization kept contiguous so ggml fuses into
+	// one top-k MoE launch (#628) before the parallel dense MLP runs (#787).
 	selectedExperts = routingWeights.TopK(ctx, opts.numExpertsUsed)
+	routingWeights = routingWeights.Reshape(ctx, 1, opts.numExperts, hiddenState.Dim(1)).Rows(ctx, selectedExperts)
+	routingWeights = routingWeights.Reshape(ctx, opts.numExpertsUsed, hiddenState.Dim(1))
+	routingWeights = routingWeights.Div(ctx, routingWeights.SumRows(ctx))
+	routingWeights = routingWeights.Reshape(ctx, 1, opts.numExpertsUsed, hiddenState.Dim(1))
+	ctx.Forward(routingWeights)
 	return routingWeights, selectedExperts
 }
 
@@ -390,14 +396,6 @@ type TextMoEBlock struct {
 }
 
 func (moe *TextMoEBlock) Forward(ctx ml.Context, hiddenState, routingWeights, selectedExperts ml.Tensor, opts *TextOptions) ml.Tensor {
-	// Select routing weights for chosen experts and renormalize
-	routingWeights = routingWeights.Reshape(ctx, 1, opts.numExperts, hiddenState.Dim(1)).Rows(ctx, selectedExperts)
-	routingWeights = routingWeights.Reshape(ctx, opts.numExpertsUsed, hiddenState.Dim(1))
-	routingWeights = routingWeights.Div(ctx, routingWeights.SumRows(ctx))
-	routingWeights = routingWeights.Reshape(ctx, 1, opts.numExpertsUsed, hiddenState.Dim(1))
-	// The routing ops enter the graph before the experts, in the order ggml fuses into one top-k MoE launch (#628).
-	ctx.Forward(routingWeights)
-
 	hiddenState = hiddenState.Reshape(ctx, hiddenState.Dim(0), 1, hiddenState.Dim(1))
 
 	// Expert computation using LinearBatch (MulmatID selecting experts by index)
@@ -484,12 +482,15 @@ func (l *TextLayer) Forward(ctx ml.Context, layer int, hiddenState, positions, p
 	hasSplitExperts := l.MoE != nil && l.MoE.Gate != nil && l.MoE.Up != nil && l.MoE.Gate.Weight != nil && l.MoE.Up.Weight != nil
 	hasFusedExperts := l.MoE != nil && l.MoE.GateUp != nil && l.MoE.GateUp.Weight != nil
 	if l.Router != nil && l.MoE != nil && l.MoE.Down != nil && l.MoE.Down.Weight != nil && (hasSplitExperts || hasFusedExperts) {
-		// MoE layers: run MLP and MoE in parallel, sum results
+		// MoE layers: run Router first so #787 can overlap missed routed-expert H2D on the
+		// CUDA copy stream with the independent dense TextMLP on the compute stream.
+		routingWeights, selectedExperts := l.Router.Forward(ctx, hiddenState, opts)
+
 		mlpState := l.MLPNorm.Forward(ctx, hiddenState, opts.eps)
 		mlpState = l.MLP.Forward(ctx, mlpState)
 		mlpState = l.PostMLPNorm1.Forward(ctx, mlpState, opts.eps)
+		ctx.Forward(mlpState)
 
-		routingWeights, selectedExperts := l.Router.Forward(ctx, hiddenState, opts)
 		moeState := l.MoENorm.Forward(ctx, hiddenState, opts.eps)
 		moeState = l.MoE.Forward(ctx, moeState, routingWeights, selectedExperts, opts)
 		moeState = l.PostMoENorm.Forward(ctx, moeState, opts.eps)

@@ -1026,6 +1026,12 @@ struct ggml_backend_cuda_context {
     int64_t k80_fill_t_us = 0;          // start of this die's last graph compute
     int64_t k80_fill_period_us = 0;     // time between its last two
 
+    // Dedicated non-blocking copy stream and completion event for overlapping #780/#787
+    // MoE expert H2D misses with SharedMLP/dense FFN compute on stream(device, 0).
+    cudaStream_t moe_copy_stream = nullptr;
+    cudaEvent_t  moe_copy_done   = nullptr;
+    const struct ggml_tensor * moe_pending_slot_map = nullptr;
+
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = { { nullptr } };
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
 

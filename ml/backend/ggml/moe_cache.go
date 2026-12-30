@@ -4,6 +4,32 @@ package ggml
 // #include "ggml.h"
 // #include "ggml-backend.h"
 // #include "moe_cache.h"
+//
+// static uint64_t moe_test_copy_set_calls = 0;
+// static uint64_t moe_test_copy_record_calls = 0;
+// static const struct ggml_tensor * moe_test_last_recorded_slot_map = NULL;
+//
+// static void moe_test_copy_set_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+//     moe_test_copy_set_calls++;
+//     ggml_backend_tensor_set_async(backend, tensor, data, offset, size);
+// }
+//
+// static void moe_test_copy_record(ggml_backend_t backend, const struct ggml_tensor * slot_map) {
+//     (void)backend;
+//     moe_test_copy_record_calls++;
+//     moe_test_last_recorded_slot_map = slot_map;
+// }
+//
+// static void moe_test_install_copy_hooks(moe_cache_t * cache, int slot_idx) {
+//     moe_test_copy_set_calls = 0;
+//     moe_test_copy_record_calls = 0;
+//     moe_test_last_recorded_slot_map = NULL;
+//     moe_cache_set_copy_hooks(cache, slot_idx, moe_test_copy_set_async, moe_test_copy_record);
+// }
+//
+// static uint64_t moe_test_get_copy_set_calls(void) { return moe_test_copy_set_calls; }
+// static uint64_t moe_test_get_copy_record_calls(void) { return moe_test_copy_record_calls; }
+// static const struct ggml_tensor * moe_test_get_last_recorded_slot_map(void) { return moe_test_last_recorded_slot_map; }
 import "C"
 
 import (
@@ -46,7 +72,7 @@ func (m *moeCacheState) maybeLogStats() {
 	}
 	m.decodeTokens++
 	if m.decodeTokens == 16 || m.decodeTokens%64 == 0 {
-		hits, misses, h2dBytes, evalCalls := m.stats()
+		hits, misses, h2dBytes, evalCalls, copyTransfers := m.stats()
 		total := hits + misses
 		if total > 0 {
 			slog.Debug("moe cache progress",
@@ -55,7 +81,8 @@ func (m *moeCacheState) maybeLogStats() {
 				"misses", misses,
 				"hit_rate", fmt.Sprintf("%.1f%%", float64(hits)*100.0/float64(total)),
 				"h2d", format.HumanBytes2(h2dBytes),
-				"eval_calls", evalCalls)
+				"eval_calls", evalCalls,
+				"copy_stream_transfers", copyTransfers)
 		}
 	}
 }
@@ -65,8 +92,8 @@ func (m *moeCacheState) close() {
 		return
 	}
 	if m.c != nil {
-		var hits, misses, h2dBytes, evalCalls C.uint64_t
-		C.moe_cache_stats(m.c, &hits, &misses, &h2dBytes, &evalCalls)
+		var hits, misses, h2dBytes, evalCalls, copyTransfers C.uint64_t
+		C.moe_cache_stats(m.c, &hits, &misses, &h2dBytes, &evalCalls, &copyTransfers)
 		total := uint64(hits) + uint64(misses)
 		if total > 0 {
 			hitPct := float64(hits) * 100.0 / float64(total)
@@ -75,7 +102,8 @@ func (m *moeCacheState) close() {
 				"misses", uint64(misses),
 				"hit_rate", fmt.Sprintf("%.1f%%", hitPct),
 				"h2d", format.HumanBytes2(uint64(h2dBytes)),
-				"eval_calls", uint64(evalCalls))
+				"eval_calls", uint64(evalCalls),
+				"copy_stream_transfers", uint64(copyTransfers))
 		}
 		C.moe_cache_free(m.c)
 		m.c = nil
@@ -352,13 +380,13 @@ func initMoECache(
 	return state, nil
 }
 
-func (m *moeCacheState) stats() (hits, misses, h2dBytes, evalCalls uint64) {
+func (m *moeCacheState) stats() (hits, misses, h2dBytes, evalCalls, copyStreamTransfers uint64) {
 	if m == nil || m.c == nil {
-		return 0, 0, 0, 0
+		return 0, 0, 0, 0, 0
 	}
-	var h, mi, b, ec C.uint64_t
-	C.moe_cache_stats(m.c, &h, &mi, &b, &ec)
-	return uint64(h), uint64(mi), uint64(b), uint64(ec)
+	var h, mi, b, ec, ct C.uint64_t
+	C.moe_cache_stats(m.c, &h, &mi, &b, &ec, &ct)
+	return uint64(h), uint64(mi), uint64(b), uint64(ec), uint64(ct)
 }
 
 // newMoECacheForTest creates an in-memory CPU-backed moeCacheState for unit testing.
@@ -451,4 +479,19 @@ func (m *moeCacheState) hostSlotMapForTest() []int32 {
 	src := unsafe.Slice((*int32)(unsafe.Pointer(l.host_slot_map)), n)
 	copy(out, src)
 	return out
+}
+
+func (m *moeCacheState) installCopyHooksForTest() {
+	if m == nil || m.c == nil {
+		return
+	}
+	C.moe_test_install_copy_hooks(m.c, 0)
+}
+
+func (m *moeCacheState) copyHookStatsForTest() (setCalls, recordCalls uint64, matchedSlotMap bool) {
+	if m == nil || m.c == nil {
+		return 0, 0, false
+	}
+	return uint64(C.moe_test_get_copy_set_calls()), uint64(C.moe_test_get_copy_record_calls()),
+		C.moe_test_get_last_recorded_slot_map() == m.c.layers.gpu_slot_map
 }

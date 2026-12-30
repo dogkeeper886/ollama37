@@ -135,6 +135,24 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 	// The routing ops enter the graph before the experts, in the order ggml fuses into one top-k MoE launch (#628).
 	ctx.Forward(routingWeights)
 
+	// Schedule the independent shared-expert MLP right after routing so #787 can overlap
+	// missed routed-expert H2D transfers on the CUDA copy stream with SharedMLP compute.
+	// Keep the scalar gate + add chain after moeOut so mg_try_fuse_shared_gate_add still fuses (#786).
+	var sharedOut, sharedGateIn ml.Tensor
+	if mlp.SharedUp != nil {
+		sharedGate := mlp.SharedGate.Forward(ctx, hiddenStates2D)
+		sharedUp := mlp.SharedUp.Forward(ctx, hiddenStates2D)
+		sharedOut = sharedGate.SILU(ctx, sharedUp)
+		sharedOut = mlp.SharedDown.Forward(ctx, sharedOut)
+		if mlp.SharedGateInp != nil {
+			sharedGateIn = mlp.SharedGateInp.Forward(ctx, hiddenStates2D)
+		}
+		ctx.Forward(sharedOut)
+		if sharedGateIn != nil {
+			ctx.Forward(sharedGateIn)
+		}
+	}
+
 	hiddenStates3D := hiddenStates2D.Reshape(ctx, hiddenStates2D.Dim(0), 1, hiddenStates2D.Dim(1))
 
 	// Expert computation with SILU activation
@@ -155,22 +173,14 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 		moeOut = moeOut.Add(ctx, view)
 	}
 
-	// Add shared experts if present
-	if mlp.SharedUp != nil {
-		sharedGate := mlp.SharedGate.Forward(ctx, hiddenStates2D)
-		sharedUp := mlp.SharedUp.Forward(ctx, hiddenStates2D)
-		sharedOut := sharedGate.SILU(ctx, sharedUp)
-		sharedOut = mlp.SharedDown.Forward(ctx, sharedOut)
-
-		// Apply shared expert gating
-		if mlp.SharedGateInp != nil {
-			sharedGateVal := mlp.SharedGateInp.Forward(ctx, hiddenStates2D)
-			sharedGateVal = sharedGateVal.SigmoidOut(ctx)
+	// Apply shared expert gating and combine with routed expert output.
+	if sharedOut != nil {
+		if sharedGateIn != nil {
+			sharedGateVal := sharedGateIn.SigmoidOut(ctx)
 			// Broadcast gate to match dimensions
 			sharedGateVal = sharedGateVal.Repeat(ctx, 0, sharedOut.Dim(0))
 			sharedOut = sharedOut.Mul(ctx, sharedGateVal)
 		}
-
 		moeOut = moeOut.Add(ctx, sharedOut)
 	}
 

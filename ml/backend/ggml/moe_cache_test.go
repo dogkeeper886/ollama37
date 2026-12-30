@@ -20,7 +20,7 @@ func TestMoECacheLRU(t *testing.T) {
 	if !cache.stepPureForTest([]int32{1, 3}) {
 		t.Fatal("step 1 failed")
 	}
-	hits, misses, _, _ := cache.stats()
+	hits, misses, _, _, _ := cache.stats()
 	if hits != 0 || misses != 2 {
 		t.Fatalf("step 1 stats = (%d hits, %d misses), want (0, 2)", hits, misses)
 	}
@@ -29,7 +29,7 @@ func TestMoECacheLRU(t *testing.T) {
 	if !cache.stepPureForTest([]int32{3, 5}) {
 		t.Fatal("step 2 failed")
 	}
-	hits, misses, _, _ = cache.stats()
+	hits, misses, _, _, _ = cache.stats()
 	if hits != 1 || misses != 3 {
 		t.Fatalf("step 2 stats = (%d hits, %d misses), want (1, 3)", hits, misses)
 	}
@@ -161,7 +161,7 @@ func TestMoECacheMulmatIDEndToEnd(t *testing.T) {
 		}
 	}
 
-	hits, misses, h2dBytes, evalCalls := cache.stats()
+	hits, misses, h2dBytes, evalCalls, _ := cache.stats()
 	if evalCalls != uint64(len(routerSeq)) {
 		t.Fatalf("evalCalls = %d, want %d", evalCalls, len(routerSeq))
 	}
@@ -201,7 +201,7 @@ func TestMoECacheMulmatIDEndToEnd(t *testing.T) {
 			t.Fatalf("prefill elem %d: got %v, want %v", i, gotPre[i], wantPre[i])
 		}
 	}
-	_, _, _, evalCallsAfter := cache.stats()
+	_, _, _, evalCallsAfter, _ := cache.stats()
 	if evalCallsAfter != evalCalls {
 		t.Fatalf("prefill should not invoke cache eval callback: evalCalls %d -> %d", evalCalls, evalCallsAfter)
 	}
@@ -254,4 +254,98 @@ func TestMoECacheMulmatIDEndToEnd(t *testing.T) {
 
 	// Suppress unused import lint if ml is only used implicitly.
 	var _ ml.Context = wCtx
+}
+
+func TestMoECacheCopyStreamHooks(t *testing.T) {
+	const (
+		dIn      = 32
+		dOut     = 16
+		nExperts = 8
+		nSlots   = 4
+		topK     = 2
+	)
+
+	rng := rand.New(rand.NewPCG(787, 1))
+	randFloats := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = (rng.Float32()*2 - 1) * 0.5
+		}
+		return out
+	}
+
+	wCtx := setup(t)
+	b := wCtx.(*Context).b
+	w := wCtx.FromFloats(randFloats(dIn*dOut*nExperts), dIn, dOut, nExperts).(*Tensor)
+	wShared := wCtx.FromFloats(randFloats(dIn*dOut), dIn, dOut).(*Tensor)
+
+	cache, err := newMoECacheForTest(b, []*Tensor{w}, nSlots)
+	if err != nil {
+		t.Fatalf("newMoECacheForTest: %v", err)
+	}
+	defer cache.close()
+	cache.installCopyHooksForTest()
+
+	runStep := func(chosen [2]int) {
+		xData := randFloats(dIn)
+		logits := make([]float32, nExperts)
+		for i := range logits {
+			logits[i] = -10.0
+		}
+		logits[chosen[0]] = 10.0
+		logits[chosen[1]] = 9.0
+
+		// Reference: uncached MulmatID + independent SharedMLP ordered between TopK and MulmatID.
+		b.moeCache = nil
+		refCtx := b.NewContext().Input()
+		xRef2D := refCtx.FromFloats(xData, dIn, 1)
+		idsRef := refCtx.FromFloats(logits, nExperts, 1).TopK(refCtx, topK)
+		refCtx.Forward(idsRef)
+		sharedRef := wShared.Mulmat(refCtx, xRef2D)
+		refCtx.Forward(sharedRef)
+		moeRef := w.MulmatID(refCtx, xRef2D.Reshape(refCtx, dIn, 1, 1), idsRef)
+		outRef := moeRef.View(refCtx, 0, dOut).Add(refCtx, sharedRef)
+		refCtx.Forward(outRef).Compute(outRef)
+		want := outRef.Floats()
+		refCtx.Close()
+
+		// Cached with copy-stream hooks + SharedMLP between TopK and MulmatID.
+		b.moeCache = cache
+		cCtx := b.NewContext().Input()
+		x2D := cCtx.FromFloats(xData, dIn, 1)
+		idsC := cCtx.FromFloats(logits, nExperts, 1).TopK(cCtx, topK)
+		cCtx.Forward(idsC)
+		sharedC := wShared.Mulmat(cCtx, x2D)
+		cCtx.Forward(sharedC)
+		moeC := w.MulmatID(cCtx, x2D.Reshape(cCtx, dIn, 1, 1), idsC)
+		outC := moeC.View(cCtx, 0, dOut).Add(cCtx, sharedC)
+		cCtx.Forward(outC).Compute(outC)
+		got := outC.Floats()
+		cCtx.Close()
+		b.moeCache = nil
+
+		for i := range want {
+			if diff := math.Abs(float64(got[i] - want[i])); diff > 1e-4 {
+				t.Fatalf("elem %d: got %v, want %v (diff %v)", i, got[i], want[i], diff)
+			}
+		}
+	}
+
+	// Step 1: cold misses [1, 4] -> 2 expert copies + 1 slot_map copy = 3 set calls, 1 record call.
+	runStep([2]int{1, 4})
+	setCalls, recCalls, matched := cache.copyHookStatsForTest()
+	_, _, _, _, copyTransfers := cache.stats()
+	if setCalls != 3 || recCalls != 1 || !matched || copyTransfers != 1 {
+		t.Fatalf("after miss step: set=%d rec=%d matched=%v transfers=%d, want (3, 1, true, 1)",
+			setCalls, recCalls, matched, copyTransfers)
+	}
+
+	// Step 2: 100% cache hit [4, 1] -> zero additional copy_set / copy_record calls.
+	runStep([2]int{4, 1})
+	setCalls2, recCalls2, _ := cache.copyHookStatsForTest()
+	_, _, _, _, copyTransfers2 := cache.stats()
+	if setCalls2 != setCalls || recCalls2 != recCalls || copyTransfers2 != copyTransfers {
+		t.Fatalf("all-hit step should not issue copy-stream transfers: (%d,%d,%d) -> (%d,%d,%d)",
+			setCalls, recCalls, copyTransfers, setCalls2, recCalls2, copyTransfers2)
+	}
 }
