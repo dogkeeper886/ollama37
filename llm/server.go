@@ -814,6 +814,9 @@ func createGPULayers(estimate MemoryEstimate, ggml *ggml.GGML, gpus []ml.DeviceI
 //
 // Returns the list of GPU IDs that were used in the final allocation on success
 func (s *ollamaServer) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, requireFull bool) ([]ml.DeviceID, error) {
+	// Snapshot the caller's GPU slice so concurrent discovery refreshes cannot
+	// mutate FreeMemory while buildLayout converges across Fit/Alloc passes (#801).
+	gpus = slices.Clone(gpus)
 	var success bool
 	defer func() {
 		if !success {

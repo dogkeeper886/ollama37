@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,13 +25,31 @@ import (
 )
 
 var (
-	deviceMu     sync.Mutex
-	devices      []ml.DeviceInfo
-	libDirs      map[string]struct{}
-	rocmDir      string
-	exe          string
-	bootstrapped bool
+	deviceMu           sync.Mutex
+	devices            []ml.DeviceInfo
+	libDirs            map[string]struct{}
+	rocmDir            string
+	exe                string
+	bootstrapped       bool
+	bootstrapDevicesFn = bootstrapDevices
 )
+
+type noBootstrapRefreshKey struct{}
+
+// WithNoBootstrapRefresh returns a context that tells GPUDevices to refresh
+// VRAM only from already-active runners and fall back to cached device info
+// instead of spawning bootstrap runner subprocesses (#801).
+func WithNoBootstrapRefresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noBootstrapRefreshKey{}, true)
+}
+
+func noBootstrapRefresh(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(noBootstrapRefreshKey{}).(bool)
+	return v
+}
 
 func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.DeviceInfo {
 	deviceMu.Lock()
@@ -261,7 +280,12 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 	} else {
 		if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 			// metal never updates free VRAM
-			return devices
+			return slices.Clone(devices)
+		}
+
+		noBootstrap := noBootstrapRefresh(ctx)
+		if noBootstrap && len(runners) == 0 {
+			return slices.Clone(devices)
 		}
 
 		slog.Debug("refreshing free memory")
@@ -327,7 +351,7 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 				break
 			}
 		}
-		if !allDone() {
+		if !allDone() && !noBootstrap {
 			slog.Debug("unable to refresh all GPUs with existing runners, performing bootstrap discovery")
 
 			// Bootstrapping may take longer in some cases (AMD windows), but we
@@ -339,7 +363,7 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 			devFilter := ml.GetVisibleDevicesEnv(devices)
 
 			for dir := range libDirs {
-				updatedDevices := bootstrapDevices(ctx, []string{ml.LibOllamaPath, dir}, devFilter)
+				updatedDevices := bootstrapDevicesFn(ctx, []string{ml.LibOllamaPath, dir}, devFilter)
 				for _, u := range updatedDevices {
 					for i := range devices {
 						if u.DeviceID == devices[i].DeviceID && u.PCIID == devices[i].PCIID {
@@ -360,7 +384,7 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 		}
 	}
 
-	return devices
+	return slices.Clone(devices)
 }
 
 func filterOutVulkanThatAreSupportedByOtherGPU(needsDelete []bool) {
@@ -500,5 +524,5 @@ func bootstrapDevices(ctx context.Context, ollamaLibDirs []string, extraEnvs map
 	}
 	logutil.Trace("runner enumerated devices", "OLLAMA_LIBRARY_PATH", ollamaLibDirs, "devices", devices)
 
-	return devices
+	return slices.Clone(devices)
 }
