@@ -29,7 +29,7 @@ static bool hc_combine_overlap(const ggml_tensor * a, const ggml_tensor * b) {
 }
 
 bool ggml_cuda_should_fuse_hc_combine_k80(const ggml_cgraph * cgraph, int i, int cc) {
-    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || cc >= 500 || i + 6 > cgraph->n_nodes) {
+    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || i + 6 > cgraph->n_nodes) {
         return false;
     }
     ggml_tensor * const * n = cgraph->nodes + i;

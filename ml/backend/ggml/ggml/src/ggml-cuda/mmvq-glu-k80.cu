@@ -1199,17 +1199,22 @@ static int mg_try_fuse_shared_gate_add(ggml_backend_cuda_context * cuda_ctx, ggm
 
 int ggml_cuda_try_fuse_mmvq_k80(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
-    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || cc >= 500) {
+    if (!GGML_CUDA_CC_IS_NVIDIA(cc)) {
         return 0;
     }
     switch (cgraph->nodes[i]->op) {
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
+            // Quantized mmvq-k80 kernels are Kepler-specific; sm_61+ uses dp4a mmvq.
+            if (cc >= 500) {
+                return 0;
+            }
             if (int n = mg_try_fuse_gate_up_glu(cuda_ctx, cgraph, i, cc)) {
                 return n;
             }
             return mg_try_fuse_bias(cuda_ctx, cgraph, i, cc);
         case GGML_OP_UNARY:
+            // Pure FP32 shared-expert scalar gate + add fusion benefits all NVIDIA GPUs (#786).
             return mg_try_fuse_shared_gate_add(cuda_ctx, cgraph, i);
         default:
             return 0;
