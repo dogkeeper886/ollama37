@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/ollama/ollama/discover"
 	"github.com/ollama/ollama/llm"
 	"github.com/ollama/ollama/ml"
 	metricsstore "github.com/ollama/ollama/server/internal/metrics"
@@ -108,23 +109,26 @@ type ServerTotals struct {
 
 func (s *Server) collectMetricsSnapshot(ctx context.Context) ([]GPUMetrics, []ModelMetrics, *metricsstore.LivePrefill, *metricsstore.LiveDecode) {
 	s.sched.loadedMu.Lock()
+	loadingInFlight := s.sched.activeLoading != nil
 	runners := make([]*runnerRef, 0, len(s.sched.loaded))
 	for _, r := range s.sched.loaded {
 		runners = append(runners, r)
 	}
 	s.sched.loadedMu.Unlock()
 
-	// Discover GPUs via the same path the scheduler uses (discover.GPUDevices).
-	// Going through the scheduler — instead of asking a loaded runner — means
-	// the GPU list is populated even when no model is loaded, which is the
-	// state most operators check first. Cap with a short timeout so a slow
-	// discovery cannot hang the endpoint.
-	discCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// Discover GPUs via the scheduler's discovery hook, but never spawn
+	// bootstrap CUDA runner subprocesses on /metrics scrapes (#801). While a
+	// model load is in flight, skip querying runners too so /metrics reads the
+	// cached snapshot without contending with active GPU allocations.
+	discCtx, cancel := context.WithTimeout(discover.WithNoBootstrapRefresh(ctx), 2*time.Second)
 	defer cancel()
 
-	runnersForDiscovery := make([]ml.FilteredRunnerDiscovery, 0, len(runners))
-	for _, r := range runners {
-		runnersForDiscovery = append(runnersForDiscovery, r)
+	var runnersForDiscovery []ml.FilteredRunnerDiscovery
+	if !loadingInFlight {
+		runnersForDiscovery = make([]ml.FilteredRunnerDiscovery, 0, len(runners))
+		for _, r := range runners {
+			runnersForDiscovery = append(runnersForDiscovery, r)
+		}
 	}
 	devices := s.sched.getGpuFn(discCtx, runnersForDiscovery)
 

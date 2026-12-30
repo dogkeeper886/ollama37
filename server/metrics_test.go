@@ -159,3 +159,43 @@ func TestMetricsAndPrometheusHandlers(t *testing.T) {
 	// Ensure unused import check isn't tripped by verifying Snapshot type.
 	var _ metricsstore.StoreSnapshot = sched.store.Snapshot()
 }
+
+func TestMetricsSkipsRunnersWhileModelLoading(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sched := InitScheduler(t.Context())
+	var sawRunners int
+	sched.getGpuFn = func(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.DeviceInfo {
+		sawRunners = len(runners)
+		return []ml.DeviceInfo{
+			{DeviceID: ml.DeviceID{ID: "GPU-0", Library: "CUDA"}, TotalMemory: 11 << 30, FreeMemory: 10 << 30},
+		}
+	}
+	sched.loadedMu.Lock()
+	sched.loaded["loaded-model"] = &runnerRef{}
+	sched.activeLoading = &mockLlm{}
+	sched.loadedMu.Unlock()
+
+	srv := &Server{sched: sched}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	srv.PrometheusMetricsHandler(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", w.Code)
+	}
+	if sawRunners != 0 {
+		t.Fatalf("expected 0 runners passed to getGpuFn while activeLoading != nil, got %d", sawRunners)
+	}
+
+	sched.loadedMu.Lock()
+	sched.activeLoading = nil
+	sched.loadedMu.Unlock()
+
+	w2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(w2)
+	c2.Request = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	srv.PrometheusMetricsHandler(c2)
+	if sawRunners != 1 {
+		t.Fatalf("expected 1 runner passed to getGpuFn when idle, got %d", sawRunners)
+	}
+}
