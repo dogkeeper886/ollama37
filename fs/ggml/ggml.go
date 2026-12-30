@@ -901,6 +901,11 @@ func (f GGML) SupportsKVCacheType(cacheType string) bool {
 		return true
 	}
 
+	// QSA sparse attention kernels (qwen4) require F16 indexer and KV tensors (#744, #788).
+	if f.KV().Uint("attention.indexer.top_k") > 0 {
+		return false
+	}
+
 	return slices.Contains([]string{"q8_0", "q4_0"}, cacheType)
 }
 
