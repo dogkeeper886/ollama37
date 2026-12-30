@@ -160,6 +160,25 @@ func releaseCPUThreadpool(b C.ggml_backend_t, tp *C.struct_ggml_threadpool) {
 	}
 }
 
+// selectSchedBuft pins the CPU scheduler compute buffer in CUDA_Host (matching
+// llama-context.cpp) during real allocations so GPU<->CPU split-boundary
+// transfers avoid pageable staging copies (#795). Dry-run fit passes keep the
+// default CPU buffer type so hostBuft->no_alloc is not toggled unnecessarily.
+func selectSchedBuft(b C.ggml_backend_t, defaultBt, hostBuft C.ggml_backend_buffer_type_t, allocMemory bool) C.ggml_backend_buffer_type_t {
+	if allocMemory && hostBuft != nil && bool(C.ggml_backend_is_cpu(b)) && bool(C.ggml_backend_supports_buft(b, hostBuft)) {
+		return hostBuft
+	}
+	return defaultBt
+}
+
+func backendDefaultBuft(b C.ggml_backend_t) C.ggml_backend_buffer_type_t {
+	return C.ggml_backend_get_default_buffer_type(b)
+}
+
+func deviceHostBuft(d C.ggml_backend_dev_t) C.ggml_backend_buffer_type_t {
+	return C.ggml_backend_dev_host_buffer_type(d)
+}
+
 var initDevices = sync.OnceFunc(func() {
 	ggml.OnceLoad()
 
@@ -412,6 +431,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 	for _, d := range gpus {
 		if bt := C.ggml_backend_dev_host_buffer_type(d); bt != nil {
 			hostBuft = bt
+			btDeviceMemory[hostBuft] = &requiredMemory.CPU
 			break
 		}
 	}
@@ -623,8 +643,9 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 
 		deviceBufferTypes[d] = bt
 
+		schedBt := selectSchedBuft(b, bt, hostBuft, params.AllocMemory)
 		schedBackends = append(schedBackends, b)
-		schedBufts = append(schedBufts, bt)
+		schedBufts = append(schedBufts, schedBt)
 
 		if C.ggml_backend_is_cpu(b) {
 			// set number of threads for cpu backend
