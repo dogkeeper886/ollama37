@@ -1723,6 +1723,10 @@ ggml_backend_sched_t ggml_backend_sched_new_ext(
         }
 
         sched->bufts[b]->no_alloc = !alloc_buffers;
+        ggml_backend_buffer_type_t default_buft = ggml_backend_get_default_buffer_type(backends[b]);
+        if (default_buft && default_buft != sched->bufts[b]) {
+            default_buft->no_alloc = !alloc_buffers;
+        }
     }
 
     sched->galloc = ggml_gallocr_new_n(sched->bufts, n_backends);

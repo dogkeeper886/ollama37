@@ -241,6 +241,11 @@ function(ggml_add_backend_library backend)
         # write the shared library to the output directory
         set_target_properties(${backend} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
         target_compile_definitions(${backend} PRIVATE GGML_BACKEND_DL)
+        if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+            # Bind backend-defined symbols locally so the host Go/CGo binary's baseline-ISA
+            # ggml symbols cannot interpose on dynamically loaded SIMD/GPU backend kernels (#795).
+            target_link_options(${backend} PRIVATE -Wl,-Bsymbolic)
+        endif()
         add_dependencies(ggml ${backend})
         if (GGML_BACKEND_DIR)
             install(TARGETS ${backend} LIBRARY DESTINATION ${GGML_BACKEND_DIR})
