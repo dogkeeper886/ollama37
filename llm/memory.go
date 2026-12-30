@@ -106,14 +106,28 @@ func pickBestFullFitByLibrary(f *ggml.GGML, modelPath string, projectors []strin
 	for _, gl := range ml.ByLibrary(gpus) {
 		sgl := append(make([]ml.DeviceInfo, 0, len(gl)), gl...)
 
-		// TODO - potentially sort by performance capability, existing models loaded, etc.
-		// TODO - Eliminate any GPUs that already have envconfig.MaxRunners loaded on them
-		// Note: at present, this will favor most current available VRAM descending and ignoring faster GPU speed in mixed setups
-		sort.Sort(sort.Reverse(ml.ByFreeMemory(sgl)))
+		// Prefer faster discrete GPUs (higher compute capability) before free VRAM (#778, #792);
+		// identical to ByFreeMemory on homogeneous hosts.
+		sort.Sort(sort.Reverse(ml.BySchedulingPreference(sgl)))
 
 		if !envconfig.SchedSpread() {
-			// Try to pack into as few GPUs as possible, starting from 1 GPU
-			for numGPUs := 1; numGPUs <= len(sgl); numGPUs++ {
+			// Try single-GPU fits in preference order first so a faster GPU wins when it fits,
+			// while a larger slower GPU can still satisfy a 1-GPU fit if the fastest GPU is too small.
+			for i := range sgl {
+				gpuSubset := sgl[i : i+1]
+				ok, estimatedVRAM := predictServerFit(gpuSubset, f, adapters, projectors, opts, numParallel)
+				if ok {
+					slog.Info("new model will fit in available VRAM across minimum required GPUs, loading",
+						"model", modelPath,
+						"library", sgl[0].Library,
+						"parallel", numParallel,
+						"required", format.HumanBytes2(estimatedVRAM),
+						"gpus", 1)
+					return gpuSubset
+				}
+			}
+			// Try to pack into as few GPUs as possible, starting from 2 GPUs
+			for numGPUs := 2; numGPUs <= len(sgl); numGPUs++ {
 				gpuSubset := sgl[:numGPUs]
 				ok, estimatedVRAM := predictServerFit(gpuSubset, f, adapters, projectors, opts, numParallel)
 
@@ -150,19 +164,22 @@ func pickBestFullFitByLibrary(f *ggml.GGML, modelPath string, projectors []strin
 // If multiple Libraries are detected, pick the Library which loads the most layers for the model
 func pickBestPartialFitByLibrary(f *ggml.GGML, projectors []string, adapters []string, opts api.Options, gpus []ml.DeviceInfo, numParallel int) []ml.DeviceInfo {
 	byLibrary := ml.ByLibrary(gpus)
-	if len(byLibrary) <= 1 {
-		return gpus
-	}
-	var bestEstimate uint64
-	var bestFit int
-	for i, gl := range byLibrary {
-		_, estimatedVRAM := predictServerFit(gl, f, adapters, projectors, opts, numParallel)
-		if estimatedVRAM > bestEstimate {
-			bestEstimate = estimatedVRAM
-			bestFit = i
+	best := gpus
+	if len(byLibrary) > 1 {
+		var bestEstimate uint64
+		var bestFit int
+		for i, gl := range byLibrary {
+			_, estimatedVRAM := predictServerFit(gl, f, adapters, projectors, opts, numParallel)
+			if estimatedVRAM > bestEstimate {
+				bestEstimate = estimatedVRAM
+				bestFit = i
+			}
 		}
+		best = byLibrary[bestFit]
 	}
-	return byLibrary[bestFit]
+	sorted := append(make([]ml.DeviceInfo, 0, len(best)), best...)
+	sort.Sort(sort.Reverse(ml.BySchedulingPreference(sorted)))
+	return sorted
 }
 
 // This algorithm looks for a complete fit to determine if we need to unload other models
