@@ -1,9 +1,9 @@
 package llm
 
 import (
-	"cmp"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -610,13 +610,13 @@ func (o LoadOperation) String() string {
 type LoadRequest struct {
 	Operation LoadOperation
 
-	LoraPath       []string
-	Parallel       int
-	BatchSize      int
-	FlashAttention bool
-	KvSize         int
-	KvCacheType    string
-	NumThreads     int
+	LoraPath         []string
+	Parallel         int
+	BatchSize        int
+	FlashAttention   bool
+	KvSize           int
+	KvCacheType      string
+	NumThreads       int
 	GPULayers        ml.GPULayersList
 	HostExpertLayers []int
 	ExpertCache      []ml.GPUExpertCache
@@ -1080,6 +1080,38 @@ func totalExpertCacheBytes(caches []ml.GPUExpertCache) uint64 {
 	return sum
 }
 
+func activeDeviceInfos(gpus []ml.DeviceInfo, layers ml.GPULayersList) []ml.DeviceInfo {
+	active := make([]ml.DeviceInfo, 0, len(layers))
+	for _, gl := range layers {
+		if len(gl.Layers) == 0 {
+			continue
+		}
+		for _, g := range gpus {
+			if g.DeviceID == gl.DeviceID {
+				active = append(active, g)
+				break
+			}
+		}
+	}
+	return active
+}
+
+// isAllKeplerCUDA reports whether every active GPU is a Kepler-class CUDA device
+// (compute major < 5, e.g. Tesla K80 sm_37). On PLX-shared K80 rigs, AVX2 CPU MoE
+// beats dynamic PCIe H2D slab miss-reloads, so auto mode leaves VRAM for static
+// whole layers unless the user explicitly forces OLLAMA_MOE_CACHE (#799).
+func isAllKeplerCUDA(gpus []ml.DeviceInfo) bool {
+	if len(gpus) == 0 {
+		return false
+	}
+	for _, g := range gpus {
+		if g.Library != "CUDA" || g.ComputeMajor == 0 || g.ComputeMajor >= 5 {
+			return false
+		}
+	}
+	return true
+}
+
 const (
 	// Minimum reclaimed VRAM before triggering a Pass-2 ExpertCache growth pass (#787).
 	expertCacheGrowthMinBytes = 64 * format.MebiByte
@@ -1127,18 +1159,18 @@ func layoutHash(gpuLayers ml.GPULayersList, hostExpertLayers []int, expertCache 
 	}
 	for _, c := range expertCache {
 		// Quantize to 16 MiB buckets in the hash so tiny jitter doesn't cause extra passes.
-		h ^= (c.Bytes>>24 + 1)*0xbf58476d1ce4e5b9 + (h << 6) + (h >> 2)
+		h ^= (c.Bytes>>24+1)*0xbf58476d1ce4e5b9 + (h << 6) + (h >> 2)
 	}
 	return h
 }
 
 // createLayout uses the current best view of memory requirements and creates a layout of model layers on GPUs.
 // It does this by:
-// - Calculating how much space each layer requires
-// - Calculating how much space each GPU has available for layers, based on free memory and space occupied by the graph
-// - Assigning layers (and, for MoE models that exceed VRAM, selectively offloading routed experts to host RAM,
-//   optionally reserving remaining GPU VRAM for the dynamic per-expert LRU cache slab #780)
-// - Ensuring that we don't exceed limits, such as requirements about partial offloading or system memory
+//   - Calculating how much space each layer requires
+//   - Calculating how much space each GPU has available for layers, based on free memory and space occupied by the graph
+//   - Assigning layers (and, for MoE models that exceed VRAM, selectively offloading routed experts to host RAM,
+//     optionally reserving remaining GPU VRAM for the dynamic per-expert LRU cache slab #780)
+//   - Ensuring that we don't exceed limits, such as requirements about partial offloading or system memory
 func (s *ollamaServer) createLayout(systemInfo ml.SystemInfo, systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, []ml.GPUExpertCache, error) {
 	if memory == nil {
 		memory = &ml.BackendMemory{CPU: ml.DeviceMemory{
@@ -1214,7 +1246,7 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 	gpuLayers := ml.GPULayersList{}
 	var hostExperts []int
 	var expertCache []ml.GPUExpertCache
-	moeCacheOn, moeCacheMaxMiB := envconfig.MoeCache()
+	moeCacheOn, moeCacheMaxMiB, moeCacheAuto := envconfig.MoeCache()
 	for _, gl := range ml.ByLibrary(gpus) {
 		lastUsedGPU := 0
 		for i := range gl {
@@ -1318,7 +1350,13 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 				)
 				cachedGPUs := make(map[ml.DeviceID]bool, len(gl))
 				staticKept := make(map[int]bool)
-				if moeCacheOn {
+				useMoECache := moeCacheOn
+				if useMoECache && moeCacheAuto && isAllKeplerCUDA(activeDeviceInfos(gl, baseGpuLayers)) {
+					useMoECache = false
+					slog.Debug("buildLayout: auto-disabling dynamic MoE expert cache on Kepler-only CUDA rig",
+						"gpus", len(baseGpuLayers))
+				}
+				if useMoECache {
 					for _, g := range baseGpuLayers {
 						expTot := devExpertTotal[g.DeviceID]
 						rem := remaining[g.DeviceID]
@@ -2456,7 +2494,7 @@ func (s *llamaServer) GetDeviceInfos(ctx context.Context) []ml.DeviceInfo {
 	return nil
 }
 
-func (s *llamaServer) Engine() string                    { return "llamacpp" }
+func (s *llamaServer) Engine() string                     { return "llamacpp" }
 func (s *llamaServer) MemoryBreakdown() *ml.BackendMemory { return nil }
 
 func (s *ollamaServer) VRAMSize() uint64 {
@@ -2527,5 +2565,5 @@ func (s *ollamaServer) GetDeviceInfos(ctx context.Context) []ml.DeviceInfo {
 	return devices
 }
 
-func (s *ollamaServer) Engine() string                    { return "ollama" }
+func (s *ollamaServer) Engine() string                     { return "ollama" }
 func (s *ollamaServer) MemoryBreakdown() *ml.BackendMemory { return s.mem }

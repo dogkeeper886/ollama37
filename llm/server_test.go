@@ -857,6 +857,108 @@ func TestDynamicMoEExpertCachePass2Reclaim(t *testing.T) {
 	}
 }
 
+func TestMoECacheAutoDisableOnKeplerOnly(t *testing.T) {
+	minMemory := uint64(457 * format.MebiByte)
+	systemInfo := ml.SystemInfo{TotalMemory: 64 * format.GibiByte, FreeMemory: 48 * format.GibiByte}
+
+	makeGPU := func(id string, major, minor int, freeMiB uint64) ml.DeviceInfo {
+		return ml.DeviceInfo{
+			DeviceID:     ml.DeviceID{ID: id, Library: "CUDA"},
+			ComputeMajor: major,
+			ComputeMinor: minor,
+			TotalMemory:  12 * format.GibiByte,
+			FreeMemory:   freeMiB*format.MebiByte + minMemory,
+		}
+	}
+
+	makeMem := func(gpus []ml.DeviceInfo) *ml.BackendMemory {
+		gpuMems := make([]ml.DeviceMemory, len(gpus))
+		for i, g := range gpus {
+			gpuMems[i] = ml.DeviceMemory{
+				DeviceID: g.DeviceID,
+				Weights:  make([]uint64, 5),
+				Cache:    make([]uint64, 5),
+			}
+		}
+		return &ml.BackendMemory{
+			ExpertWeights: []uint64{1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte, 0},
+			CPU: ml.DeviceMemory{
+				Weights: []uint64{1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte, 100 * format.MebiByte},
+				Cache:   make([]uint64, 5),
+			},
+			GPUs: gpuMems,
+		}
+	}
+
+	s := &ollamaServer{
+		llmServer: llmServer{
+			options:     api.Options{Runner: api.Runner{NumGPU: -1}},
+			totalLayers: 5,
+		},
+		moe: true,
+	}
+
+	k80Pair := []ml.DeviceInfo{
+		makeGPU("k80-0", 3, 7, 1500),
+		makeGPU("k80-1", 3, 7, 1500),
+	}
+
+	// 1. Kepler-only rig with unset or "auto" disables dynamic GPU slab and packs static layers instead.
+	for _, envVal := range []string{"", "auto"} {
+		t.Setenv("OLLAMA_MOE_CACHE", envVal)
+		gl, hostExperts, expertCache, err := s.createLayout(systemInfo, k80Pair, makeMem(k80Pair), false, 0, nil)
+		if err != nil {
+			t.Fatalf("kepler env=%q error: %v", envVal, err)
+		}
+		if gl.Sum() != 5 {
+			t.Fatalf("kepler env=%q placed %d layers, want 5", envVal, gl.Sum())
+		}
+		if len(expertCache) != 0 {
+			t.Fatalf("kepler env=%q allocated expertCache=%v, want empty (auto-disabled)", envVal, expertCache)
+		}
+		// Each K80 has 1500 MiB free - ~150 MiB base = ~1350 MiB -> keeps 1 static 1000 MiB expert layer per die (2 total), spilling only 2.
+		if len(hostExperts) != 2 {
+			t.Fatalf("kepler env=%q hostExperts=%v, want 2 spilled layers (2 static kept)", envVal, hostExperts)
+		}
+	}
+
+	// 2. Explicit OLLAMA_MOE_CACHE=1 or MiB cap still forces the dynamic GPU slab on Kepler.
+	for _, envVal := range []string{"1", "1024"} {
+		t.Setenv("OLLAMA_MOE_CACHE", envVal)
+		_, _, expertCache, err := s.createLayout(systemInfo, k80Pair, makeMem(k80Pair), false, 0, nil)
+		if err != nil {
+			t.Fatalf("kepler explicit env=%q error: %v", envVal, err)
+		}
+		if len(expertCache) == 0 {
+			t.Fatalf("kepler explicit env=%q failed to force expertCache", envVal)
+		}
+	}
+
+	// 3. Mixed Pascal + Kepler rig keeps dynamic cache enabled under auto.
+	t.Setenv("OLLAMA_MOE_CACHE", "")
+	mixed := []ml.DeviceInfo{
+		makeGPU("p1080ti", 6, 1, 1500),
+		makeGPU("k80-0", 3, 7, 1500),
+	}
+	_, _, mixedCache, err := s.createLayout(systemInfo, mixed, makeMem(mixed), false, 0, nil)
+	if err != nil {
+		t.Fatalf("mixed rig error: %v", err)
+	}
+	if len(mixedCache) == 0 {
+		t.Fatal("expected mixed Pascal+Kepler rig to keep dynamic expertCache enabled in auto mode")
+	}
+
+	// 4. Single Pascal rig keeps dynamic cache enabled under auto.
+	pascal := []ml.DeviceInfo{makeGPU("p1080ti", 6, 1, 2000)}
+	_, _, pascalCache, err := s.createLayout(systemInfo, pascal, makeMem(pascal), false, 0, nil)
+	if err != nil {
+		t.Fatalf("pascal rig error: %v", err)
+	}
+	if len(pascalCache) != 1 {
+		t.Fatalf("expected Pascal rig to allocate 1 expertCache entry, got %v", pascalCache)
+	}
+}
+
 func TestResolveFlashAttentionAndKV(t *testing.T) {
 	cuda := func(major, minor int) ml.DeviceInfo {
 		return ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: major, ComputeMinor: minor}
@@ -884,15 +986,15 @@ func TestResolveFlashAttentionAndKV(t *testing.T) {
 		"general.architecture": "qwen35moe",
 	})
 	qwen4 := makeGGML(ggml.KV{
-		"general.architecture":          "qwen35moe",
+		"general.architecture":              "qwen35moe",
 		"qwen35moe.attention.indexer.top_k": uint32(16),
 	})
 	flint := makeGGML(ggml.KV{
-		"general.architecture":           "flint",
-		"flint.attention.key_length":     uint32(128),
-		"flint.attention.value_length":   uint32(128),
-		"flint.attention.head_count":     uint32(32),
-		"flint.attention.head_count_kv":  uint32(4),
+		"general.architecture":          "flint",
+		"flint.attention.key_length":    uint32(128),
+		"flint.attention.value_length":  uint32(128),
+		"flint.attention.head_count":    uint32(32),
+		"flint.attention.head_count_kv": uint32(4),
 	})
 	gemma4 := makeGGML(ggml.KV{
 		"general.architecture": "gemma4",
