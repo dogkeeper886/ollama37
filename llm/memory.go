@@ -296,17 +296,7 @@ func estimateGPULayers(gpus []ml.DeviceInfo, f *ggml.GGML, projectors []string, 
 		slog.Warn("model missing blk.0 layer size")
 	}
 
-	useFlashAttention := envconfig.FlashAttention(f.FlashAttention()) &&
-		ml.FlashAttentionSupported(gpus) &&
-		f.SupportsFlashAttention()
-
-	var kvct string
-	if useFlashAttention {
-		requested := strings.ToLower(envconfig.KvCacheType())
-		if f.SupportsKVCacheType(requested) {
-			kvct = requested
-		}
-	}
+	useFlashAttention, kvct := resolveFlashAttentionAndKV(f, gpus)
 
 	// Get architecture-appropriate batch size for accurate memory estimation.
 	//

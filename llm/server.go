@@ -364,35 +364,36 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 		loadRequest.DraftPath = drafts[0]
 	}
 
-	fa := envconfig.FlashAttention(f.FlashAttention())
-
-	// This will disable flash attention unless all GPUs on the system support it, even if we end up selecting a subset
-	// that can handle it.
-	if fa && !ml.FlashAttentionSupported(gpus) {
-		slog.Warn("flash attention enabled but not supported by gpu")
-		fa = false
-	}
-
-	if fa && !f.SupportsFlashAttention() {
-		slog.Warn("flash attention enabled but not supported by model")
-		fa = false
-	}
-
-	kvct := strings.ToLower(envconfig.KvCacheType())
+	fa, kvct := resolveFlashAttentionAndKV(f, gpus)
+	requestedKV := strings.ToLower(envconfig.KvCacheType())
 
 	if fa {
-		slog.Info("enabling flash attention")
-		loadRequest.FlashAttention = true
-
-		// Flash Attention also supports kv cache quantization
-		// Enable if the requested and kv cache type is supported by the model
-		if f.SupportsKVCacheType(kvct) {
-			loadRequest.KvCacheType = kvct
+		if kvct != "" && kvct != "f16" && !ml.FlashAttentionSupported(gpus) {
+			slog.Info("enabling flash attention for quantized kv cache on pre-Volta gpu", "type", kvct)
 		} else {
-			slog.Warn("kv cache type not supported by model", "type", kvct)
+			slog.Info("enabling flash attention")
 		}
-	} else if kvct != "" && kvct != "f16" {
-		slog.Warn("quantized kv cache requested but flash attention disabled", "type", kvct)
+		loadRequest.FlashAttention = true
+		if kvct != "" {
+			loadRequest.KvCacheType = kvct
+		} else if requestedKV != "" && !f.SupportsKVCacheType(requestedKV) {
+			slog.Warn("kv cache type not supported by model", "type", requestedKV)
+		}
+	} else {
+		if envconfig.FlashAttention(f.FlashAttention()) {
+			if !ml.FlashAttentionSupported(gpus) {
+				slog.Warn("flash attention enabled but not supported by gpu")
+			} else if !f.SupportsFlashAttention() {
+				slog.Warn("flash attention enabled but not supported by model")
+			}
+		}
+		if requestedKV != "" && requestedKV != "f16" {
+			if !f.SupportsFlashAttention() || !f.SupportsKVCacheType(requestedKV) {
+				slog.Warn("kv cache type not supported by model", "type", requestedKV)
+			} else {
+				slog.Warn("quantized kv cache requested but flash attention disabled", "type", requestedKV)
+			}
+		}
 	}
 
 	gpuLibs := ml.LibraryPaths(gpus)
@@ -1045,6 +1046,30 @@ func uniqueDeviceIDs(gpuLayers ml.GPULayersList) []ml.DeviceID {
 		}
 	}
 	return devices
+}
+
+// resolveFlashAttentionAndKV determines whether FlashAttention and a requested
+// KV cache type should be enabled for (f, gpus). Default f16 KV keeps
+// FlashAttention off on pre-Volta GPUs (#337, #385); an explicit quantized KV
+// request (q8_0/q4_0) unlocks FlashAttention on sm_37/sm_61+ unless the user
+// explicitly disabled OLLAMA_FLASH_ATTENTION=0 (#788).
+func resolveFlashAttentionAndKV(f *ggml.GGML, gpus []ml.DeviceInfo) (fa bool, kvct string) {
+	requestedKV := strings.ToLower(envconfig.KvCacheType())
+	wantQuantKV := requestedKV != "" && requestedKV != "f16"
+
+	if ml.FlashAttentionSupported(gpus) {
+		fa = envconfig.FlashAttention(f.FlashAttention()) && f.SupportsFlashAttention()
+		if !fa && wantQuantKV && envconfig.FlashAttention(true) && f.SupportsFlashAttention() && f.SupportsKVCacheType(requestedKV) {
+			fa = true
+		}
+	} else if wantQuantKV && envconfig.FlashAttention(true) && ml.QuantizedKVSupported(gpus) && f.SupportsFlashAttention() && f.SupportsKVCacheType(requestedKV) {
+		fa = true
+	}
+
+	if fa && f.SupportsKVCacheType(requestedKV) {
+		kvct = requestedKV
+	}
+	return fa, kvct
 }
 
 func totalExpertCacheBytes(caches []ml.GPUExpertCache) uint64 {

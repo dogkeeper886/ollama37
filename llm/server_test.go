@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/format"
+	"github.com/ollama/ollama/fs/ggml"
 	"github.com/ollama/ollama/ml"
 	"golang.org/x/sync/semaphore"
 )
@@ -852,5 +854,83 @@ func TestDynamicMoEExpertCachePass2Reclaim(t *testing.T) {
 	accept, grew = shouldAcceptLayoutUpdate(5, 5, 4, 4, cache2[0].Bytes, cache1[0].Bytes, false, maxExpertCacheGrowths)
 	if !accept || grew {
 		t.Fatalf("expected cache shrink to be accepted as tighter, got accept=%v grew=%v", accept, grew)
+	}
+}
+
+func TestResolveFlashAttentionAndKV(t *testing.T) {
+	cuda := func(major, minor int) ml.DeviceInfo {
+		return ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: major, ComputeMinor: minor}
+	}
+	makeGGML := func(kv ggml.KV) *ggml.GGML {
+		t.Helper()
+		tmp, err := os.CreateTemp(t.TempDir(), "test-*.gguf")
+		if err != nil {
+			t.Fatalf("CreateTemp: %v", err)
+		}
+		defer tmp.Close()
+		if err := ggml.WriteGGUF(tmp, kv, nil); err != nil {
+			t.Fatalf("WriteGGUF: %v", err)
+		}
+		if _, err := tmp.Seek(0, 0); err != nil {
+			t.Fatalf("Seek: %v", err)
+		}
+		f, err := ggml.Decode(tmp, -1)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		return f
+	}
+	qwen35 := makeGGML(ggml.KV{
+		"general.architecture": "qwen35moe",
+	})
+	qwen4 := makeGGML(ggml.KV{
+		"general.architecture":          "qwen35moe",
+		"qwen35moe.attention.indexer.top_k": uint32(16),
+	})
+	flint := makeGGML(ggml.KV{
+		"general.architecture":           "flint",
+		"flint.attention.key_length":     uint32(128),
+		"flint.attention.value_length":   uint32(128),
+		"flint.attention.head_count":     uint32(32),
+		"flint.attention.head_count_kv":  uint32(4),
+	})
+	gemma4 := makeGGML(ggml.KV{
+		"general.architecture": "gemma4",
+	})
+
+	tests := []struct {
+		name     string
+		f        *ggml.GGML
+		gpus     []ml.DeviceInfo
+		faEnv    string
+		kvEnv    string
+		wantFA   bool
+		wantKVCT string
+	}{
+		// Default f16 stays FA=false on sm_61 and sm_37.
+		{"sm61_default_qwen35", qwen35, []ml.DeviceInfo{cuda(6, 1)}, "", "", false, ""},
+		{"sm61_f16_qwen35", qwen35, []ml.DeviceInfo{cuda(6, 1)}, "", "f16", false, ""},
+		{"sm37_default_qwen35", qwen35, []ml.DeviceInfo{cuda(3, 7)}, "", "", false, ""},
+		// Explicit q8_0 unlocks FA+q8_0 on sm_61, sm_37, and mixed sm37-sm61.
+		{"sm61_q8_qwen35", qwen35, []ml.DeviceInfo{cuda(6, 1)}, "", "q8_0", true, "q8_0"},
+		{"sm61_q8_flint", flint, []ml.DeviceInfo{cuda(6, 1)}, "", "q8_0", true, "q8_0"},
+		{"sm37_q8_flint", flint, []ml.DeviceInfo{cuda(3, 7)}, "", "q8_0", true, "q8_0"},
+		{"mixed_q8_qwen35", qwen35, []ml.DeviceInfo{cuda(6, 1), cuda(3, 7)}, "", "q8_0", true, "q8_0"},
+		// Explicit OLLAMA_FLASH_ATTENTION=0 opt-out is respected.
+		{"sm61_q8_fa_off", qwen35, []ml.DeviceInfo{cuda(6, 1)}, "0", "q8_0", false, ""},
+		// QSA (qwen4) and gemma4 safely fall back to f16 / FA=false.
+		{"sm61_q8_qwen4_fallback", qwen4, []ml.DeviceInfo{cuda(6, 1)}, "", "q8_0", false, ""},
+		{"sm61_q8_gemma4_fallback", gemma4, []ml.DeviceInfo{cuda(6, 1)}, "", "q8_0", false, ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OLLAMA_FLASH_ATTENTION", tc.faEnv)
+			t.Setenv("OLLAMA_KV_CACHE_TYPE", tc.kvEnv)
+			gotFA, gotKV := resolveFlashAttentionAndKV(tc.f, tc.gpus)
+			if gotFA != tc.wantFA || gotKV != tc.wantKVCT {
+				t.Fatalf("resolveFlashAttentionAndKV = (%v, %q), want (%v, %q)", gotFA, gotKV, tc.wantFA, tc.wantKVCT)
+			}
+		})
 	}
 }

@@ -494,6 +494,25 @@ func FlashAttentionSupported(l []DeviceInfo) bool {
 	return true
 }
 
+// QuantizedKVSupported reports whether all devices can run FlashAttention when a
+// quantized KV cache (q8_0/q4_0) is explicitly requested (#788). Pre-Volta CUDA
+// GPUs (Kepler sm_37, Pascal sm_61) keep default f16 FlashAttention off via
+// FlashAttentionSupported, but compile fattn-vec (Q8_0/Q4_0 with dp4a on sm_61)
+// and fattn-tile under CUDA 11.4.
+func QuantizedKVSupported(l []DeviceInfo) bool {
+	for _, gpu := range l {
+		supports := gpu.Library == "cpu" ||
+			gpu.Name == "Metal" || gpu.Library == "Metal" ||
+			(gpu.Library == "CUDA" && (gpu.ComputeMajor > 3 || (gpu.ComputeMajor == 3 && gpu.ComputeMinor >= 7))) ||
+			gpu.Library == "ROCm"
+
+		if !supports {
+			return false
+		}
+	}
+	return true
+}
+
 // Given the list of GPUs this instantiation is targeted for,
 // figure out the visible devices environment variables
 func GetVisibleDevicesEnv(l []DeviceInfo) map[string]string {
