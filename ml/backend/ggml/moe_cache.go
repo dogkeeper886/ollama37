@@ -8,6 +8,10 @@ package ggml
 // static uint64_t moe_test_copy_set_calls = 0;
 // static uint64_t moe_test_copy_record_calls = 0;
 // static const struct ggml_tensor * moe_test_last_recorded_slot_map = NULL;
+// static uint64_t moe_test_prefill_arm_calls = 0;
+// static uint64_t moe_test_prefill_disarm_calls = 0;
+// static int moe_test_prefill_last_n_layers = 0;
+// static int moe_test_prefill_last_n_ring = 0;
 //
 // static void moe_test_copy_set_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
 //     moe_test_copy_set_calls++;
@@ -20,6 +24,17 @@ package ggml
 //     moe_test_last_recorded_slot_map = slot_map;
 // }
 //
+// static void moe_test_set_prefill_plan(ggml_backend_t backend, const void * layers, int n_layers, int n_ring) {
+//     (void)backend;
+//     if (layers != NULL && n_layers > 0) {
+//         moe_test_prefill_arm_calls++;
+//         moe_test_prefill_last_n_layers = n_layers;
+//         moe_test_prefill_last_n_ring = n_ring;
+//     } else {
+//         moe_test_prefill_disarm_calls++;
+//     }
+// }
+//
 // static void moe_test_install_copy_hooks(moe_cache_t * cache, int slot_idx) {
 //     moe_test_copy_set_calls = 0;
 //     moe_test_copy_record_calls = 0;
@@ -27,9 +42,21 @@ package ggml
 //     moe_cache_set_copy_hooks(cache, slot_idx, moe_test_copy_set_async, moe_test_copy_record);
 // }
 //
+// static int moe_test_add_prefill_dev(moe_cache_t * cache, int n_ring, int n_layers) {
+//     moe_test_prefill_arm_calls = 0;
+//     moe_test_prefill_disarm_calls = 0;
+//     moe_test_prefill_last_n_layers = 0;
+//     moe_test_prefill_last_n_ring = 0;
+//     return moe_cache_add_prefill_dev(cache, NULL, n_ring, n_layers, moe_test_set_prefill_plan);
+// }
+//
 // static uint64_t moe_test_get_copy_set_calls(void) { return moe_test_copy_set_calls; }
 // static uint64_t moe_test_get_copy_record_calls(void) { return moe_test_copy_record_calls; }
 // static const struct ggml_tensor * moe_test_get_last_recorded_slot_map(void) { return moe_test_last_recorded_slot_map; }
+// static uint64_t moe_test_get_prefill_arm_calls(void) { return moe_test_prefill_arm_calls; }
+// static uint64_t moe_test_get_prefill_disarm_calls(void) { return moe_test_prefill_disarm_calls; }
+// static int moe_test_get_prefill_last_n_layers(void) { return moe_test_prefill_last_n_layers; }
+// static int moe_test_get_prefill_last_n_ring(void) { return moe_test_prefill_last_n_ring; }
 import "C"
 
 import (
@@ -52,9 +79,22 @@ type moeCacheActiveBinding struct {
 }
 
 type moeCacheTensorBinding struct {
-	slotIdx    int
-	bank       *C.struct_ggml_tensor
-	gpuSlotMap *C.struct_ggml_tensor
+	slotIdx      int
+	bank         *C.struct_ggml_tensor
+	gpuSlotMap   *C.struct_ggml_tensor
+	prefillStage *C.struct_ggml_tensor // #802: full-expert GPU staging alias inside the idle decode slab
+}
+
+// prefillRingSlots returns how many full-layer staging slots (0, 1, or 2) fit
+// inside the already-allocated bank region of a GPU's ExpertCache slab (#802).
+func prefillRingSlots(bankRegionBytes, maxLayerFullBytes uint64) int {
+	if maxLayerFullBytes == 0 || bankRegionBytes < maxLayerFullBytes {
+		return 0
+	}
+	if bankRegionBytes >= 2*maxLayerFullBytes {
+		return 2
+	}
+	return 1
 }
 
 type moeCacheState struct {
@@ -308,9 +348,31 @@ func initMoECache(
 
 		align := C.ggml_backend_buft_get_alignment(bt)
 		var devAllocBytes uint64
+		var bankRegionBytes uint64
 		backend := devBackends[dev]
 
-		for _, p := range devPlans {
+		// Allocate all bank tensors first so [bufBase, bufBase+bankRegionBytes) is
+		// pure weight memory (disjoint from gpuSlotMap) and can be aliased as a
+		// zero-extra-VRAM prefill staging ring (#802).
+		banksByPlan := make([][]*C.struct_ggml_tensor, len(devPlans))
+		for pi, p := range devPlans {
+			sp := p.spec
+			banks := make([]*C.struct_ggml_tensor, len(sp.tensors))
+			for ti, hostT := range sp.tensors {
+				bank := C.ggml_new_tensor_3d(ctx, hostT._type, hostT.ne[0], hostT.ne[1], C.int64_t(p.nSlots))
+				bankName := C.CString(fmt.Sprintf("moe_cache.%s", sp.names[ti]))
+				C.ggml_set_name(bank, bankName)
+				C.free(unsafe.Pointer(bankName))
+				sz := uint64(pad(C.ggml_backend_buft_get_alloc_size(bt, bank), align))
+				devAllocBytes += sz
+				bankRegionBytes += sz
+				banks[ti] = bank
+			}
+			banksByPlan[pi] = banks
+		}
+
+		slotMapsByPlan := make([]*C.struct_ggml_tensor, len(devPlans))
+		for pi, p := range devPlans {
 			sp := p.spec
 			slotIdx := slotIdxByLayer[sp.layerIdx]
 
@@ -319,22 +381,15 @@ func initMoECache(
 			C.ggml_set_name(gpuSlotMap, mapName)
 			C.free(unsafe.Pointer(mapName))
 			devAllocBytes += uint64(pad(C.ggml_backend_buft_get_alloc_size(bt, gpuSlotMap), align))
+			slotMapsByPlan[pi] = gpuSlotMap
 
 			if params.AllocMemory {
 				if !bool(C.moe_cache_init_layer(state.c, C.int(slotIdx), C.int(sp.layerIdx), C.int(sp.nExperts), C.int(p.nSlots), backend, gpuSlotMap)) {
 					state.close()
 					return nil, fmt.Errorf("moe cache: failed to init layer %d", sp.layerIdx)
 				}
-			}
-
-			for ti, hostT := range sp.tensors {
-				bank := C.ggml_new_tensor_3d(ctx, hostT._type, hostT.ne[0], hostT.ne[1], C.int64_t(p.nSlots))
-				bankName := C.CString(fmt.Sprintf("moe_cache.%s", sp.names[ti]))
-				C.ggml_set_name(bank, bankName)
-				C.free(unsafe.Pointer(bankName))
-				devAllocBytes += uint64(pad(C.ggml_backend_buft_get_alloc_size(bt, bank), align))
-
-				if params.AllocMemory {
+				for ti, hostT := range sp.tensors {
+					bank := banksByPlan[pi][ti]
 					if !bool(C.moe_cache_add_tensor(state.c, C.int(slotIdx), hostT, bank)) {
 						state.close()
 						return nil, fmt.Errorf("moe cache: failed to bind tensor %s", sp.names[ti])
@@ -361,13 +416,76 @@ func initMoECache(
 			C.ggml_backend_buffer_set_usage(buf, C.GGML_BACKEND_BUFFER_USAGE_WEIGHTS)
 			state.buffers = append(state.buffers, buf)
 
+			// #802: alias the prefill-idle bank region as a 1- or 2-layer GPU staging ring
+			// on Pascal+ (compute_major >= 6) GPUs with pinned host weights.
+			var props C.struct_ggml_backend_dev_props
+			C.ggml_backend_dev_get_props(dev, &props)
+			var maxLayerFullBytes uint64
+			for _, p := range devPlans {
+				var layerBytes uint64
+				for _, hostT := range p.spec.tensors {
+					layerBytes += uint64(pad(C.ggml_backend_buft_get_alloc_size(bt, hostT), align))
+				}
+				if layerBytes > maxLayerFullBytes {
+					maxLayerFullBytes = layerBytes
+				}
+			}
+			maxLayerFullBytes = uint64(pad(C.size_t(maxLayerFullBytes), align))
+			nRing := 0
+			if pinnedHost && props.compute_major >= 6 && backend != nil && bool(C.moe_cache_backend_supports_prefill(backend)) {
+				nRing = prefillRingSlots(bankRegionBytes, maxLayerFullBytes)
+			}
+			if nRing >= 1 {
+				nStageTensors := 0
+				for _, p := range devPlans {
+					nStageTensors += len(p.spec.tensors)
+				}
+				stageCtx := C.ggml_init(C.struct_ggml_init_params{
+					mem_size: C.ggml_tensor_overhead() * C.size_t(nStageTensors+4),
+					no_alloc: true,
+				})
+				if stageCtx != nil {
+					devIdx := C.moe_cache_add_prefill_dev(state.c, backend, C.int(nRing), C.int(len(devPlans)), nil)
+					if devIdx >= 0 {
+						state.ctxs = append(state.ctxs, stageCtx)
+						bufBase := C.ggml_backend_buffer_get_base(buf)
+						for ord, p := range devPlans {
+							ringSlot := ord % nRing
+							C.moe_cache_set_prefill_layer(state.c, devIdx, C.int(ord), C.int(ringSlot))
+							off := uint64(ringSlot) * maxLayerFullBytes
+							for ti, hostT := range p.spec.tensors {
+								stageT := C.ggml_new_tensor_3d(stageCtx, hostT._type, hostT.ne[0], hostT.ne[1], hostT.ne[2])
+								stageName := C.CString(fmt.Sprintf("moe_prefill.%s", p.spec.names[ti]))
+								C.ggml_set_name(stageT, stageName)
+								C.free(unsafe.Pointer(stageName))
+								stageT.buffer = buf
+								stageT.data = unsafe.Add(bufBase, off)
+								sz := uint64(C.ggml_nbytes(hostT))
+								C.moe_cache_add_prefill_copy(state.c, devIdx, C.int(ord), stageT, hostT.data, C.size_t(sz))
+								bind := state.byTensor[hostT]
+								bind.prefillStage = stageT
+								state.byTensor[hostT] = bind
+								off += uint64(pad(C.ggml_backend_buft_get_alloc_size(bt, stageT), align))
+							}
+						}
+					} else {
+						C.ggml_free(stageCtx)
+						nRing = 0
+					}
+				} else {
+					nRing = 0
+				}
+			}
+
 			slog.Info("moe cache enabled",
 				"gpu", C.GoString(C.ggml_backend_dev_name(dev)),
 				"layers", len(devPlans),
 				"slots_per_layer", devPlans[0].nSlots,
 				"n_experts", devPlans[0].spec.nExperts,
 				"slab", format.HumanBytes2(uint64(C.ggml_backend_buffer_get_size(buf))),
-				"pinned_host", pinnedHost)
+				"pinned_host", pinnedHost,
+				"prefill_ring", nRing,
+				"prefill_layer", format.HumanBytes2(maxLayerFullBytes))
 		}
 	}
 
@@ -494,4 +612,23 @@ func (m *moeCacheState) copyHookStatsForTest() (setCalls, recordCalls uint64, ma
 	}
 	return uint64(C.moe_test_get_copy_set_calls()), uint64(C.moe_test_get_copy_record_calls()),
 		C.moe_test_get_last_recorded_slot_map() == m.c.layers.gpu_slot_map
+}
+
+func (m *moeCacheState) invalidateAllForTest() {
+	if m == nil || m.c == nil {
+		return
+	}
+	C.moe_cache_invalidate_all(m.c)
+}
+
+func (m *moeCacheState) installPrefillHookForTest(nRing, nLayers int) int {
+	if m == nil || m.c == nil {
+		return -1
+	}
+	return int(C.moe_test_add_prefill_dev(m.c, C.int(nRing), C.int(nLayers)))
+}
+
+func (m *moeCacheState) prefillHookStatsForTest() (armCalls, disarmCalls uint64, lastLayers, lastRing int) {
+	return uint64(C.moe_test_get_prefill_arm_calls()), uint64(C.moe_test_get_prefill_disarm_calls()),
+		int(C.moe_test_get_prefill_last_n_layers()), int(C.moe_test_get_prefill_last_n_ring())
 }

@@ -1032,10 +1032,16 @@ struct ggml_backend_cuda_context {
     int64_t k80_fill_period_us = 0;     // time between its last two
 
     // Dedicated non-blocking copy stream and completion event for overlapping #780/#787
-    // MoE expert H2D misses with SharedMLP/dense FFN compute on stream(device, 0).
+    // MoE expert H2D misses with SharedMLP/dense FFN compute on stream(device, 0), plus
+    // double-buffered ring events for #802 GPU-streamed MoE prefill reusing the idle slab.
     cudaStream_t moe_copy_stream = nullptr;
     cudaEvent_t  moe_copy_done   = nullptr;
     const struct ggml_tensor * moe_pending_slot_map = nullptr;
+    cudaEvent_t  moe_ring_ready[2] = { nullptr, nullptr };
+    cudaEvent_t  moe_ring_free[2]  = { nullptr, nullptr };
+    const void * moe_prefill_layers = nullptr;
+    int          moe_prefill_n_layers = 0;
+    int          moe_prefill_n_ring = 0;
 
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = { { nullptr } };
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};

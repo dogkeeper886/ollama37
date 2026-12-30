@@ -349,3 +349,147 @@ func TestMoECacheCopyStreamHooks(t *testing.T) {
 			setCalls, recCalls, copyTransfers, setCalls2, recCalls2, copyTransfers2)
 	}
 }
+
+func TestMoECachePrefillRingSlots(t *testing.T) {
+	const layer = 465 << 20 // 465 MiB
+	cases := []struct {
+		bank, layer uint64
+		want        int
+	}{
+		{0, layer, 0},
+		{layer, 0, 0},
+		{layer - 1, layer, 0},
+		{layer, layer, 1},
+		{2*layer - 1, layer, 1},
+		{2 * layer, layer, 2},
+		{10 * layer, layer, 2},
+	}
+	for _, tc := range cases {
+		if got := prefillRingSlots(tc.bank, tc.layer); got != tc.want {
+			t.Errorf("prefillRingSlots(%d, %d) = %d, want %d", tc.bank, tc.layer, got, tc.want)
+		}
+	}
+}
+
+func TestMoECachePrefillStagingAndInvalidation(t *testing.T) {
+	const (
+		dIn      = 32
+		dOut     = 16
+		nExperts = 8
+		nSlots   = 4
+		topK     = 2
+		nTok     = 3
+	)
+
+	rng := rand.New(rand.NewPCG(802, 1))
+	randFloats := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = (rng.Float32()*2 - 1) * 0.5
+		}
+		return out
+	}
+
+	wCtx := setup(t)
+	b := wCtx.(*Context).b
+	w := wCtx.FromFloats(randFloats(dIn*dOut*nExperts), dIn, dOut, nExperts).(*Tensor)
+
+	cache, err := newMoECacheForTest(b, []*Tensor{w}, nSlots)
+	if err != nil {
+		t.Fatalf("newMoECacheForTest: %v", err)
+	}
+	defer cache.close()
+
+	// Install a test prefill plan hook and wire prefillStage = w.t (simulating the
+	// staged GPU alias tensor on CPU backend) so we verify arm -> compute -> disarm -> invalidate.
+	if devIdx := cache.installPrefillHookForTest(2, 1); devIdx < 0 {
+		t.Fatal("installPrefillHookForTest failed")
+	}
+	bind := cache.byTensor[w.t]
+	bind.prefillStage = w.t
+	cache.byTensor[w.t] = bind
+
+	// 1. Warm decode LRU with experts [0, 2] -> cached in slots 0, 1.
+	xDec := randFloats(dIn)
+	logitsDec := make([]float32, nExperts)
+	for i := range logitsDec {
+		logitsDec[i] = -10.0
+	}
+	logitsDec[0] = 10.0
+	logitsDec[2] = 9.0
+
+	b.moeCache = nil
+	refDec := b.NewContext().Input()
+	outRefDec := w.MulmatID(refDec, refDec.FromFloats(xDec, dIn, 1, 1), refDec.FromFloats(logitsDec, nExperts, 1).TopK(refDec, topK))
+	refDec.Forward(outRefDec).Compute(outRefDec)
+	wantDec := outRefDec.Floats()
+	refDec.Close()
+
+	b.moeCache = cache
+	cDec := b.NewContext().Input()
+	outCDec := w.MulmatID(cDec, cDec.FromFloats(xDec, dIn, 1, 1), cDec.FromFloats(logitsDec, nExperts, 1).TopK(cDec, topK))
+	cDec.Forward(outCDec).Compute(outCDec)
+	cDec.Close()
+
+	sm := cache.hostSlotMapForTest()
+	if sm[0] < 0 || sm[2] < 0 {
+		t.Fatalf("expected experts 0 and 2 cached before prefill, slot_map=%v", sm)
+	}
+	if arm, disarm, _, _ := cache.prefillHookStatsForTest(); arm != 0 || disarm != 0 {
+		t.Fatalf("decode should not arm prefill plan: arm=%d disarm=%d", arm, disarm)
+	}
+
+	// 2. Run prefill (ids.ne[1] == nTok > 1): must arm & disarm prefill plan, match reference,
+	// and invalidate the decode LRU table so post-prefill decode reloads cleanly.
+	xPre := randFloats(dIn * nTok)
+	logitsPre := make([]float32, nExperts*nTok)
+	for tok := range nTok {
+		for e := range nExperts {
+			logitsPre[tok*nExperts+e] = -10.0
+		}
+		logitsPre[tok*nExperts+(tok%nExperts)] = 10.0
+		logitsPre[tok*nExperts+((tok+4)%nExperts)] = 9.0
+	}
+
+	b.moeCache = nil
+	refPre := b.NewContext().Input()
+	outRefPre := w.MulmatID(refPre, refPre.FromFloats(xPre, dIn, 1, nTok), refPre.FromFloats(logitsPre, nExperts, nTok).TopK(refPre, topK))
+	refPre.Forward(outRefPre).Compute(outRefPre)
+	wantPre := outRefPre.Floats()
+	refPre.Close()
+
+	b.moeCache = cache
+	cPre := b.NewContext().Input()
+	outCPre := w.MulmatID(cPre, cPre.FromFloats(xPre, dIn, 1, nTok), cPre.FromFloats(logitsPre, nExperts, nTok).TopK(cPre, topK))
+	cPre.Forward(outCPre).Compute(outCPre)
+	gotPre := outCPre.Floats()
+	cPre.Close()
+
+	for i := range wantPre {
+		if diff := math.Abs(float64(gotPre[i] - wantPre[i])); diff > 1e-4 {
+			t.Fatalf("prefill elem %d: got %v, want %v (diff %v)", i, gotPre[i], wantPre[i], diff)
+		}
+	}
+	if arm, disarm, nLayers, nRing := cache.prefillHookStatsForTest(); arm != 1 || disarm != 1 || nLayers != 1 || nRing != 2 {
+		t.Fatalf("prefill hook stats = (arm=%d disarm=%d layers=%d ring=%d), want (1,1,1,2)", arm, disarm, nLayers, nRing)
+	}
+	for e, s := range cache.hostSlotMapForTest() {
+		if s != -1 {
+			t.Fatalf("expected LRU invalidated after prefill, expert %d still at slot %d", e, s)
+		}
+	}
+
+	// 3. Subsequent decode step on [0, 2] must reload cleanly and match reference.
+	cDec2 := b.NewContext().Input()
+	outCDec2 := w.MulmatID(cDec2, cDec2.FromFloats(xDec, dIn, 1, 1), cDec2.FromFloats(logitsDec, nExperts, 1).TopK(cDec2, topK))
+	cDec2.Forward(outCDec2).Compute(outCDec2)
+	gotDec2 := outCDec2.Floats()
+	cDec2.Close()
+	b.moeCache = nil
+
+	for i := range wantDec {
+		if diff := math.Abs(float64(gotDec2[i] - wantDec[i])); diff > 1e-4 {
+			t.Fatalf("post-prefill decode elem %d: got %v, want %v (diff %v)", i, gotDec2[i], wantDec[i], diff)
+		}
+	}
+}

@@ -742,6 +742,14 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     if (moe_copy_done != nullptr) {
         CUDA_CHECK(cudaEventDestroy(moe_copy_done));
     }
+    for (int r = 0; r < 2; ++r) {
+        if (moe_ring_ready[r] != nullptr) {
+            CUDA_CHECK(cudaEventDestroy(moe_ring_ready[r]));
+        }
+        if (moe_ring_free[r] != nullptr) {
+            CUDA_CHECK(cudaEventDestroy(moe_ring_free[r]));
+        }
+    }
     if (moe_copy_stream != nullptr) {
         CUDA_CHECK(cudaStreamDestroy(moe_copy_stream));
     }
@@ -3041,6 +3049,18 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
     CUDA_CHECK(cudaMemcpyAsync((char *)tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
 }
 
+struct ggml_cuda_moe_prefill_copy {
+    const ggml_tensor * stage_tensor;
+    const void *        host_data;
+    size_t              size;
+};
+
+struct ggml_cuda_moe_prefill_layer {
+    int ring_slot;
+    int n_copies;
+    ggml_cuda_moe_prefill_copy copies[4];
+};
+
 static void ggml_backend_cuda_ensure_moe_copy_stream(ggml_backend_cuda_context * cuda_ctx) {
     if (cuda_ctx->moe_copy_stream == nullptr) {
         ggml_cuda_set_device(cuda_ctx->device);
@@ -3050,6 +3070,33 @@ static void ggml_backend_cuda_ensure_moe_copy_stream(ggml_backend_cuda_context *
         ggml_cuda_set_device(cuda_ctx->device);
         CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_copy_done, cudaEventDisableTiming));
     }
+    for (int r = 0; r < 2; ++r) {
+        if (cuda_ctx->moe_ring_ready[r] == nullptr) {
+            ggml_cuda_set_device(cuda_ctx->device);
+            CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_ring_ready[r], cudaEventDisableTiming));
+        }
+        if (cuda_ctx->moe_ring_free[r] == nullptr) {
+            ggml_cuda_set_device(cuda_ctx->device);
+            CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_ring_free[r], cudaEventDisableTiming));
+        }
+    }
+}
+
+static void ggml_backend_cuda_moe_set_prefill_plan(ggml_backend_t backend, const void * layers, int n_layers, int n_ring) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    cuda_ctx->moe_prefill_layers = layers;
+    cuda_ctx->moe_prefill_n_layers = n_layers;
+    cuda_ctx->moe_prefill_n_ring = n_ring;
+}
+
+static void ggml_backend_cuda_moe_prefill_kick(ggml_backend_cuda_context * cuda_ctx, const ggml_cuda_moe_prefill_layer & layer) {
+    const int slot = layer.ring_slot;
+    CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->moe_copy_stream, cuda_ctx->moe_ring_free[slot], 0));
+    for (int m = 0; m < layer.n_copies; ++m) {
+        const auto & cp = layer.copies[m];
+        CUDA_CHECK(cudaMemcpyAsync(cp.stage_tensor->data, cp.host_data, cp.size, cudaMemcpyHostToDevice, cuda_ctx->moe_copy_stream));
+    }
+    CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_ring_ready[slot], cuda_ctx->moe_copy_stream));
 }
 
 static void ggml_backend_cuda_wait_moe_copy(ggml_backend_cuda_context * cuda_ctx) {
@@ -3697,11 +3744,73 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
         if (!use_cuda_graph || cuda_graph_update_required) {
             int64_t n_launch = 0;
 
+            // #802: optional GPU-streamed MoE prefill ring reusing the idle #780 slab.
+            const ggml_cuda_moe_prefill_layer * prefill_layers = nullptr;
+            int prefill_n_ring = 0;
+            std::vector<int> prefill_node_layer;
+            std::vector<int> prefill_layer_uses;
+            std::vector<int> prefill_layer_pos;
+            std::vector<bool> prefill_layer_waited;
+            std::vector<int> prefill_order;
+            if (!reserving_graph && cuda_ctx->moe_prefill_layers != nullptr && cuda_ctx->moe_prefill_n_layers > 0 && cuda_ctx->moe_prefill_n_ring > 0) {
+                prefill_layers = (const ggml_cuda_moe_prefill_layer *)cuda_ctx->moe_prefill_layers;
+                const int n_pl = cuda_ctx->moe_prefill_n_layers;
+                prefill_n_ring = cuda_ctx->moe_prefill_n_ring;
+                std::unordered_map<const ggml_tensor *, int> stage_map;
+                stage_map.reserve((size_t)n_pl * 4);
+                for (int l = 0; l < n_pl; ++l) {
+                    for (int m = 0; m < prefill_layers[l].n_copies; ++m) {
+                        stage_map[prefill_layers[l].copies[m].stage_tensor] = l;
+                    }
+                }
+                prefill_node_layer.assign(cgraph->n_nodes, -1);
+                prefill_layer_uses.assign(n_pl, 0);
+                prefill_layer_pos.assign(n_pl, -1);
+                prefill_layer_waited.assign(n_pl, false);
+                for (int i = 0; i < cgraph->n_nodes; ++i) {
+                    ggml_tensor * n = cgraph->nodes[i];
+                    if (n->op == GGML_OP_MUL_MAT_ID && n->src[0] != nullptr) {
+                        auto it = stage_map.find(n->src[0]);
+                        if (it != stage_map.end()) {
+                            const int l = it->second;
+                            prefill_node_layer[i] = l;
+                            if (prefill_layer_pos[l] < 0) {
+                                prefill_layer_pos[l] = (int)prefill_order.size();
+                                prefill_order.push_back(l);
+                            }
+                            prefill_layer_uses[l]++;
+                        }
+                    }
+                }
+                if (!prefill_order.empty()) {
+                    ggml_cuda_set_device(cuda_ctx->device);
+                    ggml_backend_cuda_ensure_moe_copy_stream(cuda_ctx);
+                    for (int r = 0; r < prefill_n_ring; ++r) {
+                        CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_ring_free[r], cuda_ctx->stream()));
+                    }
+                    ggml_backend_cuda_moe_prefill_kick(cuda_ctx, prefill_layers[prefill_order[0]]);
+                }
+            }
+
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
 
                 if (cuda_ctx->moe_pending_slot_map != nullptr && node->op == GGML_OP_GET_ROWS && node->src[0] == cuda_ctx->moe_pending_slot_map) {
                     ggml_backend_cuda_wait_moe_copy(cuda_ctx);
+                }
+
+                const int prefill_l = (!prefill_order.empty()) ? prefill_node_layer[i] : -1;
+                if (prefill_l >= 0 && !prefill_layer_waited[prefill_l]) {
+                    prefill_layer_waited[prefill_l] = true;
+                    const int slot = prefill_layers[prefill_l].ring_slot;
+                    CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_ring_ready[slot], 0));
+                    const int next_pos = prefill_layer_pos[prefill_l] + 1;
+                    if (prefill_n_ring >= 2 && next_pos < (int)prefill_order.size()) {
+                        const auto & next_layer = prefill_layers[prefill_order[next_pos]];
+                        if (next_layer.ring_slot != slot) {
+                            ggml_backend_cuda_moe_prefill_kick(cuda_ctx, next_layer);
+                        }
+                    }
                 }
 
                 if (ggml_is_empty(node) || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_VIEW || node->op == GGML_OP_PERMUTE || node->op == GGML_OP_NONE) {
@@ -3911,6 +4020,18 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
                 }
                 GGML_ASSERT(ok);
+
+                if (prefill_l >= 0 && --prefill_layer_uses[prefill_l] == 0) {
+                    const int slot = prefill_layers[prefill_l].ring_slot;
+                    CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_ring_free[slot], cuda_ctx->stream()));
+                    const int next_pos = prefill_layer_pos[prefill_l] + 1;
+                    if (next_pos < (int)prefill_order.size()) {
+                        const auto & next_layer = prefill_layers[prefill_order[next_pos]];
+                        if (!(prefill_n_ring >= 2 && next_layer.ring_slot != slot)) {
+                            ggml_backend_cuda_moe_prefill_kick(cuda_ctx, next_layer);
+                        }
+                    }
+                }
             }
             if (use_cuda_graph) {
                 cuda_ctx->cuda_graph->n_launch = n_launch;
@@ -4877,6 +4998,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_moe_copy_record") == 0) {
         return (void *)ggml_backend_cuda_moe_copy_record;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_set_prefill_plan") == 0) {
+        return (void *)ggml_backend_cuda_moe_set_prefill_plan;
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;

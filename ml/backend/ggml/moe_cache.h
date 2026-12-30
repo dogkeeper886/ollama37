@@ -13,6 +13,7 @@ extern "C" {
 
 #define MOE_CACHE_MAX_TENSORS 4
 #define MOE_CACHE_MAX_TOPK    64
+#define MOE_CACHE_MAX_DEVS    16
 
 typedef void (*moe_cache_set_tensor_async_fn)(
     ggml_backend_t       backend,
@@ -24,6 +25,34 @@ typedef void (*moe_cache_set_tensor_async_fn)(
 typedef void (*moe_cache_copy_record_fn)(
     ggml_backend_t             backend,
     const struct ggml_tensor * slot_map);
+
+typedef void (*moe_cache_set_prefill_plan_fn)(
+    ggml_backend_t backend,
+    const void *   layers,
+    int            n_layers,
+    int            n_ring);
+
+// ABI-compatible with ggml_cuda_moe_prefill_copy / ggml_cuda_moe_prefill_layer in ggml-cuda.cu (#802).
+typedef struct {
+    const struct ggml_tensor * stage_tensor;
+    const void *               host_data;
+    size_t                     size;
+} moe_cache_prefill_copy_t;
+
+typedef struct {
+    int                      ring_slot;
+    int                      n_copies;
+    moe_cache_prefill_copy_t copies[MOE_CACHE_MAX_TENSORS];
+} moe_cache_prefill_layer_t;
+
+typedef struct {
+    ggml_backend_t                backend;
+    moe_cache_set_prefill_plan_fn set_plan;
+    int                           n_ring;
+    int                           n_layers;
+    moe_cache_prefill_layer_t *   layers;
+    uint64_t                      bytes_per_graph;
+} moe_cache_prefill_dev_t;
 
 typedef struct {
     struct ggml_tensor * host;       // 3D source weight tensor in host RAM [ne0, ne1, n_experts]
@@ -50,13 +79,17 @@ typedef struct {
 } moe_cache_layer_t;
 
 typedef struct {
-    int                 n_layers;
-    moe_cache_layer_t * layers;
-    uint64_t            hits;
-    uint64_t            misses;
-    uint64_t            h2d_bytes;
-    uint64_t            eval_calls;
-    uint64_t            copy_stream_transfers;
+    int                     n_layers;
+    moe_cache_layer_t *     layers;
+    int                     n_prefill_devs;
+    moe_cache_prefill_dev_t prefill_devs[MOE_CACHE_MAX_DEVS];
+    uint64_t                hits;
+    uint64_t                misses;
+    uint64_t                h2d_bytes;
+    uint64_t                eval_calls;
+    uint64_t                copy_stream_transfers;
+    uint64_t                prefill_graphs;
+    uint64_t                prefill_h2d_bytes;
 } moe_cache_t;
 
 moe_cache_t * moe_cache_new(int n_layers);
@@ -84,6 +117,29 @@ void moe_cache_set_copy_hooks(
     int                           slot_idx,
     moe_cache_set_tensor_async_fn set_fn,
     moe_cache_copy_record_fn      record_fn);
+
+// #802: prefill streaming ring management (reusing the idle decode slab buffer).
+bool moe_cache_backend_supports_prefill(ggml_backend_t backend);
+int  moe_cache_add_prefill_dev(
+    moe_cache_t *                 cache,
+    ggml_backend_t                backend,
+    int                           n_ring,
+    int                           n_layers,
+    moe_cache_set_prefill_plan_fn override_fn);
+bool moe_cache_set_prefill_layer(
+    moe_cache_t *              cache,
+    int                        dev_idx,
+    int                        layer_ord,
+    int                        ring_slot);
+bool moe_cache_add_prefill_copy(
+    moe_cache_t *              cache,
+    int                        dev_idx,
+    int                        layer_ord,
+    const struct ggml_tensor * stage_tensor,
+    const void *               host_data,
+    size_t                     size);
+void moe_cache_arm_prefill(moe_cache_t * cache, bool enable);
+void moe_cache_invalidate_all(moe_cache_t * cache);
 
 // Pure LRU step on a single layer (also called directly by CGo unit tests).
 // When do_transfer is true, issues ggml_backend_tensor_set_async for missing experts

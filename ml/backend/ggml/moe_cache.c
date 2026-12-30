@@ -35,6 +35,9 @@ void moe_cache_free(moe_cache_t * cache) {
         }
         free(cache->layers);
     }
+    for (int d = 0; d < cache->n_prefill_devs; d++) {
+        free(cache->prefill_devs[d].layers);
+    }
     free(cache);
 }
 
@@ -145,6 +148,139 @@ void moe_cache_set_copy_hooks(
     }
     cache->layers[slot_idx].copy_set_async = set_fn;
     cache->layers[slot_idx].copy_record = record_fn;
+}
+
+static moe_cache_set_prefill_plan_fn moe_cache_lookup_prefill_proc(ggml_backend_t backend) {
+    if (backend == NULL) {
+        return NULL;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
+    if (reg == NULL) {
+        return NULL;
+    }
+    return (moe_cache_set_prefill_plan_fn)
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_moe_set_prefill_plan");
+}
+
+bool moe_cache_backend_supports_prefill(ggml_backend_t backend) {
+    return moe_cache_lookup_prefill_proc(backend) != NULL;
+}
+
+int moe_cache_add_prefill_dev(
+    moe_cache_t *                 cache,
+    ggml_backend_t                backend,
+    int                           n_ring,
+    int                           n_layers,
+    moe_cache_set_prefill_plan_fn override_fn) {
+    if (!cache || n_ring <= 0 || n_ring > 2 || n_layers <= 0 || cache->n_prefill_devs >= MOE_CACHE_MAX_DEVS) {
+        return -1;
+    }
+    moe_cache_set_prefill_plan_fn fn = override_fn ? override_fn : moe_cache_lookup_prefill_proc(backend);
+    if (!fn) {
+        return -1;
+    }
+    moe_cache_prefill_layer_t * layers = (moe_cache_prefill_layer_t *) calloc((size_t) n_layers, sizeof(moe_cache_prefill_layer_t));
+    if (!layers) {
+        return -1;
+    }
+    int idx = cache->n_prefill_devs++;
+    moe_cache_prefill_dev_t * pd = &cache->prefill_devs[idx];
+    pd->backend = backend;
+    pd->set_plan = fn;
+    pd->n_ring = n_ring;
+    pd->n_layers = n_layers;
+    pd->layers = layers;
+    pd->bytes_per_graph = 0;
+    return idx;
+}
+
+bool moe_cache_set_prefill_layer(
+    moe_cache_t * cache,
+    int           dev_idx,
+    int           layer_ord,
+    int           ring_slot) {
+    if (!cache || dev_idx < 0 || dev_idx >= cache->n_prefill_devs) {
+        return false;
+    }
+    moe_cache_prefill_dev_t * pd = &cache->prefill_devs[dev_idx];
+    if (layer_ord < 0 || layer_ord >= pd->n_layers || ring_slot < 0 || ring_slot >= pd->n_ring) {
+        return false;
+    }
+    pd->layers[layer_ord].ring_slot = ring_slot;
+    pd->layers[layer_ord].n_copies = 0;
+    return true;
+}
+
+bool moe_cache_add_prefill_copy(
+    moe_cache_t *              cache,
+    int                        dev_idx,
+    int                        layer_ord,
+    const struct ggml_tensor * stage_tensor,
+    const void *               host_data,
+    size_t                     size) {
+    if (!cache || dev_idx < 0 || dev_idx >= cache->n_prefill_devs || !stage_tensor || !host_data || size == 0) {
+        return false;
+    }
+    moe_cache_prefill_dev_t * pd = &cache->prefill_devs[dev_idx];
+    if (layer_ord < 0 || layer_ord >= pd->n_layers) {
+        return false;
+    }
+    moe_cache_prefill_layer_t * pl = &pd->layers[layer_ord];
+    if (pl->n_copies >= MOE_CACHE_MAX_TENSORS) {
+        return false;
+    }
+    moe_cache_prefill_copy_t * cp = &pl->copies[pl->n_copies++];
+    cp->stage_tensor = stage_tensor;
+    cp->host_data = host_data;
+    cp->size = size;
+    pd->bytes_per_graph += (uint64_t) size;
+    return true;
+}
+
+void moe_cache_arm_prefill(moe_cache_t * cache, bool enable) {
+    if (!cache) {
+        return;
+    }
+    for (int d = 0; d < cache->n_prefill_devs; d++) {
+        moe_cache_prefill_dev_t * pd = &cache->prefill_devs[d];
+        if (!pd->set_plan) {
+            continue;
+        }
+        if (enable) {
+            pd->set_plan(pd->backend, pd->layers, pd->n_layers, pd->n_ring);
+            cache->prefill_h2d_bytes += pd->bytes_per_graph;
+        } else {
+            pd->set_plan(pd->backend, NULL, 0, 0);
+        }
+    }
+    if (enable && cache->n_prefill_devs > 0) {
+        cache->prefill_graphs++;
+    }
+}
+
+void moe_cache_invalidate_all(moe_cache_t * cache) {
+    if (!cache || !cache->layers) {
+        return;
+    }
+    for (int i = 0; i < cache->n_layers; i++) {
+        moe_cache_layer_t * l = &cache->layers[i];
+        if (l->host_slot_map) {
+            for (int e = 0; e < l->n_experts; e++) {
+                l->host_slot_map[e] = -1;
+            }
+        }
+        if (l->slot_to_exp) {
+            for (int s = 0; s < l->n_slots; s++) {
+                l->slot_to_exp[s] = -1;
+            }
+        }
+        if (l->slot_tick) {
+            memset(l->slot_tick, 0, (size_t) l->n_slots * sizeof(uint64_t));
+        }
+        l->tick = 0;
+        l->slot_map_dirty = true;
+    }
 }
 
 bool moe_cache_step_layer_ids(
