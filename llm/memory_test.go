@@ -132,3 +132,115 @@ func TestEstimateGPULayers(t *testing.T) {
 		})
 	}
 }
+
+func TestPickBestFitByLibraryHeterogeneous(t *testing.T) {
+	t.Setenv("OLLAMA_KV_CACHE_TYPE", "")
+	t.Setenv("OLLAMA_CONTEXT_LENGTH", "2048")
+	t.Setenv("OLLAMA_GRAPH_SAFETY_MULTIPLIER", "1")
+	t.Setenv("OLLAMA_SCHED_SPREAD", "0")
+
+	f, err := os.CreateTemp(t.TempDir(), "hetero-*.gguf")
+	require.NoError(t, err)
+	defer f.Close()
+
+	// 8 layers; each layer has a ~512 MiB weight tensor so the model needs ~4.5 GiB total.
+	const layers = 8
+	tensors := make([]*ggml.Tensor, 0, layers+1)
+	for i := range layers {
+		tensors = append(tensors, &ggml.Tensor{
+			Name:     fmt.Sprintf("blk.%d.attn.weight", i),
+			Kind:     uint32(0), // F32
+			Offset:   uint64(i) * 32,
+			Shape:    []uint64{134217728, 1, 1, 1}, // 512 MiB
+			WriterTo: bytes.NewReader(make([]byte, 32)),
+		})
+	}
+	tensors = append(tensors, &ggml.Tensor{
+		Name:     "output.weight",
+		Kind:     uint32(0),
+		Offset:   uint64(layers) * 32,
+		Shape:    []uint64{1, 1, 1, 1},
+		WriterTo: bytes.NewReader(make([]byte, 32)),
+	})
+	err = ggml.WriteGGUF(f, ggml.KV{
+		"general.architecture":          "llama",
+		"llama.context_length":          uint32(2048),
+		"llama.embedding_length":        uint32(4096),
+		"llama.block_count":             uint32(layers),
+		"llama.attention.head_count":    uint32(32),
+		"llama.attention.head_count_kv": uint32(8),
+		"tokenizer.ggml.tokens":         []string{" "},
+		"tokenizer.ggml.scores":         []float32{0},
+		"tokenizer.ggml.token_type":     []int32{0},
+	}, tensors)
+	require.NoError(t, err)
+
+	model, err := LoadModel(f.Name(), 0)
+	require.NoError(t, err)
+	opts := api.DefaultOptions()
+
+	makeGPU := func(id string, major, minor int, freeMiB uint64) ml.DeviceInfo {
+		return ml.DeviceInfo{
+			DeviceID:     ml.DeviceID{Library: "CUDA", ID: id},
+			ComputeMajor: major,
+			ComputeMinor: minor,
+			TotalMemory:  freeMiB * format.MebiByte,
+			FreeMemory:   freeMiB * format.MebiByte,
+		}
+	}
+
+	t.Run("mixed sm61 and 2x sm37 single-GPU fit prefers faster sm61 despite lower VRAM", func(t *testing.T) {
+		// K80 dies report 11441 MiB free vs 1080 Ti 11170 MiB; legacy runner must still pick sm61 (#792).
+		gpus := []ml.DeviceInfo{
+			makeGPU("k80-0", 3, 7, 11441),
+			makeGPU("k80-1", 3, 7, 11441),
+			makeGPU("1080ti", 6, 1, 11170),
+		}
+		got := pickBestFullFitByLibrary(model, f.Name(), nil, nil, opts, gpus, 1)
+		require.Len(t, got, 1)
+		assert.Equal(t, "1080ti", got[0].ID)
+	})
+
+	t.Run("mixed fast small GPU falls back to single larger slower GPU before splitting", func(t *testing.T) {
+		gpus := []ml.DeviceInfo{
+			makeGPU("fast-small", 6, 1, 2048),
+			makeGPU("k80-0", 3, 7, 11441),
+		}
+		got := pickBestFullFitByLibrary(model, f.Name(), nil, nil, opts, gpus, 1)
+		require.Len(t, got, 1)
+		assert.Equal(t, "k80-0", got[0].ID)
+	})
+
+	t.Run("mixed multi-GPU spillover orders faster GPU first", func(t *testing.T) {
+		gpus := []ml.DeviceInfo{
+			makeGPU("k80-0", 3, 7, 4200),
+			makeGPU("k80-1", 3, 7, 4200),
+			makeGPU("1080ti", 6, 1, 4000),
+		}
+		got := pickBestFullFitByLibrary(model, f.Name(), nil, nil, opts, gpus, 1)
+		require.Len(t, got, 2)
+		assert.Equal(t, "1080ti", got[0].ID)
+		assert.Equal(t, "k80-0", got[1].ID)
+	})
+
+	t.Run("partial fit orders faster GPU first", func(t *testing.T) {
+		gpus := []ml.DeviceInfo{
+			makeGPU("k80-0", 3, 7, 2500),
+			makeGPU("1080ti", 6, 1, 2200),
+		}
+		got := pickBestPartialFitByLibrary(model, nil, nil, opts, gpus, 1)
+		require.Len(t, got, 2)
+		assert.Equal(t, "1080ti", got[0].ID)
+		assert.Equal(t, "k80-0", got[1].ID)
+	})
+
+	t.Run("homogeneous 2x sm37 remains ordered by descending free VRAM", func(t *testing.T) {
+		gpus := []ml.DeviceInfo{
+			makeGPU("k80-0", 3, 7, 10800),
+			makeGPU("k80-1", 3, 7, 11441),
+		}
+		got := pickBestFullFitByLibrary(model, f.Name(), nil, nil, opts, gpus, 1)
+		require.Len(t, got, 1)
+		assert.Equal(t, "k80-1", got[0].ID)
+	})
+}
