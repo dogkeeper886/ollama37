@@ -1653,6 +1653,7 @@ func (s *Server) load(w http.ResponseWriter, r *http.Request) {
 			ProjectorPath:    req.ProjectorPath,
 			DraftPath:        req.DraftPath,
 			HostExpertLayers: req.HostExpertLayers,
+			ExpertCache:      req.ExpertCache,
 		}
 
 		s.batchSize = req.BatchSize

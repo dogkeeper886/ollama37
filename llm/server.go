@@ -618,6 +618,7 @@ type LoadRequest struct {
 	NumThreads     int
 	GPULayers        ml.GPULayersList
 	HostExpertLayers []int
+	ExpertCache      []ml.GPUExpertCache
 	MultiUserCache   bool
 
 	// Legacy fields - not used with the Ollama engine
@@ -844,7 +845,7 @@ func (s *ollamaServer) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus 
 	pastAllocations := make(map[uint64]struct{})
 	var backoff float32
 
-	gpuLayers, hostExpertLayers, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, nil)
+	gpuLayers, hostExpertLayers, expertCache, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -857,11 +858,12 @@ func (s *ollamaServer) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus 
 
 nextOperation:
 	for operation := LoadOperationFit; operation < LoadOperationCommit; operation++ {
-		slog.Info("starting memory allocation phase", "operation", operation.String(), "layers", gpuLayers, "host_expert_layers", len(hostExpertLayers))
+		slog.Info("starting memory allocation phase", "operation", operation.String(), "layers", gpuLayers, "host_expert_layers", len(hostExpertLayers), "expert_cache_gpus", len(expertCache))
 	nextLoad:
 		for {
 			s.loadRequest.GPULayers = gpuLayers
 			s.loadRequest.HostExpertLayers = hostExpertLayers
+			s.loadRequest.ExpertCache = expertCache
 			resp, err := s.initModel(ctx, s.loadRequest, operation)
 			if err != nil {
 				return nil, err
@@ -870,16 +872,16 @@ nextOperation:
 			resp.Memory.Log(slog.LevelDebug)
 			slog.Debug("memory", "success", resp.Success, "required", resp.Memory)
 
-			pastAllocations[layoutHash(gpuLayers, hostExpertLayers)] = struct{}{}
+			pastAllocations[layoutHash(gpuLayers, hostExpertLayers, expertCache)] = struct{}{}
 			s.mem = &resp.Memory
 
 			for {
-				newGPULayers, newHostExperts, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, hostExpertLayers)
+				newGPULayers, newHostExperts, newExpertCache, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, hostExpertLayers)
 				if err != nil {
 					return nil, err
 				}
 
-				slog.Debug("new layout created", "layers", newGPULayers, "host_expert_layers", len(newHostExperts))
+				slog.Debug("new layout created", "layers", newGPULayers, "host_expert_layers", len(newHostExperts), "expert_cache_gpus", len(newExpertCache))
 
 				// Auto-enabled MTP drafting regresses on MoE models whose routed experts spill to
 				// host RAM (verifying 4 tokens activates ~3x as many distinct experts per layer in
@@ -892,20 +894,25 @@ nextOperation:
 					clear(pastAllocations)
 					gpuLayers = newGPULayers
 					hostExpertLayers = newHostExperts
+					expertCache = newExpertCache
 					continue nextLoad
 				}
 
 				// We get additional memory information over time, which will reduce the number of
 				// layers that can fit, so fewer GPU layers (or more MoE expert layers moved to host
-				// RAM at the same GPU layer count) is strictly tighter.
+				// RAM, or a smaller expert cache slab at the same layer count) is strictly tighter.
 				tighter := newGPULayers.Sum() < gpuLayers.Sum() ||
-					(newGPULayers.Sum() == gpuLayers.Sum() && len(newHostExperts) >= len(hostExpertLayers))
-				if _, ok := pastAllocations[layoutHash(newGPULayers, newHostExperts)]; !ok && tighter {
+					(newGPULayers.Sum() == gpuLayers.Sum() && len(newHostExperts) > len(hostExpertLayers)) ||
+					(newGPULayers.Sum() == gpuLayers.Sum() && len(newHostExperts) == len(hostExpertLayers) && totalExpertCacheBytes(newExpertCache) <= totalExpertCacheBytes(expertCache))
+				if _, ok := pastAllocations[layoutHash(newGPULayers, newHostExperts, newExpertCache)]; !ok && tighter {
 					slog.Info("adjusting layer allocation for better fit",
 						"old_layers", gpuLayers.Sum(), "new_layers", newGPULayers.Sum(),
-						"old_host_experts", len(hostExpertLayers), "new_host_experts", len(newHostExperts))
+						"old_host_experts", len(hostExpertLayers), "new_host_experts", len(newHostExperts),
+						"old_cache", format.HumanBytes2(totalExpertCacheBytes(expertCache)),
+						"new_cache", format.HumanBytes2(totalExpertCacheBytes(newExpertCache)))
 					gpuLayers = newGPULayers
 					hostExpertLayers = newHostExperts
+					expertCache = newExpertCache
 					continue nextLoad
 				}
 
@@ -926,7 +933,7 @@ nextOperation:
 						slog.Debug("exploring intermediate layers", "layer", i)
 
 						s.options.NumGPU = i
-						newGPULayers, newHostExperts, err = s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, hostExpertLayers)
+						newGPULayers, newHostExperts, newExpertCache, err = s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, hostExpertLayers)
 						s.options.NumGPU = -1
 						if err != nil {
 							return nil, err
@@ -935,6 +942,7 @@ nextOperation:
 
 						s.loadRequest.GPULayers = newGPULayers
 						s.loadRequest.HostExpertLayers = newHostExperts
+						s.loadRequest.ExpertCache = newExpertCache
 						resp, err = s.initModel(ctx, s.loadRequest, operation)
 						if err != nil {
 							return nil, err
@@ -944,7 +952,7 @@ nextOperation:
 						slog.Debug("memory", "success", resp.Success, "required", resp.Memory)
 
 						if resp.Success {
-							verifyGPULayers, _, err := s.createLayout(systemInfo, gpus, &resp.Memory, requireFull, backoff, newHostExperts)
+							verifyGPULayers, _, _, err := s.createLayout(systemInfo, gpus, &resp.Memory, requireFull, backoff, newHostExperts)
 							if err != nil {
 								return nil, err
 							}
@@ -954,6 +962,7 @@ nextOperation:
 							if newGPULayers.Sum() <= verifyGPULayers.Sum() {
 								gpuLayers = newGPULayers
 								hostExpertLayers = newHostExperts
+								expertCache = newExpertCache
 
 								// Since we are going backwards (increasing the number of layers), ensure that
 								// we can come back down if needed
@@ -993,7 +1002,8 @@ nextOperation:
 
 	s.loadRequest.GPULayers = gpuLayers
 	s.loadRequest.HostExpertLayers = hostExpertLayers
-	slog.Info("loading model weights into memory", "operation", "commit", "layers", gpuLayers, "host_expert_layers", len(hostExpertLayers))
+	s.loadRequest.ExpertCache = expertCache
+	slog.Info("loading model weights into memory", "operation", "commit", "layers", gpuLayers, "host_expert_layers", len(hostExpertLayers), "expert_cache", format.HumanBytes2(totalExpertCacheBytes(expertCache)))
 	resp, err := s.initModel(ctx, s.loadRequest, LoadOperationCommit)
 	if err != nil {
 		return nil, err
@@ -1028,10 +1038,22 @@ func uniqueDeviceIDs(gpuLayers ml.GPULayersList) []ml.DeviceID {
 	return devices
 }
 
-func layoutHash(gpuLayers ml.GPULayersList, hostExpertLayers []int) uint64 {
+func totalExpertCacheBytes(caches []ml.GPUExpertCache) uint64 {
+	var sum uint64
+	for _, c := range caches {
+		sum += c.Bytes
+	}
+	return sum
+}
+
+func layoutHash(gpuLayers ml.GPULayersList, hostExpertLayers []int, expertCache []ml.GPUExpertCache) uint64 {
 	h := gpuLayers.Hash()
 	for _, l := range hostExpertLayers {
 		h ^= uint64(l+1)*0x9e3779b97f4a7c15 + (h << 6) + (h >> 2)
+	}
+	for _, c := range expertCache {
+		// Quantize to 16 MiB buckets in the hash so tiny jitter doesn't cause extra passes.
+		h ^= (c.Bytes>>24 + 1)*0xbf58476d1ce4e5b9 + (h << 6) + (h >> 2)
 	}
 	return h
 }
@@ -1040,27 +1062,28 @@ func layoutHash(gpuLayers ml.GPULayersList, hostExpertLayers []int) uint64 {
 // It does this by:
 // - Calculating how much space each layer requires
 // - Calculating how much space each GPU has available for layers, based on free memory and space occupied by the graph
-// - Assigning layers (and, for MoE models that exceed VRAM, selectively offloading routed experts to host RAM)
+// - Assigning layers (and, for MoE models that exceed VRAM, selectively offloading routed experts to host RAM,
+//   optionally reserving remaining GPU VRAM for the dynamic per-expert LRU cache slab #780)
 // - Ensuring that we don't exceed limits, such as requirements about partial offloading or system memory
-func (s *ollamaServer) createLayout(systemInfo ml.SystemInfo, systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, error) {
+func (s *ollamaServer) createLayout(systemInfo ml.SystemInfo, systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, []ml.GPUExpertCache, error) {
 	if memory == nil {
 		memory = &ml.BackendMemory{CPU: ml.DeviceMemory{
 			Weights: make([]uint64, s.totalLayers),
 			Cache:   make([]uint64, s.totalLayers),
 		}}
 	}
-	gpuLayers, hostExperts, fullLayers, baseLayers, err := s.buildLayout(systemGPUs, memory, requireFull, backoff, prevHostExperts)
+	gpuLayers, hostExperts, expertCache, fullLayers, baseLayers, err := s.buildLayout(systemGPUs, memory, requireFull, backoff, prevHostExperts)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	err = s.verifyLayout(systemInfo, memory, requireFull, gpuLayers, hostExperts, prevHostExperts, fullLayers, baseLayers)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return gpuLayers, hostExperts, nil
+	return gpuLayers, hostExperts, expertCache, nil
 }
 
-func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, []uint64, []uint64, error) {
+func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.BackendMemory, requireFull bool, backoff float32, prevHostExperts []int) (ml.GPULayersList, []int, []ml.GPUExpertCache, []uint64, []uint64, error) {
 	gpus := append(make([]ml.DeviceInfo, 0, len(systemGPUs)), systemGPUs...)
 	sort.Sort(sort.Reverse(ml.BySchedulingPreference(gpus)))
 
@@ -1116,6 +1139,8 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 
 	gpuLayers := ml.GPULayersList{}
 	var hostExperts []int
+	var expertCache []ml.GPUExpertCache
+	moeCacheOn, moeCacheMaxMiB := envconfig.MoeCache()
 	for _, gl := range ml.ByLibrary(gpus) {
 		lastUsedGPU := 0
 		for i := range gl {
@@ -1164,6 +1189,7 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 
 		libraryGpuLayers := assignLayers(fullLayers, gl, requireFull, s.options.NumGPU, lastUsedGPU, s.moe, true)
 		var libraryHostExperts []int
+		var libraryExpertCache []ml.GPUExpertCache
 
 		// Selective MoE expert offload (#753): when an MoE model overflows VRAM under automatic
 		// placement, keep attention, KV cache, norms, shared FFN, and output on the GPU and spill
@@ -1172,6 +1198,9 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 		// GPU with free VRAM rather than letting assignLayers stop at the first die that holds
 		// baseLayers alone (#779). Order GPUs slowest-to-fastest so greedyFit places the top
 		// layers and output head on the fastest GPU while still spreading baseLayers evenly.
+		// When OLLAMA_MOE_CACHE is active (#780), GPUs whose own layers' experts overflow reserve
+		// their remaining VRAM as a dynamic per-expert LRU cache slab instead of statically pinning
+		// whole layers.
 		if libraryGpuLayers.Sum() < len(fullLayers) && s.moe && s.options.NumGPU < 0 && !requireFull && hasExperts {
 			spreadLastGPU := lastUsedGPU
 			for i := len(gl) - 1; i > spreadLastGPU; i-- {
@@ -1194,6 +1223,7 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 					remaining[g.DeviceID] = g.FreeMemory
 				}
 				layerOwner := make(map[int]ml.DeviceID, baseGpuLayers.Sum())
+				devExpertTotal := make(map[ml.DeviceID]uint64, len(gl))
 				for _, g := range baseGpuLayers {
 					for _, l := range g.Layers {
 						layerOwner[l] = g.DeviceID
@@ -1202,14 +1232,81 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 						} else {
 							remaining[g.DeviceID] = 0
 						}
+						if l < len(memory.ExpertWeights) {
+							devExpertTotal[g.DeviceID] += memory.ExpertWeights[l]
+						}
 					}
 				}
+
+				const (
+					moeCacheSafetyMargin = 128 * format.MebiByte
+					moeCacheMinBytes     = 256 * format.MebiByte
+				)
+				cachedGPUs := make(map[ml.DeviceID]bool, len(gl))
+				staticKept := make(map[int]bool)
+				if moeCacheOn {
+					for _, g := range baseGpuLayers {
+						expTot := devExpertTotal[g.DeviceID]
+						rem := remaining[g.DeviceID]
+						// Only activate dynamic cache on a GPU whose owned MoE experts actually overflow.
+						if expTot == 0 || rem >= expTot || rem <= moeCacheSafetyMargin+moeCacheMinBytes {
+							continue
+						}
+						budget := rem - moeCacheSafetyMargin
+						spilled := expTot
+						if moeCacheMaxMiB == 0 {
+							// Hybrid static+dynamic retention: when free VRAM exceeds 50% of this GPU's
+							// MoE experts (e.g., 2-die rigs with modest overflow), keep top whole layers
+							// static on GPU for full-speed GPU prefill, zero eval_callback syncs, and less
+							// cold-start H2D, while preserving a >=50% dynamic slab for spilled layers.
+							for k := len(g.Layers) - 1; k >= 0; k-- {
+								l := g.Layers[k]
+								if l >= len(memory.ExpertWeights) || memory.ExpertWeights[l] == 0 {
+									continue
+								}
+								w := memory.ExpertWeights[l]
+								if budget <= w+moeCacheMinBytes || spilled <= w {
+									break
+								}
+								if 2*(budget-w) >= spilled-w {
+									staticKept[l] = true
+									budget -= w
+									spilled -= w
+								} else {
+									break
+								}
+							}
+						} else if budget > moeCacheMaxMiB*format.MebiByte {
+							budget = moeCacheMaxMiB * format.MebiByte
+						}
+						if budget > spilled {
+							budget = spilled
+						}
+						// Align down to 16 MiB so minor graph jitter doesn't churn layout passes.
+						budget &^= (16*format.MebiByte - 1)
+						if budget < moeCacheMinBytes {
+							continue
+						}
+						cachedGPUs[g.DeviceID] = true
+						libraryExpertCache = append(libraryExpertCache, ml.GPUExpertCache{
+							DeviceID: g.DeviceID,
+							Bytes:    budget,
+						})
+					}
+				}
+
 				for i := len(fullLayers) - 1; i >= 0; i-- {
 					if i >= len(memory.ExpertWeights) || memory.ExpertWeights[i] == 0 {
 						continue
 					}
 					owner, onGPU := layerOwner[i]
 					if !onGPU {
+						continue
+					}
+					if cachedGPUs[owner] {
+						if !staticKept[i] {
+							libraryHostExperts = append(libraryHostExperts, i)
+						}
 						continue
 					}
 					if remaining[owner] >= memory.ExpertWeights[i] {
@@ -1226,14 +1323,16 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 		if libraryGpuLayers.Sum() > gpuLayers.Sum() {
 			gpuLayers = libraryGpuLayers
 			hostExperts = libraryHostExperts
+			expertCache = libraryExpertCache
 		}
 		slog.Debug("buildLayout: library result",
 			"library", gl[0].Library,
 			"layers_placed", libraryGpuLayers.Sum(),
 			"host_expert_layers", len(libraryHostExperts),
+			"expert_cache", format.HumanBytes2(totalExpertCacheBytes(libraryExpertCache)),
 			"gpus_used", len(libraryGpuLayers))
 	}
-	return gpuLayers, hostExperts, fullLayers, baseLayers, nil
+	return gpuLayers, hostExperts, expertCache, fullLayers, baseLayers, nil
 }
 
 // verifyLayout ensures that we don't exceed limits, such as requirements about partial offloading or system memory

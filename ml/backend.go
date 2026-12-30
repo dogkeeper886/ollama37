@@ -88,6 +88,17 @@ type BackendParams struct {
 	// tensors stay in host RAM while attention, KV cache, norms, and shared FFN
 	// remain on the GPU (#753).
 	HostExpertLayers []int
+
+	// ExpertCache lists per-GPU VRAM budgets reserved for the dynamic MoE
+	// expert LRU cache slab (#780). Empty disables dynamic caching.
+	ExpertCache []GPUExpertCache
+}
+
+// GPUExpertCache specifies the VRAM budget (in bytes) for a GPU's dynamic MoE
+// expert LRU cache slab (#780).
+type GPUExpertCache struct {
+	DeviceID
+	Bytes uint64
 }
 
 var backends = make(map[string]func(string, BackendParams) (Backend, error))

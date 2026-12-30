@@ -326,3 +326,33 @@ func TestLogLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestMoeCache(t *testing.T) {
+	cases := []struct {
+		value       string
+		wantEnabled bool
+		wantMaxMiB  uint64
+	}{
+		{"", true, 0},
+		{"1", true, 0},
+		{"true", true, 0},
+		{"on", true, 0},
+		{"auto", true, 0},
+		{"0", false, 0},
+		{"false", false, 0},
+		{"off", false, 0},
+		{"no", false, 0},
+		{"4096", true, 4096},
+		{"bogus", true, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run("val="+tc.value, func(t *testing.T) {
+			t.Setenv("OLLAMA_MOE_CACHE", tc.value)
+			enabled, maxMiB := MoeCache()
+			if enabled != tc.wantEnabled || maxMiB != tc.wantMaxMiB {
+				t.Errorf("MoeCache(%q) = (%v, %d), want (%v, %d)", tc.value, enabled, maxMiB, tc.wantEnabled, tc.wantMaxMiB)
+			}
+		})
+	}
+}
