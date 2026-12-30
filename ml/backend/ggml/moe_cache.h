@@ -14,6 +14,17 @@ extern "C" {
 #define MOE_CACHE_MAX_TENSORS 4
 #define MOE_CACHE_MAX_TOPK    64
 
+typedef void (*moe_cache_set_tensor_async_fn)(
+    ggml_backend_t       backend,
+    struct ggml_tensor * tensor,
+    const void *         data,
+    size_t               offset,
+    size_t               size);
+
+typedef void (*moe_cache_copy_record_fn)(
+    ggml_backend_t             backend,
+    const struct ggml_tensor * slot_map);
+
 typedef struct {
     struct ggml_tensor * host;       // 3D source weight tensor in host RAM [ne0, ne1, n_experts]
     struct ggml_tensor * bank;       // 3D GPU cache slab tensor [ne0, ne1, n_slots]
@@ -24,8 +35,10 @@ typedef struct {
     int                  layer_idx;
     int                  n_experts;
     int                  n_slots;
-    ggml_backend_t       backend;         // GPU backend for ggml_backend_tensor_set_async
-    struct ggml_tensor * gpu_slot_map;    // GPU I32 tensor [1, n_experts]
+    ggml_backend_t                backend;         // GPU backend for ggml_backend_tensor_set_async
+    moe_cache_set_tensor_async_fn copy_set_async;  // optional dedicated copy-stream H2D proc (#787)
+    moe_cache_copy_record_fn      copy_record;     // optional copy-stream event record proc (#787)
+    struct ggml_tensor *          gpu_slot_map;    // GPU I32 tensor [1, n_experts]
     int32_t            * host_slot_map;   // CPU mirror [n_experts], -1 = absent
     int32_t            * slot_to_exp;     // [n_slots], -1 = empty
     uint64_t           * slot_tick;       // [n_slots], LRU timestamp
@@ -43,6 +56,7 @@ typedef struct {
     uint64_t            misses;
     uint64_t            h2d_bytes;
     uint64_t            eval_calls;
+    uint64_t            copy_stream_transfers;
 } moe_cache_t;
 
 moe_cache_t * moe_cache_new(int n_layers);
@@ -65,6 +79,11 @@ bool moe_cache_add_tensor(
 
 void moe_cache_reset_active(moe_cache_t * cache);
 void moe_cache_set_active_ids(moe_cache_t * cache, int slot_idx, struct ggml_tensor * ids);
+void moe_cache_set_copy_hooks(
+    moe_cache_t *                 cache,
+    int                           slot_idx,
+    moe_cache_set_tensor_async_fn set_fn,
+    moe_cache_copy_record_fn      record_fn);
 
 // Pure LRU step on a single layer (also called directly by CGo unit tests).
 // When do_transfer is true, issues ggml_backend_tensor_set_async for missing experts
@@ -84,7 +103,8 @@ void moe_cache_stats(
     uint64_t *          hits,
     uint64_t *          misses,
     uint64_t *          h2d_bytes,
-    uint64_t *          eval_calls);
+    uint64_t *          eval_calls,
+    uint64_t *          copy_stream_transfers);
 
 #ifdef __cplusplus
 }

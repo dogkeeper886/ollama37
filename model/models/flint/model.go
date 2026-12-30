@@ -119,6 +119,11 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 	// The routing ops enter the graph before the experts, in the order ggml fuses into one top-k MoE launch (#628).
 	ctx.Forward(routingWeights)
 
+	// Schedule the independent shared-expert MLP right after routing so #787 can overlap
+	// missed routed-expert H2D transfers on the CUDA copy stream with SharedExpert compute.
+	sharedOut := mlp.SharedExpert.Forward(ctx, hiddenStates, opts)
+	ctx.Forward(sharedOut)
+
 	hiddenStates3D := hiddenStates.Reshape(ctx, hiddenStates.Dim(0), 1, numTokens)
 	experts := mlp.Gate.Forward(ctx, hiddenStates3D, selectedExperts).SILU(ctx, mlp.Up.Forward(ctx, hiddenStates3D, selectedExperts))
 	experts = mlp.Down.Forward(ctx, experts, selectedExperts)
@@ -135,7 +140,7 @@ func (mlp *sparse) Forward(ctx ml.Context, hiddenStates ml.Tensor, opts *Options
 		moeOut = moeOut.Add(ctx, view)
 	}
 
-	return moeOut.Add(ctx, mlp.SharedExpert.Forward(ctx, hiddenStates, opts))
+	return moeOut.Add(ctx, sharedOut)
 }
 
 type Layer struct {

@@ -859,6 +859,7 @@ func (s *ollamaServer) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus 
 nextOperation:
 	for operation := LoadOperationFit; operation < LoadOperationCommit; operation++ {
 		slog.Info("starting memory allocation phase", "operation", operation.String(), "layers", gpuLayers, "host_expert_layers", len(hostExpertLayers), "expert_cache_gpus", len(expertCache))
+		cacheGrowths := 0
 	nextLoad:
 		for {
 			s.loadRequest.GPULayers = gpuLayers
@@ -898,13 +899,21 @@ nextOperation:
 					continue nextLoad
 				}
 
-				// We get additional memory information over time, which will reduce the number of
+				// We get additional memory information over time, which usually reduces the number of
 				// layers that can fit, so fewer GPU layers (or more MoE expert layers moved to host
 				// RAM, or a smaller expert cache slab at the same layer count) is strictly tighter.
-				tighter := newGPULayers.Sum() < gpuLayers.Sum() ||
-					(newGPULayers.Sum() == gpuLayers.Sum() && len(newHostExperts) > len(hostExpertLayers)) ||
-					(newGPULayers.Sum() == gpuLayers.Sum() && len(newHostExperts) == len(hostExpertLayers) && totalExpertCacheBytes(newExpertCache) <= totalExpertCacheBytes(expertCache))
-				if _, ok := pastAllocations[layoutHash(newGPULayers, newHostExperts, newExpertCache)]; !ok && tighter {
+				// When moving MoE experts to host RAM shrinks the Pass-2 compute graph, allow up to
+				// 2 bounded slab-growth steps to reclaim that freed VRAM into ExpertCache (#787).
+				accept, grewCache := shouldAcceptLayoutUpdate(
+					gpuLayers.Sum(), newGPULayers.Sum(),
+					len(hostExpertLayers), len(newHostExperts),
+					totalExpertCacheBytes(expertCache), totalExpertCacheBytes(newExpertCache),
+					resp.Success, cacheGrowths,
+				)
+				if _, ok := pastAllocations[layoutHash(newGPULayers, newHostExperts, newExpertCache)]; !ok && accept {
+					if grewCache {
+						cacheGrowths++
+					}
 					slog.Info("adjusting layer allocation for better fit",
 						"old_layers", gpuLayers.Sum(), "new_layers", newGPULayers.Sum(),
 						"old_host_experts", len(hostExpertLayers), "new_host_experts", len(newHostExperts),
@@ -1044,6 +1053,46 @@ func totalExpertCacheBytes(caches []ml.GPUExpertCache) uint64 {
 		sum += c.Bytes
 	}
 	return sum
+}
+
+const (
+	// Minimum reclaimed VRAM before triggering a Pass-2 ExpertCache growth pass (#787).
+	expertCacheGrowthMinBytes = 64 * format.MebiByte
+	// Hard cap on ExpertCache growth iterations per LoadOperation to guarantee convergence.
+	maxExpertCacheGrowths = 2
+)
+
+// shouldAcceptLayoutUpdate decides whether Load() should transition to a newly computed
+// layout. Tighter layouts (fewer GPU layers, more host-expert layers, or smaller/equal
+// expert cache) are always accepted; bounded ExpertCache growth is accepted when Pass-2
+// graph shrinkage frees meaningful VRAM on an already-successful layout (#787).
+func shouldAcceptLayoutUpdate(
+	oldLayers, newLayers int,
+	oldHostExperts, newHostExperts int,
+	oldCacheBytes, newCacheBytes uint64,
+	respSuccess bool,
+	cacheGrowths int,
+) (accept bool, grewCache bool) {
+	if newLayers < oldLayers {
+		return true, false
+	}
+	if newLayers > oldLayers {
+		return false, false
+	}
+	if newHostExperts > oldHostExperts {
+		return true, false
+	}
+	if newHostExperts < oldHostExperts {
+		return false, false
+	}
+	if newCacheBytes <= oldCacheBytes {
+		return true, false
+	}
+	if respSuccess && newHostExperts > 0 && cacheGrowths < maxExpertCacheGrowths &&
+		newCacheBytes-oldCacheBytes >= expertCacheGrowthMinBytes {
+		return true, true
+	}
+	return false, false
 }
 
 func layoutHash(gpuLayers ml.GPULayersList, hostExpertLayers []int, expertCache []ml.GPUExpertCache) uint64 {

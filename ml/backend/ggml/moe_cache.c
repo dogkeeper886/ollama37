@@ -54,6 +54,22 @@ bool moe_cache_init_layer(
     l->n_experts = n_experts;
     l->n_slots = n_slots;
     l->backend = backend;
+    l->copy_set_async = NULL;
+    l->copy_record = NULL;
+    if (backend != NULL) {
+        ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
+        if (reg != NULL) {
+            moe_cache_set_tensor_async_fn set_fn = (moe_cache_set_tensor_async_fn)
+                ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_moe_set_tensor_async");
+            moe_cache_copy_record_fn rec_fn = (moe_cache_copy_record_fn)
+                ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_moe_copy_record");
+            if (set_fn != NULL && rec_fn != NULL) {
+                l->copy_set_async = set_fn;
+                l->copy_record = rec_fn;
+            }
+        }
+    }
     l->gpu_slot_map = gpu_slot_map;
     l->tick = 0;
     l->slot_map_dirty = true;
@@ -119,6 +135,18 @@ void moe_cache_set_active_ids(moe_cache_t * cache, int slot_idx, struct ggml_ten
     cache->layers[slot_idx].active_ids = ids;
 }
 
+void moe_cache_set_copy_hooks(
+    moe_cache_t *                 cache,
+    int                           slot_idx,
+    moe_cache_set_tensor_async_fn set_fn,
+    moe_cache_copy_record_fn      record_fn) {
+    if (!cache || slot_idx < 0 || slot_idx >= cache->n_layers) {
+        return;
+    }
+    cache->layers[slot_idx].copy_set_async = set_fn;
+    cache->layers[slot_idx].copy_record = record_fn;
+}
+
 bool moe_cache_step_layer_ids(
     moe_cache_t *   cache,
     int             slot_idx,
@@ -150,6 +178,8 @@ bool moe_cache_step_layer_ids(
     }
 
     // Pass 2: evict LRU slots for misses and stream missing expert slices from host RAM to GPU bank.
+    const bool use_copy_stream = (l->copy_set_async != NULL && l->copy_record != NULL);
+    bool issued_copy = false;
     if (n_misses > 0) {
         for (int k = 0; k < top_k; k++) {
             int32_t e = ids[k];
@@ -185,7 +215,12 @@ bool moe_cache_step_layer_ids(
                     moe_cache_tensor_t * mt = &l->tensors[m];
                     const char * src_ptr = (const char *) mt->host->data + (size_t) e * mt->exp_bytes;
                     size_t dst_off = (size_t) victim * mt->exp_bytes;
-                    ggml_backend_tensor_set_async(l->backend, mt->bank, src_ptr, dst_off, mt->exp_bytes);
+                    if (use_copy_stream) {
+                        l->copy_set_async(l->backend, mt->bank, src_ptr, dst_off, mt->exp_bytes);
+                        issued_copy = true;
+                    } else {
+                        ggml_backend_tensor_set_async(l->backend, mt->bank, src_ptr, dst_off, mt->exp_bytes);
+                    }
                     cache->h2d_bytes += (uint64_t) mt->exp_bytes;
                 }
             }
@@ -194,9 +229,19 @@ bool moe_cache_step_layer_ids(
 
     if (do_transfer && l->slot_map_dirty && l->backend != NULL && l->gpu_slot_map != NULL) {
         size_t map_bytes = (size_t) l->n_experts * sizeof(int32_t);
-        ggml_backend_tensor_set_async(l->backend, l->gpu_slot_map, l->host_slot_map, 0, map_bytes);
+        if (use_copy_stream) {
+            l->copy_set_async(l->backend, l->gpu_slot_map, l->host_slot_map, 0, map_bytes);
+            issued_copy = true;
+        } else {
+            ggml_backend_tensor_set_async(l->backend, l->gpu_slot_map, l->host_slot_map, 0, map_bytes);
+        }
         cache->h2d_bytes += (uint64_t) map_bytes;
         l->slot_map_dirty = false;
+    }
+
+    if (use_copy_stream && issued_copy && l->backend != NULL) {
+        l->copy_record(l->backend, l->gpu_slot_map);
+        cache->copy_stream_transfers++;
     }
 
     return true;
@@ -244,16 +289,19 @@ void moe_cache_stats(
     uint64_t *          hits,
     uint64_t *          misses,
     uint64_t *          h2d_bytes,
-    uint64_t *          eval_calls) {
+    uint64_t *          eval_calls,
+    uint64_t *          copy_stream_transfers) {
     if (!cache) {
         if (hits) *hits = 0;
         if (misses) *misses = 0;
         if (h2d_bytes) *h2d_bytes = 0;
         if (eval_calls) *eval_calls = 0;
+        if (copy_stream_transfers) *copy_stream_transfers = 0;
         return;
     }
     if (hits) *hits = cache->hits;
     if (misses) *misses = cache->misses;
     if (h2d_bytes) *h2d_bytes = cache->h2d_bytes;
     if (eval_calls) *eval_calls = cache->eval_calls;
+    if (copy_stream_transfers) *copy_stream_transfers = cache->copy_stream_transfers;
 }

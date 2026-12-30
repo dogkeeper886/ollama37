@@ -764,3 +764,93 @@ func TestLLMServerCompletionFormat(t *testing.T) {
 	}, nil)
 	checkValid(err)
 }
+
+func TestDynamicMoEExpertCachePass2Reclaim(t *testing.T) {
+	t.Setenv("OLLAMA_MOE_CACHE", "")
+	minMemory := uint64(457 * format.MebiByte)
+	systemInfo := ml.SystemInfo{TotalMemory: 64 * format.GibiByte, FreeMemory: 48 * format.GibiByte}
+
+	gpu0 := ml.DeviceInfo{
+		DeviceID:    ml.DeviceID{ID: "gpu0", Library: "CUDA"},
+		TotalMemory: 12 * format.GibiByte,
+		FreeMemory:  3000*format.MebiByte + minMemory,
+	}
+	s := &ollamaServer{
+		llmServer: llmServer{
+			options:     api.Options{Runner: api.Runner{NumGPU: -1}},
+			totalLayers: 5,
+		},
+		moe: true,
+	}
+
+	// Pass 1: oversized Graph (1000 MiB) leaves 1568 MiB for ExpertCache.
+	memPass1 := &ml.BackendMemory{
+		ExpertWeights: []uint64{1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte, 0},
+		CPU: ml.DeviceMemory{
+			Weights: []uint64{1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte, 100 * format.MebiByte},
+			Cache:   make([]uint64, 5),
+		},
+		GPUs: []ml.DeviceMemory{{
+			DeviceID: gpu0.DeviceID,
+			Weights:  make([]uint64, 5),
+			Cache:    make([]uint64, 5),
+			Graph:    1000 * format.MebiByte,
+		}},
+	}
+	gl1, host1, cache1, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
+	if err != nil {
+		t.Fatalf("pass 1 error: %v", err)
+	}
+	wantPass1 := uint64(1568) * format.MebiByte
+	if len(cache1) != 1 || cache1[0].Bytes != wantPass1 {
+		t.Fatalf("pass 1 expertCache = %v, want %d MiB", cache1, wantPass1/format.MebiByte)
+	}
+
+	// Pass 2: Graph shrinks from 1000 MiB to 600 MiB after experts move to host RAM -> frees 400 MiB.
+	memPass2 := &ml.BackendMemory{
+		HostWeights:   4 * 1000 * format.MebiByte,
+		ExpertWeights: memPass1.ExpertWeights,
+		CPU:           ml.DeviceMemory{Weights: make([]uint64, 5), Cache: make([]uint64, 5)},
+		GPUs: []ml.DeviceMemory{{
+			DeviceID:    gpu0.DeviceID,
+			Weights:     []uint64{50 * format.MebiByte, 50 * format.MebiByte, 50 * format.MebiByte, 50 * format.MebiByte, 100 * format.MebiByte},
+			Cache:       make([]uint64, 5),
+			Graph:       600 * format.MebiByte,
+			ExpertCache: cache1[0].Bytes,
+		}},
+	}
+	gl2, host2, cache2, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass2, false, 0, host1)
+	if err != nil {
+		t.Fatalf("pass 2 error: %v", err)
+	}
+	wantPass2 := uint64(1968) * format.MebiByte
+	if len(cache2) != 1 || cache2[0].Bytes != wantPass2 {
+		t.Fatalf("pass 2 expertCache = %v, want %d MiB", cache2, wantPass2/format.MebiByte)
+	}
+
+	// Verify bounded growth policy in Load().
+	accept, grew := shouldAcceptLayoutUpdate(gl1.Sum(), gl2.Sum(), len(host1), len(host2), cache1[0].Bytes, cache2[0].Bytes, true, 0)
+	if !accept || !grew {
+		t.Fatalf("expected pass-2 slab growth (+400 MiB) to be accepted, got accept=%v grew=%v", accept, grew)
+	}
+	// Small jitter (< 64 MiB) must not trigger extra growth passes.
+	accept, grew = shouldAcceptLayoutUpdate(5, 5, 4, 4, cache1[0].Bytes, cache1[0].Bytes+32*format.MebiByte, true, 0)
+	if accept || grew {
+		t.Fatalf("expected small (<64 MiB) cache growth to be rejected, got accept=%v grew=%v", accept, grew)
+	}
+	// Growth is strictly bounded by maxExpertCacheGrowths to guarantee convergence.
+	accept, grew = shouldAcceptLayoutUpdate(5, 5, 4, 4, cache1[0].Bytes, cache2[0].Bytes, true, maxExpertCacheGrowths)
+	if accept || grew {
+		t.Fatalf("expected growth beyond maxExpertCacheGrowths to be rejected, got accept=%v grew=%v", accept, grew)
+	}
+	// Growth must not happen when the previous allocation failed.
+	accept, grew = shouldAcceptLayoutUpdate(5, 5, 4, 4, cache1[0].Bytes, cache2[0].Bytes, false, 0)
+	if accept || grew {
+		t.Fatalf("expected growth on failed resp to be rejected, got accept=%v grew=%v", accept, grew)
+	}
+	// Shrinking ExpertCache is still always accepted as tighter even at growth limit.
+	accept, grew = shouldAcceptLayoutUpdate(5, 5, 4, 4, cache2[0].Bytes, cache1[0].Bytes, false, maxExpertCacheGrowths)
+	if !accept || grew {
+		t.Fatalf("expected cache shrink to be accepted as tighter, got accept=%v grew=%v", accept, grew)
+	}
+}
