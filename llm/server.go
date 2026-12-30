@@ -174,6 +174,24 @@ func projectorType(path string) string {
 	return cmp.Or(meta.KV().String("projector_type"), meta.KV().String("vision.projector_type"))
 }
 
+// shouldUseStreamedPrefillBatch2048 reports whether an oversized MoE model on a
+// Pascal+ (compute_major >= 6) CUDA rig will use #802's GPU-streamed prefill ring
+// and should double its default MoE batch size from 1024 to 2048 to halve PCIe
+// H2D weight traffic across long prompts.
+func shouldUseStreamedPrefillBatch2048(gpus []ml.DeviceInfo, modelBytes uint64, moeCacheEnabled bool) bool {
+	if len(gpus) == 0 || modelBytes == 0 || !moeCacheEnabled {
+		return false
+	}
+	var totalFree uint64
+	for _, g := range gpus {
+		if g.Library != "CUDA" || g.ComputeMajor < 6 {
+			return false
+		}
+		totalFree += g.FreeMemory
+	}
+	return modelBytes > totalFree
+}
+
 // NewLlamaServer will run a server for the given GPUs
 func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath string, f *ggml.GGML, adapters, projectors, drafts []string, opts api.Options, numParallel int) (LlamaServer, error) {
 	var llamaModel *llama.Model
@@ -309,9 +327,19 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 	// prefills flint and qwen4 6 % faster, for about 0.1 GiB more per die, and gpt-oss:20b 14–21 %
 	// faster for ~0.3–0.4 GiB total on 2 dies (#687). inkling-2-mini stays at 512: its bigger buffer
 	// spilled it from two dies to three, and its decode slowed.
+	//
+	// When an oversized MoE spills routed experts on Pascal+ (sm_60+) CUDA rigs with #802's
+	// GPU-streamed prefill ring active, prefill is PCIe H2D-bound per batch chunk (each chunk
+	// streams every layer's experts once). Doubling n_batch to 2048 halves total H2D traffic
+	// across long prompts while chunked attention keeps the score buffer bounded (#802).
 	if envconfig.AttnChunkMiB() > 0 && opts.NumBatch == 512 && f.KV().Uint("expert_count") > 0 &&
 		slices.Contains([]string{"qwen35moe", "gemma4", "flint", "qwen4exp", "gptoss", "gpt-oss"}, architecture) {
-		opts.NumBatch = min(1024, opts.NumCtx)
+		targetBatch := 1024
+		moeCacheEnabled, _, _ := envconfig.MoeCache()
+		if shouldUseStreamedPrefillBatch2048(gpus, uint64(max(f.Length, 0)), moeCacheEnabled) {
+			targetBatch = 2048
+		}
+		opts.NumBatch = min(targetBatch, opts.NumCtx)
 	}
 
 	slog.Debug("using batch size for model",

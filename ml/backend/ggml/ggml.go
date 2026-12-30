@@ -1043,6 +1043,7 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 	}
 	var moeCacheSlots map[*C.struct_ggml_tensor]*C.struct_ggml_tensor
 	var moeCacheActive []moeCacheActiveBinding
+	var moeCachePrefill bool
 	if b.moeCache != nil {
 		moeCacheSlots = make(map[*C.struct_ggml_tensor]*C.struct_ggml_tensor)
 	}
@@ -1059,6 +1060,7 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 		hadamardCache:     &hadamardCache,
 		moeCacheSlots:     &moeCacheSlots,
 		moeCacheActive:    &moeCacheActive,
+		moeCachePrefill:   &moeCachePrefill,
 		layer:             -1,
 	}
 }
@@ -1161,8 +1163,10 @@ type Context struct {
 	// moeCacheSlots deduplicates decode slot_map get_rows lookups per ids tensor (#780).
 	// moeCacheActive stores per-context (slotIdx, ids) bindings until ComputeWithNotify acquires schedMu,
 	// so pipelined forwardBatch(N+1) never races with computeBatch(N).
-	moeCacheSlots  *map[*C.struct_ggml_tensor]*C.struct_ggml_tensor
-	moeCacheActive *[]moeCacheActiveBinding
+	// moeCachePrefill marks whether this graph routed prefill MulmatID through #802's slab staging ring.
+	moeCacheSlots   *map[*C.struct_ggml_tensor]*C.struct_ggml_tensor
+	moeCacheActive  *[]moeCacheActiveBinding
+	moeCachePrefill *bool
 
 	// maxGraphNodes is the maximum allowed number of graph nodes in this context
 	maxGraphNodes int
@@ -1182,6 +1186,7 @@ func (c *Context) Input() ml.Context {
 			hadamardCache:     c.hadamardCache,
 			moeCacheSlots:     c.moeCacheSlots,
 			moeCacheActive:    c.moeCacheActive,
+			moeCachePrefill:   c.moeCachePrefill,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             -1,
 		}
@@ -1203,6 +1208,7 @@ func (c *Context) Host() ml.Context {
 			hadamardCache:     c.hadamardCache,
 			moeCacheSlots:     c.moeCacheSlots,
 			moeCacheActive:    c.moeCacheActive,
+			moeCachePrefill:   c.moeCachePrefill,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             -1,
 		}
@@ -1222,6 +1228,7 @@ func (c *Context) Layer(i int) ml.Context {
 			hadamardCache:     c.hadamardCache,
 			moeCacheSlots:     c.moeCacheSlots,
 			moeCacheActive:    c.moeCacheActive,
+			moeCachePrefill:   c.moeCachePrefill,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             i,
 		}
@@ -1280,9 +1287,13 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 		C.ggml_backend_sched_set_batch_size(c.b.sched, C.int(c.batchSize))
 	}
 
+	prefillUsed := c.b.moeCache != nil && c.moeCachePrefill != nil && *c.moeCachePrefill
 	if c.b.moeCache != nil {
 		C.moe_cache_reset_active(c.b.moeCache.c)
-		if c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
+		if prefillUsed {
+			C.ggml_backend_sched_set_eval_callback(c.b.sched, nil, nil)
+			C.moe_cache_arm_prefill(c.b.moeCache.c, true)
+		} else if c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
 			for _, ab := range *c.moeCacheActive {
 				C.moe_cache_set_active_ids(c.b.moeCache.c, C.int(ab.slotIdx), ab.ids)
 			}
@@ -1293,11 +1304,22 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 	}
 
 	if status := C.ggml_backend_sched_graph_compute_async(c.b.sched, c.graph); status != C.GGML_STATUS_SUCCESS {
+		if prefillUsed {
+			C.moe_cache_arm_prefill(c.b.moeCache.c, false)
+			*c.moeCachePrefill = false
+		}
 		panic(fmt.Errorf("error computing ggml graph: %v", status))
 	}
 	if c.b.moeCache != nil {
+		if prefillUsed {
+			C.moe_cache_arm_prefill(c.b.moeCache.c, false)
+			// Prefill staging overwrote the shared slab buffer; invalidate decode LRU so the
+			// next decode step reloads experts cleanly (#802).
+			C.moe_cache_invalidate_all(c.b.moeCache.c)
+			*c.moeCachePrefill = false
+		}
 		C.moe_cache_reset_active(c.b.moeCache.c)
-		if c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
+		if !prefillUsed && c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
 			c.b.moeCache.maybeLogStats()
 		}
 	}
@@ -1798,21 +1820,30 @@ func (t *Tensor) MulmatID(ctx ml.Context, t2, ids ml.Tensor) ml.Tensor {
 	c := ctx.(*Context)
 	x := c.applyHadamardForward(t.t, t2.(*Tensor).t)
 	idsT := ids.(*Tensor).t
-	if c.b.moeCache != nil && idsT != nil && idsT.ne[1] == 1 {
+	if c.b.moeCache != nil && idsT != nil {
 		if bind, ok := c.b.moeCache.byTensor[t.t]; ok {
-			slots, exists := (*c.moeCacheSlots)[idsT]
-			if !exists {
-				*c.moeCacheActive = append(*c.moeCacheActive, moeCacheActiveBinding{
-					slotIdx: bind.slotIdx,
-					ids:     idsT,
-				})
-				raw := C.ggml_get_rows(c.ctx, bind.gpuSlotMap, idsT)
-				slots = C.ggml_reshape_2d(c.ctx, raw, idsT.ne[0], idsT.ne[1])
-				(*c.moeCacheSlots)[idsT] = slots
+			if idsT.ne[1] == 1 {
+				slots, exists := (*c.moeCacheSlots)[idsT]
+				if !exists {
+					*c.moeCacheActive = append(*c.moeCacheActive, moeCacheActiveBinding{
+						slotIdx: bind.slotIdx,
+						ids:     idsT,
+					})
+					raw := C.ggml_get_rows(c.ctx, bind.gpuSlotMap, idsT)
+					slots = C.ggml_reshape_2d(c.ctx, raw, idsT.ne[0], idsT.ne[1])
+					(*c.moeCacheSlots)[idsT] = slots
+				}
+				return &Tensor{
+					b: t.b,
+					t: C.ggml_mul_mat_id(c.ctx, bind.bank, x, slots),
+				}
 			}
-			return &Tensor{
-				b: t.b,
-				t: C.ggml_mul_mat_id(c.ctx, bind.bank, x, slots),
+			if idsT.ne[1] > 1 && bind.prefillStage != nil {
+				*c.moeCachePrefill = true
+				return &Tensor{
+					b: t.b,
+					t: C.ggml_mul_mat_id(c.ctx, bind.prefillStage, x, idsT),
+				}
 			}
 		}
 	}

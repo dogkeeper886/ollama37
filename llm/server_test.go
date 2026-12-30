@@ -1036,3 +1036,32 @@ func TestResolveFlashAttentionAndKV(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldUseStreamedPrefillBatch2048(t *testing.T) {
+	const gib = uint64(1 << 30)
+	cuda := func(major, minor int, freeGiB uint64) ml.DeviceInfo {
+		return ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: major, ComputeMinor: minor, FreeMemory: freeGiB * gib}
+	}
+	tests := []struct {
+		name         string
+		gpus         []ml.DeviceInfo
+		modelGiB     uint64
+		cacheEnabled bool
+		want         bool
+	}{
+		{"sm61_oversized_auto", []ml.DeviceInfo{cuda(6, 1, 11)}, 21, true, true},
+		{"sm86_oversized_auto", []ml.DeviceInfo{cuda(8, 6, 12)}, 21, true, true},
+		{"sm61_oversized_disabled", []ml.DeviceInfo{cuda(6, 1, 11)}, 21, false, false},
+		{"sm61_fullfit_stays_1024", []ml.DeviceInfo{cuda(6, 1, 11)}, 8, true, false},
+		{"sm37_2die_kepler_stays_1024", []ml.DeviceInfo{cuda(3, 7, 11), cuda(3, 7, 11)}, 24, true, false},
+		{"sm37_sm61_mixed_stays_1024", []ml.DeviceInfo{cuda(6, 1, 11), cuda(3, 7, 11), cuda(3, 7, 11)}, 35, true, false},
+		{"empty_gpus", nil, 21, true, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldUseStreamedPrefillBatch2048(tc.gpus, tc.modelGiB*gib, tc.cacheEnabled); got != tc.want {
+				t.Fatalf("shouldUseStreamedPrefillBatch2048 = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
