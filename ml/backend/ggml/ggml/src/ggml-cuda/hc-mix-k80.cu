@@ -42,7 +42,7 @@ static __global__ void hc_gate_mean_k80(const float * xn, const float * gate, fl
 }
 
 static bool hc_mix_is_k80(int cc) {
-    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500;
+    return GGML_CUDA_CC_IS_NVIDIA(cc);
 }
 
 // the number of the graph's nodes that read t
