@@ -74,7 +74,7 @@ static __global__ void __launch_bounds__(MMVF_K80_THREADS) mul_mat_vec_f_k80(
 
 bool ggml_cuda_should_use_mmvf_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
     const int64_t ncols = src0->ne[0];
-    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
+    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 700 // pre-Volta (Kepler, Maxwell, Pascal — FA off, #784)
         && src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
         && (ncols == 64 || ncols == 128 || ncols == 256 || ncols == 512) && src1->ne[0] == ncols
         && src1->ne[1] == 1 && src0->ne[3] == 1 && src1->ne[3] == 1 && src1->ne[2] % src0->ne[2] == 0
@@ -202,7 +202,7 @@ static __global__ void kqv_k80_reduce(const float * __restrict__ partial, float 
 
 bool ggml_cuda_should_use_kqv_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
     const int64_t r2 = src0->ne[2] > 0 ? src1->ne[2] / src0->ne[2] : 0;
-    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
+    return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 700 // pre-Volta (Kepler, Maxwell, Pascal — FA off, #784)
         && src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
         && src1->ne[0] == src0->ne[0] && src1->ne[1] == 1 && src0->ne[3] == 1 && src1->ne[3] == 1
         && (src0->ne[1] == 64 || src0->ne[1] == 128 || src0->ne[1] == 256 || src0->ne[1] == 512) // value head sizes

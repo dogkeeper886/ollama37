@@ -2382,7 +2382,7 @@ static void ggml_cuda_mul_mat_batched_cublas(ggml_backend_cuda_context & ctx, co
 // equals the 1-token result. Returns false, launching nothing, when either kernel does not take the views.
 static bool ggml_cuda_k80_attn_per_token(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const int cc = ggml_cuda_info().devices[ctx.device].cc;
-    if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500) || src0->type != GGML_TYPE_F16
+    if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 700) || src0->type != GGML_TYPE_F16
             || src1->ne[1] < 2 || src1->ne[1] > MMVQ_K80_MAX_NY || dst->ne[1] != src1->ne[1]) {
         return false;
     }
