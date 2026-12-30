@@ -25,6 +25,7 @@
 #include <cfloat>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #if defined(GGML_USE_HIP)
@@ -992,6 +993,9 @@ struct ggml_cuda_graph {
         if (graph != nullptr) {
             CUDA_CHECK(cudaGraphDestroy(graph));
         }
+        if (dest_ptrs_d != nullptr) {
+            CUDA_CHECK(cudaFree(dest_ptrs_d));
+        }
     }
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t instance = nullptr;
@@ -1005,11 +1009,12 @@ struct ggml_cuda_graph {
     std::vector<ggml_graph_node_properties> ggml_graph_properties;
     bool use_cpy_indirection = false;
     std::vector<char *> cpy_dest_ptrs;
-    char ** dest_ptrs_d;
+    char ** dest_ptrs_d = nullptr;
     int dest_ptrs_size = 0;
     // Index to allow each cpy kernel to be aware of it's position within the graph
     // relative to other cpy nodes.
     int graph_cpynode_index = -1;
+    int64_t last_used_time = 0;
 #endif
     // launches dispatched while the graph was captured, which each replay launches again (#660)
     int64_t n_launch = 0;
@@ -1035,7 +1040,18 @@ struct ggml_backend_cuda_context {
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = { { nullptr } };
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
 
-    std::unique_ptr<ggml_cuda_graph> cuda_graph;
+    // Non-owning pointer to the active subgraph's CUDA graph state during compute/reserve.
+    // Owned entries live in cuda_graphs keyed by structural subgraph hash (#793).
+    ggml_cuda_graph * cuda_graph = nullptr;
+#ifdef USE_CUDA_GRAPH
+    ggml_cuda_graph reserve_cuda_graph;
+    std::unordered_map<uint64_t, std::unique_ptr<ggml_cuda_graph>> cuda_graphs;
+    int64_t last_graph_use_time = 0;
+    int64_t next_graph_eviction_time = 0;
+
+    ggml_cuda_graph * get_cuda_graph(uint64_t key, int64_t time_now);
+    void invalidate_cuda_graphs();
+#endif
 
     explicit ggml_backend_cuda_context(int device) :
         device(device),
