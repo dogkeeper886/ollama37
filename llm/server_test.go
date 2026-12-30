@@ -202,7 +202,7 @@ func TestLLMServerFitGPU(t *testing.T) {
 				s.mem.GPUs[i].Cache = make([]uint64, s.totalLayers)
 			}
 
-			gpuLayers, _, err := s.createLayout(systemInfo, gpus, s.mem, tt.requireFull, 0, nil)
+			gpuLayers, _, _, err := s.createLayout(systemInfo, gpus, s.mem, tt.requireFull, 0, nil)
 			if err != tt.expectedErr {
 				t.Fatalf("fitGPU returned error: %v", err)
 			}
@@ -214,6 +214,7 @@ func TestLLMServerFitGPU(t *testing.T) {
 }
 
 func TestSelectiveMoEExpertOffload(t *testing.T) {
+	t.Setenv("OLLAMA_MOE_CACHE", "0")
 	minMemory := 457 * format.MebiByte
 	systemInfo := ml.SystemInfo{TotalMemory: 32 * format.GibiByte, FreeMemory: 24 * format.GibiByte}
 	gpu0 := ml.DeviceInfo{
@@ -248,9 +249,12 @@ func TestSelectiveMoEExpertOffload(t *testing.T) {
 	}
 
 	s := makeServer(-1)
-	gpuLayers, hostExperts, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
+	gpuLayers, hostExperts, expertCache, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
 	if err != nil {
 		t.Fatalf("pass 1 error: %v", err)
+	}
+	if len(expertCache) != 0 {
+		t.Fatalf("OLLAMA_MOE_CACHE=0 should not allocate expertCache, got %v", expertCache)
 	}
 	if gpuLayers.Sum() != 5 {
 		t.Fatalf("pass 1 placed %d GPU layers, want 5 (%v)", gpuLayers.Sum(), gpuLayers)
@@ -274,7 +278,7 @@ func TestSelectiveMoEExpertOffload(t *testing.T) {
 			Cache:    make([]uint64, 5),
 		}},
 	}
-	gpuLayers2, hostExperts2, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass2, false, 0, hostExperts)
+	gpuLayers2, hostExperts2, _, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass2, false, 0, hostExperts)
 	if err != nil {
 		t.Fatalf("pass 2 error: %v", err)
 	}
@@ -285,7 +289,7 @@ func TestSelectiveMoEExpertOffload(t *testing.T) {
 	// When full model fits in VRAM, no experts are offloaded.
 	bigGPU := gpu0
 	bigGPU.FreeMemory = uint64(3*format.GibiByte + minMemory)
-	gpuLayersFull, hostExpertsFull, err := s.createLayout(systemInfo, []ml.DeviceInfo{bigGPU}, memPass1, false, 0, nil)
+	gpuLayersFull, hostExpertsFull, _, err := s.createLayout(systemInfo, []ml.DeviceInfo{bigGPU}, memPass1, false, 0, nil)
 	if err != nil {
 		t.Fatalf("full fit error: %v", err)
 	}
@@ -295,7 +299,7 @@ func TestSelectiveMoEExpertOffload(t *testing.T) {
 
 	// Explicit num_gpu disables selective expert offload.
 	sExplicit := makeServer(2)
-	_, hostExplicit, err := sExplicit.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
+	_, hostExplicit, _, err := sExplicit.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
 	if err != nil {
 		t.Fatalf("explicit num_gpu error: %v", err)
 	}
@@ -305,6 +309,7 @@ func TestSelectiveMoEExpertOffload(t *testing.T) {
 }
 
 func TestSelectiveMoEExpertOffloadMultiGPU(t *testing.T) {
+	t.Setenv("OLLAMA_MOE_CACHE", "0")
 	minMemory := 457 * format.MebiByte
 	systemInfo := ml.SystemInfo{TotalMemory: 64 * format.GibiByte, FreeMemory: 48 * format.GibiByte}
 	makeGPU := func(id string, freeMiB uint64) ml.DeviceInfo {
@@ -359,7 +364,7 @@ func TestSelectiveMoEExpertOffloadMultiGPU(t *testing.T) {
 	// 2-die rig (1900 MiB total < 2800 MiB full): must spread base across BOTH dies and keep
 	// experts on both dies instead of leaving GPU 1 empty.
 	gpus2 := []ml.DeviceInfo{makeGPU("gpu0", 950), makeGPU("gpu1", 950)}
-	gpuLayers2, hostExperts2, err := s.createLayout(systemInfo, gpus2, makeMem(gpus2), false, 0, nil)
+	gpuLayers2, hostExperts2, _, err := s.createLayout(systemInfo, gpus2, makeMem(gpus2), false, 0, nil)
 	if err != nil {
 		t.Fatalf("2-die pass 1 error: %v", err)
 	}
@@ -395,7 +400,7 @@ func TestSelectiveMoEExpertOffloadMultiGPU(t *testing.T) {
 			}
 		}
 	}
-	gpuLayers2b, hostExperts2b, err := s.createLayout(systemInfo, gpus2, memPass2, false, 0, hostExperts2)
+	gpuLayers2b, hostExperts2b, _, err := s.createLayout(systemInfo, gpus2, memPass2, false, 0, hostExperts2)
 	if err != nil {
 		t.Fatalf("2-die pass 2 error: %v", err)
 	}
@@ -405,7 +410,7 @@ func TestSelectiveMoEExpertOffloadMultiGPU(t *testing.T) {
 
 	// 3-die rig (2400 MiB total < 2800 MiB full): must spread across all 3 GPUs and keep more experts on GPU.
 	gpus3 := []ml.DeviceInfo{makeGPU("gpu0", 800), makeGPU("gpu1", 800), makeGPU("gpu2", 800)}
-	gpuLayers3, hostExperts3, err := s.createLayout(systemInfo, gpus3, makeMem(gpus3), false, 0, nil)
+	gpuLayers3, hostExperts3, _, err := s.createLayout(systemInfo, gpus3, makeMem(gpus3), false, 0, nil)
 	if err != nil {
 		t.Fatalf("3-die error: %v", err)
 	}
@@ -423,7 +428,7 @@ func TestSelectiveMoEExpertOffloadMultiGPU(t *testing.T) {
 
 	// Trailing GPU with 0 free memory must be skipped cleanly (no empty GPULayers entry).
 	gpusZero := []ml.DeviceInfo{makeGPU("gpu0", 950), makeGPU("gpu1", 950), makeGPU("gpu2", 0)}
-	gpuLayersZero, _, err := s.createLayout(systemInfo, gpusZero, makeMem(gpusZero), false, 0, nil)
+	gpuLayersZero, _, _, err := s.createLayout(systemInfo, gpusZero, makeMem(gpusZero), false, 0, nil)
 	if err != nil {
 		t.Fatalf("zero-mem trailing GPU error: %v", err)
 	}
@@ -475,7 +480,7 @@ func TestHeterogeneousGPUPreference(t *testing.T) {
 		layers1[i] = 1000 * format.MebiByte
 	}
 	s1 := &ollamaServer{llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: 6}}
-	gl1, _, err := s1.createLayout(systemInfo, gpus, makeMem(layers1), false, 0, nil)
+	gl1, _, _, err := s1.createLayout(systemInfo, gpus, makeMem(layers1), false, 0, nil)
 	if err != nil {
 		t.Fatalf("1-die error: %v", err)
 	}
@@ -489,7 +494,7 @@ func TestHeterogeneousGPUPreference(t *testing.T) {
 		layers2[i] = 1000 * format.MebiByte
 	}
 	s2 := &ollamaServer{llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: 16}}
-	gl2, _, err := s2.createLayout(systemInfo, gpus, makeMem(layers2), false, 0, nil)
+	gl2, _, _, err := s2.createLayout(systemInfo, gpus, makeMem(layers2), false, 0, nil)
 	if err != nil {
 		t.Fatalf("2-die error: %v", err)
 	}
@@ -529,7 +534,7 @@ func TestHeterogeneousGPUPreference(t *testing.T) {
 		layers3[i] = 1000 * format.MebiByte
 	}
 	s3 := &ollamaServer{llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: 24}}
-	gl3, _, err := s3.createLayout(systemInfo, gpus, makeMem(layers3), false, 0, nil)
+	gl3, _, _, err := s3.createLayout(systemInfo, gpus, makeMem(layers3), false, 0, nil)
 	if err != nil {
 		t.Fatalf("3-die error: %v", err)
 	}
@@ -542,6 +547,161 @@ func TestHeterogeneousGPUPreference(t *testing.T) {
 	}
 	if len(gl3[0].Layers) != 7 || len(gl3[1].Layers) != 7 {
 		t.Fatalf("3-die K80 balance = %d + %d, want 7 + 7 (%v)", len(gl3[0].Layers), len(gl3[1].Layers), gl3)
+	}
+}
+
+func TestDynamicMoEExpertCache(t *testing.T) {
+	t.Setenv("OLLAMA_MOE_CACHE", "")
+	minMemory := uint64(457 * format.MebiByte)
+	systemInfo := ml.SystemInfo{TotalMemory: 64 * format.GibiByte, FreeMemory: 48 * format.GibiByte}
+
+	makeGPU := func(id string, freeMiB uint64) ml.DeviceInfo {
+		return ml.DeviceInfo{
+			DeviceID:    ml.DeviceID{ID: id, Library: "CUDA"},
+			TotalMemory: 12 * format.GibiByte,
+			FreeMemory:  freeMiB*format.MebiByte + minMemory,
+		}
+	}
+
+	// 4 repeating MoE layers (50 MiB base + 1000 MiB experts) + 100 MiB output = 4300 MiB total.
+	// Base total = 300 MiB. On a 2000 MiB free GPU, remaining = 1700 MiB -> slab = 1568 MiB (1700 - 128 aligned to 16 MiB).
+	gpu0 := makeGPU("gpu0", 2000)
+	memPass1 := &ml.BackendMemory{
+		ExpertWeights: []uint64{1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte, 0},
+		CPU: ml.DeviceMemory{
+			Weights: []uint64{1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte, 100 * format.MebiByte},
+			Cache:   make([]uint64, 5),
+		},
+		GPUs: []ml.DeviceMemory{{
+			DeviceID: gpu0.DeviceID,
+			Weights:  make([]uint64, 5),
+			Cache:    make([]uint64, 5),
+		}},
+	}
+	s := &ollamaServer{
+		llmServer: llmServer{
+			options:     api.Options{Runner: api.Runner{NumGPU: -1}},
+			totalLayers: 5,
+		},
+		moe: true,
+	}
+
+	gl, hostExperts, expertCache, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
+	if err != nil {
+		t.Fatalf("pass 1 error: %v", err)
+	}
+	if gl.Sum() != 5 {
+		t.Fatalf("placed %d GPU layers, want 5", gl.Sum())
+	}
+	wantHost := []int{0, 1, 2, 3}
+	if fmt.Sprint(hostExperts) != fmt.Sprint(wantHost) {
+		t.Fatalf("hostExperts = %v, want %v", hostExperts, wantHost)
+	}
+	if len(expertCache) != 1 || expertCache[0].DeviceID != gpu0.DeviceID {
+		t.Fatalf("expertCache = %v, want 1 entry for gpu0", expertCache)
+	}
+	wantBudget := uint64(1568) * format.MebiByte
+	if expertCache[0].Bytes != wantBudget {
+		t.Fatalf("expertCache[0].Bytes = %d MiB, want %d MiB", expertCache[0].Bytes/format.MebiByte, wantBudget/format.MebiByte)
+	}
+
+	// Pass 2 convergence invariance: GPU Weights hold only base (50 MiB/layer) and ExpertCache holds allocated slab.
+	memPass2 := &ml.BackendMemory{
+		HostWeights:   4 * 1000 * format.MebiByte,
+		ExpertWeights: memPass1.ExpertWeights,
+		CPU:           ml.DeviceMemory{Weights: make([]uint64, 5), Cache: make([]uint64, 5)},
+		GPUs: []ml.DeviceMemory{{
+			DeviceID:    gpu0.DeviceID,
+			Weights:     []uint64{50 * format.MebiByte, 50 * format.MebiByte, 50 * format.MebiByte, 50 * format.MebiByte, 100 * format.MebiByte},
+			Cache:       make([]uint64, 5),
+			ExpertCache: expertCache[0].Bytes,
+		}},
+	}
+	gl2, hostExperts2, expertCache2, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass2, false, 0, hostExperts)
+	if err != nil {
+		t.Fatalf("pass 2 error: %v", err)
+	}
+	if gl2.Hash() != gl.Hash() || fmt.Sprint(hostExperts2) != fmt.Sprint(hostExperts) || fmt.Sprint(expertCache2) != fmt.Sprint(expertCache) {
+		t.Fatalf("pass 2 drifted: got (%v, %v, %v), want (%v, %v, %v)", gl2, hostExperts2, expertCache2, gl, hostExperts, expertCache)
+	}
+
+	// Explicit MiB cap via OLLAMA_MOE_CACHE=512.
+	t.Setenv("OLLAMA_MOE_CACHE", "512")
+	_, _, cappedCache, err := s.createLayout(systemInfo, []ml.DeviceInfo{gpu0}, memPass1, false, 0, nil)
+	if err != nil {
+		t.Fatalf("capped error: %v", err)
+	}
+	if len(cappedCache) != 1 || cappedCache[0].Bytes != 512*format.MebiByte {
+		t.Fatalf("capped expertCache = %v, want 512 MiB", cappedCache)
+	}
+
+	// Full-fit model never allocates expertCache.
+	t.Setenv("OLLAMA_MOE_CACHE", "")
+	bigGPU := makeGPU("big", 6000)
+	memBig := &ml.BackendMemory{
+		ExpertWeights: memPass1.ExpertWeights,
+		CPU:           memPass1.CPU,
+		GPUs:          []ml.DeviceMemory{{DeviceID: bigGPU.DeviceID, Weights: make([]uint64, 5), Cache: make([]uint64, 5)}},
+	}
+	_, hostFull, cacheFull, err := s.createLayout(systemInfo, []ml.DeviceInfo{bigGPU}, memBig, false, 0, nil)
+	if err != nil {
+		t.Fatalf("full fit error: %v", err)
+	}
+	if len(hostFull) != 0 || len(cacheFull) != 0 {
+		t.Fatalf("full fit got host=%v cache=%v, want both empty", hostFull, cacheFull)
+	}
+
+	// 2-die spill: both GPUs overflow their owned MoE layers and both receive a cache slab.
+	// 6 repeating layers (50 MiB base + 1000 MiB experts each) + 100 MiB output; 1500 MiB free per GPU.
+	gpus2 := []ml.DeviceInfo{makeGPU("g0", 1500), makeGPU("g1", 1500)}
+	mem2 := &ml.BackendMemory{
+		ExpertWeights: []uint64{
+			1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte,
+			1000 * format.MebiByte, 1000 * format.MebiByte, 1000 * format.MebiByte,
+			0,
+		},
+		CPU: ml.DeviceMemory{
+			Weights: []uint64{
+				1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte,
+				1050 * format.MebiByte, 1050 * format.MebiByte, 1050 * format.MebiByte,
+				100 * format.MebiByte,
+			},
+			Cache: make([]uint64, 7),
+		},
+		GPUs: []ml.DeviceMemory{
+			{DeviceID: gpus2[0].DeviceID, Weights: make([]uint64, 7), Cache: make([]uint64, 7)},
+			{DeviceID: gpus2[1].DeviceID, Weights: make([]uint64, 7), Cache: make([]uint64, 7)},
+		},
+	}
+	s2 := &ollamaServer{
+		llmServer: llmServer{
+			options:     api.Options{Runner: api.Runner{NumGPU: -1}},
+			totalLayers: 7,
+		},
+		moe: true,
+	}
+	glMulti, hostMulti, cacheMulti, err := s2.createLayout(systemInfo, gpus2, mem2, false, 0, nil)
+	if err != nil {
+		t.Fatalf("2-die cache error: %v", err)
+	}
+	if len(glMulti) != 2 || len(cacheMulti) != 2 || len(hostMulti) != 6 {
+		t.Fatalf("2-die cache got gl=%v host=%v cache=%v, want 2 GPUs, 6 host layers, 2 cache slabs", glMulti, hostMulti, cacheMulti)
+	}
+
+	// High-VRAM spill (>50% experts fit): hybrid static+dynamic retains top layers statically
+	// while keeping a >=50% slab for the spilled bottom layers.
+	highGPU := makeGPU("high", 3600) // base=300 -> rem=3300 -> budget=3172 across 4*1000=4000 (79%): keeps 2 static (2000), 2 dynamic (1172 -> 1168 MiB = 58.4%).
+	memHigh := &ml.BackendMemory{
+		ExpertWeights: memPass1.ExpertWeights,
+		CPU:           memPass1.CPU,
+		GPUs:          []ml.DeviceMemory{{DeviceID: highGPU.DeviceID, Weights: make([]uint64, 5), Cache: make([]uint64, 5)}},
+	}
+	glHigh, hostHigh, cacheHigh, err := s.createLayout(systemInfo, []ml.DeviceInfo{highGPU}, memHigh, false, 0, nil)
+	if err != nil {
+		t.Fatalf("hybrid high-VRAM error: %v", err)
+	}
+	if glHigh.Sum() != 5 || fmt.Sprint(hostHigh) != "[0 1]" || len(cacheHigh) != 1 || cacheHigh[0].Bytes != 1168*format.MebiByte {
+		t.Fatalf("hybrid high-VRAM got gl=%v host=%v cache=%v, want 5 layers, host=[0 1], cache=1168 MiB", glHigh, hostHigh, cacheHigh)
 	}
 }
 

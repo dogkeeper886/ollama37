@@ -8,6 +8,7 @@ package ggml
 // #include "ggml.h"
 // #include "ggml-cpu.h"
 // #include "ggml-backend.h"
+// #include "moe_cache.h"
 import "C"
 
 import (
@@ -128,6 +129,9 @@ type Backend struct {
 
 	// hadamard holds optional prism.hadamard activation/embedding transform state.
 	hadamard *hadamardState
+
+	// moeCache holds optional per-GPU dynamic LRU cache state for host-spilled MoE experts (#780).
+	moeCache *moeCacheState
 
 	flashAttention bool
 
@@ -287,6 +291,20 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 	// inputs always use cpu
 	input := cpuDeviceBufferType
 
+	var hostBuft C.ggml_backend_buffer_type_t
+	for _, d := range gpus {
+		if bt := C.ggml_backend_dev_host_buffer_type(d); bt != nil {
+			hostBuft = bt
+			break
+		}
+	}
+	hostExpertBts := input.bts
+	if params.AllocMemory && len(params.ExpertCache) > 0 && hostBuft != nil {
+		// Pin host-offloaded MoE expert weights in CUDA_Host so async PCIe H2D DMA runs at full
+		// link speed; buffer allocation below falls back to CPU RAM if pinning fails (#780).
+		hostExpertBts = []C.ggml_backend_buffer_type_t{hostBuft}
+	}
+
 	assignLayer := func(layer int) deviceBufferType {
 		for _, p := range params.GPULayers {
 			for _, l := range p.Layers {
@@ -441,7 +459,11 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			if layerIndex >= 0 {
 				if isRoutedExpertTensor(t.Name) {
 					if slices.Contains(params.HostExpertLayers, layerIndex) {
-						requiredMemory.ExpertWeights[layerIndex] += createTensor(tensor{source: t}, input.bts, hostLayer)
+						bts := input.bts
+						if len(t.Shape) == 3 && t.Shape[2] > 1 {
+							bts = hostExpertBts
+						}
+						requiredMemory.ExpertWeights[layerIndex] += createTensor(tensor{source: t}, bts, hostLayer)
 					} else {
 						requiredMemory.ExpertWeights[layerIndex] += createTensor(tensor{source: t}, layers[layerIndex].bts, layerIndex)
 					}
@@ -508,6 +530,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 	}
 
 	// allocate buffers for each context
+	pinnedHostExperts := false
 	bbs := make(map[*C.struct_ggml_context]C.ggml_backend_buffer_t, len(ctxs))
 	for bt, c := range ctxs {
 		if C.ggml_get_first_tensor(c) == nil {
@@ -515,6 +538,12 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		}
 
 		b := C.ggml_backend_alloc_ctx_tensors_from_buft(c, bt)
+		if b == nil && bt == hostBuft && len(cpuDeviceBufferType.bts) > 0 {
+			slog.Warn("moe cache: pinned host allocation failed, falling back to pageable CPU RAM")
+			b = C.ggml_backend_alloc_ctx_tensors_from_buft(c, cpuDeviceBufferType.bts[0])
+		} else if b != nil && bt == hostBuft {
+			pinnedHostExperts = true
+		}
 		if b == nil {
 			for _, b := range bbs {
 				C.ggml_backend_buffer_free(b)
@@ -536,14 +565,6 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			"size", format.HumanBytes2(uint64(C.ggml_backend_buffer_get_size(bs))))
 	}
 
-	var hostBuft C.ggml_backend_buffer_type_t
-	for _, d := range gpus {
-		if bt := C.ggml_backend_dev_host_buffer_type(d); bt != nil {
-			hostBuft = bt
-			break
-		}
-	}
-
 	hadamard, err := initHadamard(meta, tensors, bbs, params.AllocMemory)
 	if err != nil {
 		for ctx, b := range bbs {
@@ -551,6 +572,28 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			C.ggml_free(ctx)
 		}
 		C.ggml_backend_sched_free(sched)
+		return nil, err
+	}
+
+	layerDevicesSlice := make([]layerDevice, len(layers))
+	for i, layer := range layers {
+		layerDevicesSlice[i] = layerDevice{
+			d:  layer.d,
+			bt: deviceBufferTypes[layer.d],
+		}
+	}
+
+	moeCache, err := initMoECache(params, tensors, layerDevicesSlice, gpus, &requiredMemory, backends, pinnedHostExperts)
+	if err != nil {
+		for ctx, b := range bbs {
+			C.ggml_backend_buffer_free(b)
+			C.ggml_free(ctx)
+		}
+		C.ggml_backend_sched_free(sched)
+		var noMem ml.ErrNoMem
+		if errors.As(err, &noMem) {
+			panic(noMem)
+		}
 		return nil, err
 	}
 
@@ -574,21 +617,19 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		hostBuft:          hostBuft,
 		output:            output.d,
 		layers: func() map[int]layerDevice {
-			m := make(map[int]layerDevice)
-			for i, layer := range layers {
-				m[i] = layerDevice{
-					d:  layer.d,
-					bt: deviceBufferTypes[layer.d],
-				}
+			m := make(map[int]layerDevice, len(layerDevicesSlice))
+			for i, ld := range layerDevicesSlice {
+				m[i] = ld
 			}
 			return m
 		}(),
 		hostExpertLayers: slices.Clone(params.HostExpertLayers),
 		requiredMemory:   &requiredMemory,
-		btDeviceMemory: btDeviceMemory,
-		hadamard:       hadamard,
-		maxGraphNodes:  maxGraphNodes,
-		weightBuffers:  bbs,
+		btDeviceMemory:   btDeviceMemory,
+		hadamard:         hadamard,
+		moeCache:         moeCache,
+		maxGraphNodes:    maxGraphNodes,
+		weightBuffers:    bbs,
 	}, nil
 }
 
@@ -599,6 +640,12 @@ func init() {
 func (b *Backend) Close() {
 	if b == nil {
 		return
+	}
+
+	if b.moeCache != nil {
+		C.ggml_backend_sched_set_eval_callback(b.sched, nil, nil)
+		b.moeCache.close()
+		b.moeCache = nil
 	}
 
 	for ctx, b := range b.weightBuffers {
@@ -841,6 +888,11 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 	if b.hadamard != nil {
 		hadamardCache = make(map[hadamardCacheKey]*C.struct_ggml_tensor)
 	}
+	var moeCacheSlots map[*C.struct_ggml_tensor]*C.struct_ggml_tensor
+	var moeCacheActive []moeCacheActiveBinding
+	if b.moeCache != nil {
+		moeCacheSlots = make(map[*C.struct_ggml_tensor]*C.struct_ggml_tensor)
+	}
 
 	return &Context{
 		b:             b,
@@ -852,6 +904,8 @@ func (b *Backend) NewContextSize(n int) ml.Context {
 		allocatedBuffers:  &allocatedBuffers,
 		postComputeCopies: &postComputeCopies,
 		hadamardCache:     &hadamardCache,
+		moeCacheSlots:     &moeCacheSlots,
+		moeCacheActive:    &moeCacheActive,
 		layer:             -1,
 	}
 }
@@ -951,6 +1005,12 @@ type Context struct {
 	// hadamardCache deduplicates prism.hadamard input transforms across sibling projections.
 	hadamardCache *map[hadamardCacheKey]*C.struct_ggml_tensor
 
+	// moeCacheSlots deduplicates decode slot_map get_rows lookups per ids tensor (#780).
+	// moeCacheActive stores per-context (slotIdx, ids) bindings until ComputeWithNotify acquires schedMu,
+	// so pipelined forwardBatch(N+1) never races with computeBatch(N).
+	moeCacheSlots  *map[*C.struct_ggml_tensor]*C.struct_ggml_tensor
+	moeCacheActive *[]moeCacheActiveBinding
+
 	// maxGraphNodes is the maximum allowed number of graph nodes in this context
 	maxGraphNodes int
 
@@ -967,6 +1027,8 @@ func (c *Context) Input() ml.Context {
 			allocatedBuffers:  c.allocatedBuffers,
 			postComputeCopies: c.postComputeCopies,
 			hadamardCache:     c.hadamardCache,
+			moeCacheSlots:     c.moeCacheSlots,
+			moeCacheActive:    c.moeCacheActive,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             -1,
 		}
@@ -986,6 +1048,8 @@ func (c *Context) Host() ml.Context {
 			allocatedBuffers:  c.allocatedBuffers,
 			postComputeCopies: c.postComputeCopies,
 			hadamardCache:     c.hadamardCache,
+			moeCacheSlots:     c.moeCacheSlots,
+			moeCacheActive:    c.moeCacheActive,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             -1,
 		}
@@ -1003,6 +1067,8 @@ func (c *Context) Layer(i int) ml.Context {
 			allocatedBuffers:  c.allocatedBuffers,
 			postComputeCopies: c.postComputeCopies,
 			hadamardCache:     c.hadamardCache,
+			moeCacheSlots:     c.moeCacheSlots,
+			moeCacheActive:    c.moeCacheActive,
 			maxGraphNodes:     c.maxGraphNodes,
 			layer:             i,
 		}
@@ -1061,8 +1127,26 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 		C.ggml_backend_sched_set_batch_size(c.b.sched, C.int(c.batchSize))
 	}
 
+	if c.b.moeCache != nil {
+		C.moe_cache_reset_active(c.b.moeCache.c)
+		if c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
+			for _, ab := range *c.moeCacheActive {
+				C.moe_cache_set_active_ids(c.b.moeCache.c, C.int(ab.slotIdx), ab.ids)
+			}
+			C.ggml_backend_sched_set_eval_callback(c.b.sched, C.moe_cache_eval_cb_ptr(), unsafe.Pointer(c.b.moeCache.c))
+		} else {
+			C.ggml_backend_sched_set_eval_callback(c.b.sched, nil, nil)
+		}
+	}
+
 	if status := C.ggml_backend_sched_graph_compute_async(c.b.sched, c.graph); status != C.GGML_STATUS_SUCCESS {
 		panic(fmt.Errorf("error computing ggml graph: %v", status))
+	}
+	if c.b.moeCache != nil {
+		C.moe_cache_reset_active(c.b.moeCache.c)
+		if c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
+			c.b.moeCache.maybeLogStats()
+		}
 	}
 	C.ggml_backend_sched_reset(c.b.sched)
 
@@ -1112,6 +1196,10 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 }
 
 func (c *Context) Reserve() {
+	if c.b.moeCache != nil {
+		C.ggml_backend_sched_set_eval_callback(c.b.sched, nil, nil)
+		C.moe_cache_reset_active(c.b.moeCache.c)
+	}
 	if c.batchSize > 0 {
 		C.ggml_backend_sched_set_batch_size(c.b.sched, C.int(c.batchSize))
 	}
@@ -1556,9 +1644,28 @@ func (t *Tensor) MulmatFullPrec(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
 func (t *Tensor) MulmatID(ctx ml.Context, t2, ids ml.Tensor) ml.Tensor {
 	c := ctx.(*Context)
 	x := c.applyHadamardForward(t.t, t2.(*Tensor).t)
+	idsT := ids.(*Tensor).t
+	if c.b.moeCache != nil && idsT != nil && idsT.ne[1] == 1 {
+		if bind, ok := c.b.moeCache.byTensor[t.t]; ok {
+			slots, exists := (*c.moeCacheSlots)[idsT]
+			if !exists {
+				*c.moeCacheActive = append(*c.moeCacheActive, moeCacheActiveBinding{
+					slotIdx: bind.slotIdx,
+					ids:     idsT,
+				})
+				raw := C.ggml_get_rows(c.ctx, bind.gpuSlotMap, idsT)
+				slots = C.ggml_reshape_2d(c.ctx, raw, idsT.ne[0], idsT.ne[1])
+				(*c.moeCacheSlots)[idsT] = slots
+			}
+			return &Tensor{
+				b: t.b,
+				t: C.ggml_mul_mat_id(c.ctx, bind.bank, x, slots),
+			}
+		}
+	}
 	return &Tensor{
 		b: t.b,
-		t: C.ggml_mul_mat_id(c.ctx, t.t, x, ids.(*Tensor).t),
+		t: C.ggml_mul_mat_id(c.ctx, t.t, x, idsT),
 	}
 }
 

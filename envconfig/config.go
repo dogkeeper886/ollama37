@@ -262,6 +262,28 @@ var (
 	Drafts = Uint("OLLAMA_DRAFTS", 0)
 )
 
+// MoeCache returns whether the dynamic GPU MoE expert LRU cache is enabled and
+// an optional per-GPU cap in MiB (0 = auto-size from remaining free VRAM, #780).
+// Controlled by OLLAMA_MOE_CACHE: unset/1/true/auto = enabled (auto), 0/false/off = disabled,
+// positive integer > 1 = enabled with a MiB cap per GPU.
+func MoeCache() (enabled bool, maxMiB uint64) {
+	s := strings.ToLower(Var("OLLAMA_MOE_CACHE"))
+	switch s {
+	case "", "1", "true", "on", "auto":
+		return true, 0
+	case "0", "false", "f", "off", "no":
+		return false, 0
+	}
+	if n, err := strconv.ParseUint(s, 10, 64); err == nil {
+		if n == 0 {
+			return false, 0
+		}
+		return true, n
+	}
+	slog.Warn("invalid environment variable, using default", "key", "OLLAMA_MOE_CACHE", "value", s, "default", "auto")
+	return true, 0
+}
+
 func Uint64(key string, defaultValue uint64) func() uint64 {
 	return func() uint64 {
 		if s := Var(key); s != "" {
@@ -306,6 +328,7 @@ func AsMap() map[string]EnvVar {
 		"OLLAMA_MULTIUSER_CACHE":   {"OLLAMA_MULTIUSER_CACHE", MultiUserCache(), "Optimize prompt caching for multi-user scenarios"},
 		"OLLAMA_CACHE_RAM":         {"OLLAMA_CACHE_RAM", CacheRAM(), "Host memory in MiB per model for saved prompt caches; 0 turns them off (default: 4096)"},
 		"OLLAMA_DRAFTS":            {"OLLAMA_DRAFTS", Drafts(), "MTP drafts per decode step, for a model file that carries a drafter; 0 turns drafting off (default: 0)"},
+		"OLLAMA_MOE_CACHE":         {"OLLAMA_MOE_CACHE", Var("OLLAMA_MOE_CACHE"), "Dynamic GPU LRU cache for host-spilled MoE experts: auto/1 (default), 0 to disable, or MiB cap per GPU (#780)"},
 		"OLLAMA_CONTEXT_LENGTH":    {"OLLAMA_CONTEXT_LENGTH", ContextLength(), "Context length to use unless otherwise specified (default: 8192)"},
 		"OLLAMA_VISION_MAX_PIXELS": {"OLLAMA_VISION_MAX_PIXELS", VisionMaxPixels(), "Max image dimension for vision reservation (default: auto, 2048 with flash, 512 without)"},
 		"OLLAMA_NEW_ENGINE":        {"OLLAMA_NEW_ENGINE", NewEngine(), "Enable the new Ollama engine"},

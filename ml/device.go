@@ -131,6 +131,9 @@ type DeviceMemory struct {
 	// Graph is the size of the compute graph. It is not per-layer.
 	Graph uint64
 
+	// ExpertCache is the size of the dynamic GPU MoE expert LRU cache slab (#780).
+	ExpertCache uint64
+
 	// Context and Cublas label otherwise-unaccounted device VRAM (#98):
 	// the CUDA primary context + driver/kernel baseline, and the cuBLAS GEMM
 	// workspace. Populated at report time from cached per-device measurements.
@@ -150,7 +153,7 @@ func sumMemory(mem []uint64) uint64 {
 
 // Size returns the total size of the memory required by this device
 func (m DeviceMemory) Size() uint64 {
-	return sumMemory(m.Weights) + sumMemory(m.Cache) + m.Graph
+	return sumMemory(m.Weights) + sumMemory(m.Cache) + m.Graph + m.ExpertCache
 }
 
 func memoryPresent(mem []uint64) bool {

@@ -30,6 +30,8 @@ services:
       # Raising it over-reserves and re-triggers that offload; lowering it too far
       # risks "failed to allocate compute buffers". Unset = use the built-in 2.5 default.
       - OLLAMA_GRAPH_SAFETY_MULTIPLIER=${OLLAMA_GRAPH_SAFETY_MULTIPLIER:-}
+      # Dynamic per-expert GPU LRU cache for host-spilled MoEs (#780). Unset/1/auto = enabled, 0 = disabled.
+      - OLLAMA_MOE_CACHE=${OLLAMA_MOE_CACHE:-}
       # A file path makes the server write the GPU launches it dispatches there, for
       # cicd/tests/launches.ts (#660). Unset = no count.
       - GGML_CUDA_LAUNCH_COUNT=${GGML_CUDA_LAUNCH_COUNT:-}

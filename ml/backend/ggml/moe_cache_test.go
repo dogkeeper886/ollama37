@@ -1,0 +1,257 @@
+package ggml
+
+import (
+	"math"
+	"math/rand/v2"
+	"testing"
+
+	"github.com/ollama/ollama/ml"
+)
+
+func TestMoECacheLRU(t *testing.T) {
+	// 8 experts, 4 cache slots, top_k=2.
+	cache := newMoECachePureForTest(8, 4)
+	if cache == nil {
+		t.Fatal("newMoECachePureForTest returned nil")
+	}
+	defer cache.close()
+
+	// Step 1: cold misses for [1, 3] -> slots 0, 1.
+	if !cache.stepPureForTest([]int32{1, 3}) {
+		t.Fatal("step 1 failed")
+	}
+	hits, misses, _, _ := cache.stats()
+	if hits != 0 || misses != 2 {
+		t.Fatalf("step 1 stats = (%d hits, %d misses), want (0, 2)", hits, misses)
+	}
+
+	// Step 2: [3, 5] -> 3 hits (touched), 5 misses -> slot 2.
+	if !cache.stepPureForTest([]int32{3, 5}) {
+		t.Fatal("step 2 failed")
+	}
+	hits, misses, _, _ = cache.stats()
+	if hits != 1 || misses != 3 {
+		t.Fatalf("step 2 stats = (%d hits, %d misses), want (1, 3)", hits, misses)
+	}
+
+	// Step 3: [1, 6] -> 1 hits (becomes fresher than 3/5), 6 misses -> fills slot 3.
+	if !cache.stepPureForTest([]int32{1, 6}) {
+		t.Fatal("step 3 failed")
+	}
+	sm := cache.hostSlotMapForTest()
+	for _, e := range []int32{1, 3, 5, 6} {
+		if sm[e] < 0 {
+			t.Fatalf("expected expert %d cached after step 3, slot_map=%v", e, sm)
+		}
+	}
+
+	// Step 4: [7, 3] -> 3 hits in Pass 1 (MUST NOT be evicted even though 3 was LRU!),
+	// so 7 must evict 5 (next oldest after 3).
+	if !cache.stepPureForTest([]int32{7, 3}) {
+		t.Fatal("step 4 failed")
+	}
+	sm = cache.hostSlotMapForTest()
+	if sm[3] < 0 || sm[7] < 0 {
+		t.Fatalf("current-token experts 3 and 7 must both be cached, slot_map=%v", sm)
+	}
+	if sm[5] != -1 {
+		t.Fatalf("expected LRU expert 5 to be evicted, slot_map=%v", sm)
+	}
+
+	// Step 5: full-capacity token [0, 2, 4, 6] (top_k == n_slots == 4):
+	// 6 hits in Pass 1 and survives; 0, 2, 4 evict 1, 3, 7 without evicting each other.
+	if !cache.stepPureForTest([]int32{0, 2, 4, 6}) {
+		t.Fatal("step 5 failed")
+	}
+	sm = cache.hostSlotMapForTest()
+	for _, e := range []int32{0, 2, 4, 6} {
+		if sm[e] < 0 {
+			t.Fatalf("expected expert %d cached after full-slot step, slot_map=%v", e, sm)
+		}
+	}
+
+	// Step 6: out-of-range expert ID must fail cleanly.
+	if cache.stepPureForTest([]int32{99, 0}) {
+		t.Fatal("expected out-of-range expert ID to fail")
+	}
+}
+
+func TestMoECacheMulmatIDEndToEnd(t *testing.T) {
+	const (
+		dIn      = 32
+		dOut     = 16
+		nExperts = 8
+		nSlots   = 4
+		topK     = 2
+	)
+
+	rng := rand.New(rand.NewPCG(780, 1))
+	randFloats := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = (rng.Float32()*2 - 1) * 0.5
+		}
+		return out
+	}
+
+	// Create a persistent host expert weight tensor [dIn, dOut, nExperts] on a backend.
+	wData := randFloats(dIn * dOut * nExperts)
+	wCtx := setup(t)
+	b := wCtx.(*Context).b
+	w := wCtx.FromFloats(wData, dIn, dOut, nExperts).(*Tensor)
+
+	// Attach a dynamic MoE cache with 4 slots for 8 experts.
+	cache, err := newMoECacheForTest(b, []*Tensor{w}, nSlots)
+	if err != nil {
+		t.Fatalf("newMoECacheForTest: %v", err)
+	}
+	defer cache.close()
+
+	// Sequence of router scores designed to trigger cold misses, hits, and LRU evictions.
+	routerSeq := [][]int{
+		{0, 1},
+		{1, 2},
+		{2, 3},
+		{0, 4}, // evicts 1? no, 0 hits, 4 fills/evicts
+		{5, 6}, // evicts 2 entries
+		{0, 5}, // hits both
+		{7, 1}, // evicts LRU
+		{3, 7}, // evicts LRU
+		{7, 3}, // both hit
+		{4, 2},
+	}
+
+	for stepIdx, chosen := range routerSeq {
+		xData := randFloats(dIn)
+		// Build router logits so TopK / Argsort(descending) selects chosen[0], chosen[1].
+		logits := make([]float32, nExperts)
+		for i := range logits {
+			logits[i] = -10.0 - float32(i)*0.1
+		}
+		logits[chosen[0]] = 10.0
+		logits[chosen[1]] = 9.0
+
+		// 1. Reference uncached MulmatID.
+		b.moeCache = nil
+		refCtx := b.NewContext().Input()
+		xRef := refCtx.FromFloats(xData, dIn, 1, 1)
+		idsRef := refCtx.FromFloats(logits, nExperts, 1).TopK(refCtx, topK)
+		outRef := w.MulmatID(refCtx, xRef, idsRef)
+		refCtx.Forward(outRef).Compute(outRef)
+		want := outRef.Floats()
+		refCtx.Close()
+
+		// 2. Cached MulmatID (decode: ids.ne[1] == 1).
+		b.moeCache = cache
+		cCtx := b.NewContext().Input()
+		xC := cCtx.FromFloats(xData, dIn, 1, 1)
+		idsC := cCtx.FromFloats(logits, nExperts, 1).TopK(cCtx, topK)
+		outC := w.MulmatID(cCtx, xC, idsC)
+		cCtx.Forward(outC).Compute(outC)
+		got := outC.Floats()
+		cCtx.Close()
+
+		if len(got) != len(want) {
+			t.Fatalf("step %d: len(got)=%d want %d", stepIdx, len(got), len(want))
+		}
+		for i := range want {
+			if diff := math.Abs(float64(got[i] - want[i])); diff > 1e-4 {
+				t.Fatalf("step %d elem %d: got %v, want %v (diff %v)", stepIdx, i, got[i], want[i], diff)
+			}
+		}
+	}
+
+	hits, misses, h2dBytes, evalCalls := cache.stats()
+	if evalCalls != uint64(len(routerSeq)) {
+		t.Fatalf("evalCalls = %d, want %d", evalCalls, len(routerSeq))
+	}
+	if hits == 0 || misses == 0 || h2dBytes == 0 {
+		t.Fatalf("unexpected cache stats: hits=%d misses=%d h2dBytes=%d", hits, misses, h2dBytes)
+	}
+
+	// 3. Prefill (ids.ne[1] == 3 > 1) must bypass cache and match uncached reference without incrementing stats.
+	const nTok = 3
+	xPre := randFloats(dIn * nTok)
+	logitsPre := make([]float32, nExperts*nTok)
+	for tok := range nTok {
+		for e := range nExperts {
+			logitsPre[tok*nExperts+e] = -10.0
+		}
+		logitsPre[tok*nExperts+(tok%nExperts)] = 10.0
+		logitsPre[tok*nExperts+((tok+3)%nExperts)] = 9.0
+	}
+
+	b.moeCache = nil
+	refPre := b.NewContext().Input()
+	outRefPre := w.MulmatID(refPre, refPre.FromFloats(xPre, dIn, 1, nTok), refPre.FromFloats(logitsPre, nExperts, nTok).TopK(refPre, topK))
+	refPre.Forward(outRefPre).Compute(outRefPre)
+	wantPre := outRefPre.Floats()
+	refPre.Close()
+
+	b.moeCache = cache
+	cPre := b.NewContext().Input()
+	outCPre := w.MulmatID(cPre, cPre.FromFloats(xPre, dIn, 1, nTok), cPre.FromFloats(logitsPre, nExperts, nTok).TopK(cPre, topK))
+	cPre.Forward(outCPre).Compute(outCPre)
+	gotPre := outCPre.Floats()
+	cPre.Close()
+	b.moeCache = nil
+
+	for i := range wantPre {
+		if diff := math.Abs(float64(gotPre[i] - wantPre[i])); diff > 1e-4 {
+			t.Fatalf("prefill elem %d: got %v, want %v", i, gotPre[i], wantPre[i])
+		}
+	}
+	_, _, _, evalCallsAfter := cache.stats()
+	if evalCallsAfter != evalCalls {
+		t.Fatalf("prefill should not invoke cache eval callback: evalCalls %d -> %d", evalCalls, evalCallsAfter)
+	}
+
+	// 4. Pipelined Context build: build ctx2 BEFORE ctx1.Compute() runs (mimics ollamarunner
+	// forwardBatch(N+1) overlapping computeBatch(N)). Both must compute exact results without racing.
+	b.moeCache = cache
+	x1, x2 := randFloats(dIn), randFloats(dIn)
+	l1 := make([]float32, nExperts)
+	l2 := make([]float32, nExperts)
+	for i := range nExperts {
+		l1[i], l2[i] = -10.0, -10.0
+	}
+	l1[1], l1[6] = 10.0, 9.0
+	l2[5], l2[0] = 10.0, 9.0
+
+	c1 := b.NewContext().Input()
+	out1 := w.MulmatID(c1, c1.FromFloats(x1, dIn, 1, 1), c1.FromFloats(l1, nExperts, 1).TopK(c1, topK))
+	c1.Forward(out1)
+
+	// Build c2 BEFORE c1 computes!
+	c2 := b.NewContext().Input()
+	out2 := w.MulmatID(c2, c2.FromFloats(x2, dIn, 1, 1), c2.FromFloats(l2, nExperts, 1).TopK(c2, topK))
+	c2.Forward(out2)
+
+	c1.Compute(out1)
+	got1 := out1.Floats()
+	c1.Close()
+
+	c2.Compute(out2)
+	got2 := out2.Floats()
+	c2.Close()
+
+	// Compare both against uncached reference.
+	b.moeCache = nil
+	for idx, tc := range []struct {
+		x, l, got []float32
+	}{{x1, l1, got1}, {x2, l2, got2}} {
+		rc := b.NewContext().Input()
+		ro := w.MulmatID(rc, rc.FromFloats(tc.x, dIn, 1, 1), rc.FromFloats(tc.l, nExperts, 1).TopK(rc, topK))
+		rc.Forward(ro).Compute(ro)
+		wantR := ro.Floats()
+		rc.Close()
+		for i := range wantR {
+			if diff := math.Abs(float64(tc.got[i] - wantR[i])); diff > 1e-4 {
+				t.Fatalf("pipelined ctx %d elem %d: got %v, want %v", idx, i, tc.got[i], wantR[i])
+			}
+		}
+	}
+
+	// Suppress unused import lint if ml is only used implicitly.
+	var _ ml.Context = wCtx
+}
