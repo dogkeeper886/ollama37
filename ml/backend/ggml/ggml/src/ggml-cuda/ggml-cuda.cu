@@ -735,6 +735,9 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     std::unique_lock<std::mutex> lock(ggml_cuda_lock);
     ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
 
+#ifdef USE_CUDA_GRAPH
+    invalidate_cuda_graphs();
+#endif
     ggml_cuda_k80_clock_free(*this);
     if (moe_copy_done != nullptr) {
         CUDA_CHECK(cudaEventDestroy(moe_copy_done));
@@ -3155,6 +3158,95 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
 }
 
 #ifdef USE_CUDA_GRAPH
+ggml_cuda_graph * ggml_backend_cuda_context::get_cuda_graph(uint64_t key, int64_t time_now) {
+    // Ported from llama.cpp b13665 (#793): give all cached split graphs 10s to be reused
+    // after an idle period, and sweep every 5s during active use to evict stale splits.
+    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10000000LL) {
+        next_graph_eviction_time = time_now + 10000000LL;
+    }
+    last_graph_use_time = time_now;
+
+    if (time_now >= next_graph_eviction_time) {
+        next_graph_eviction_time = time_now + 5000000LL;
+        for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
+            if (it->first != key && time_now - it->second->last_used_time >= 10000000LL) {
+                if (cuda_graph == it->second.get()) {
+                    cuda_graph = nullptr;
+                }
+                it = cuda_graphs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    auto it = cuda_graphs.find(key);
+    if (it == cuda_graphs.end()) {
+        // Hard safety cap against unbounded graph growth across unusual dynamic shapes.
+        constexpr size_t max_cached_graphs = 256;
+        if (cuda_graphs.size() >= max_cached_graphs) {
+            auto oldest = cuda_graphs.begin();
+            for (auto cur = cuda_graphs.begin(); cur != cuda_graphs.end(); ++cur) {
+                if (cur->second->last_used_time < oldest->second->last_used_time) {
+                    oldest = cur;
+                }
+            }
+            if (cuda_graph == oldest->second.get()) {
+                cuda_graph = nullptr;
+            }
+            cuda_graphs.erase(oldest);
+        }
+        it = cuda_graphs.emplace(key, std::make_unique<ggml_cuda_graph>()).first;
+    }
+    it->second->last_used_time = time_now;
+    return it->second.get();
+}
+
+void ggml_backend_cuda_context::invalidate_cuda_graphs() {
+    ggml_cuda_set_device(device);
+    cuda_graph = nullptr;
+    cuda_graphs.clear();
+    last_graph_use_time = 0;
+    next_graph_eviction_time = 0;
+}
+
+// Compute a stable structural key for a CUDA graph split (#793).
+// Ollama's Go runner allocates a fresh ggml_context per token, so cgraph->nodes[0] pointer
+// changes every token; instead hash n_nodes, op sequence, and static WEIGHTS src pointers
+// (stable across tokens and KV growth, distinct across layer splits).
+static uint64_t ggml_cuda_graph_get_key(const ggml_cgraph * cgraph) {
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix((uint64_t) cgraph->n_nodes);
+    bool has_weight = false;
+    uintptr_t fallback_data = 0;
+    for (int i = 0; i < cgraph->n_nodes; i++) {
+        const ggml_tensor * node = cgraph->nodes[i];
+        mix((uint64_t) node->op);
+        if (!fallback_data && node->data != nullptr &&
+            node->op != GGML_OP_CPY && node->op != GGML_OP_VIEW &&
+            node->op != GGML_OP_RESHAPE && node->op != GGML_OP_TRANSPOSE &&
+            node->op != GGML_OP_PERMUTE && node->op != GGML_OP_NONE) {
+            fallback_data = (uintptr_t) node->data;
+        }
+        for (int j = 0; j < GGML_MAX_SRC; j++) {
+            const ggml_tensor * src = node->src[j];
+            if (src != nullptr && src->buffer != nullptr &&
+                ggml_backend_buffer_get_usage(src->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
+                mix((uint64_t) (uintptr_t) src->data);
+                has_weight = true;
+            }
+        }
+    }
+    if (!has_weight) {
+        mix((uint64_t) fallback_data);
+    }
+    return h;
+}
+
 static bool check_node_graph_compatibility_and_refresh_copy_ops(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph,
     int batch_size, bool use_cuda_graph) {
 
@@ -3244,7 +3336,7 @@ static bool check_node_graph_compatibility_and_refresh_copy_ops(ggml_backend_cud
     if (use_cuda_graph) {
         cuda_ctx->cuda_graph->use_cpy_indirection = true;
         // copy pointers to GPU so they can be accessed via indirection within CUDA graph
-        ggml_cuda_cpy_dest_ptrs_copy(cuda_ctx->cuda_graph.get(), cuda_ctx->cuda_graph->cpy_dest_ptrs.data(), cuda_ctx->cuda_graph->cpy_dest_ptrs.size(), cuda_ctx->stream());
+        ggml_cuda_cpy_dest_ptrs_copy(cuda_ctx->cuda_graph, cuda_ctx->cuda_graph->cpy_dest_ptrs.data(), cuda_ctx->cuda_graph->cpy_dest_ptrs.size(), cuda_ctx->stream());
     }
 
     return use_cuda_graph;
@@ -3873,12 +3965,11 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 #ifdef USE_CUDA_GRAPH
     static const bool disable_cuda_graphs_due_to_env = (getenv("GGML_CUDA_DISABLE_GRAPHS") != nullptr);
 
-    // Objects required for CUDA Graph
-    if (cuda_ctx->cuda_graph == nullptr) {
-        cuda_ctx->cuda_graph.reset(new ggml_cuda_graph());
-    }
+    // Select per-split CUDA graph entry keyed by structural subgraph hash (#793).
+    const uint64_t graph_key = ggml_cuda_graph_get_key(cgraph);
+    cuda_ctx->cuda_graph = cuda_ctx->get_cuda_graph(graph_key, ggml_time_us());
 
-    bool use_cuda_graph = true;
+    bool use_cuda_graph = cgraph->n_nodes > 0;
     bool cuda_graph_update_required = false;
 
     if (cuda_ctx->cuda_graph->graph == nullptr) {
@@ -3957,9 +4048,8 @@ static enum ggml_status ggml_backend_cuda_graph_reserve(ggml_backend_t backend, 
     cuda_ctx->pool_set_alloc(alloc);
 
     #ifdef USE_CUDA_GRAPH
-    if (cuda_ctx->cuda_graph == nullptr) {
-        cuda_ctx->cuda_graph.reset(new ggml_cuda_graph());
-    }
+    cuda_ctx->reserve_cuda_graph.use_cpy_indirection = false;
+    cuda_ctx->cuda_graph = &cuda_ctx->reserve_cuda_graph;
     #endif
 
     ggml_cuda_set_device(cuda_ctx->device);
@@ -4011,6 +4101,9 @@ static size_t ggml_backend_cuda_buffer_size(ggml_backend_t backend) {
 
 static void ggml_backend_cuda_reset(ggml_backend_t backend) {
     ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *)backend->context;
+#ifdef USE_CUDA_GRAPH
+    ctx->invalidate_cuda_graphs();
+#endif
     ctx->pools[ctx->device] = NULL;
 }
 

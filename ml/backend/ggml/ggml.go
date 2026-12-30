@@ -9,6 +9,57 @@ package ggml
 // #include "ggml-cpu.h"
 // #include "ggml-backend.h"
 // #include "moe_cache.h"
+//
+// typedef struct ggml_threadpool * (*ollama_threadpool_new_fn)(struct ggml_threadpool_params *);
+// typedef void (*ollama_threadpool_free_fn)(struct ggml_threadpool *);
+// typedef void (*ollama_cpu_set_threadpool_fn)(ggml_backend_t, ggml_threadpool_t);
+//
+// static struct ggml_threadpool * ollama_cpu_threadpool_new(ggml_backend_t backend, int n_threads) {
+//     if (!backend || n_threads <= 1) {
+//         return NULL;
+//     }
+//     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+//     if (!dev) {
+//         return NULL;
+//     }
+//     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+//     if (!reg) {
+//         return NULL;
+//     }
+//     ollama_threadpool_new_fn new_fn = (ollama_threadpool_new_fn) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
+//     ollama_cpu_set_threadpool_fn set_fn = (ollama_cpu_set_threadpool_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
+//     if (!new_fn || !set_fn) {
+//         return NULL;
+//     }
+//     struct ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+//     struct ggml_threadpool * tp = new_fn(&tpp);
+//     if (!tp) {
+//         return NULL;
+//     }
+//     set_fn(backend, tp);
+//     return tp;
+// }
+//
+// static void ollama_cpu_threadpool_free(ggml_backend_t backend, struct ggml_threadpool * tp) {
+//     if (!tp) {
+//         return;
+//     }
+//     if (backend) {
+//         ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+//         ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
+//         if (reg) {
+//             ollama_cpu_set_threadpool_fn set_fn = (ollama_cpu_set_threadpool_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
+//             if (set_fn) {
+//                 set_fn(backend, NULL);
+//             }
+//             ollama_threadpool_free_fn free_fn = (ollama_threadpool_free_fn) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+//             if (free_fn) {
+//                 free_fn(tp);
+//                 return;
+//             }
+//         }
+//     }
+// }
 import "C"
 
 import (
@@ -44,7 +95,70 @@ import (
 var (
 	cpus, accels, gpus []C.ggml_backend_dev_t
 	backends           map[C.ggml_backend_dev_t]C.ggml_backend_t
+
+	// Persistent CPU threadpool shared across active backends on the singleton CPU ggml_backend_t (#793).
+	cpuThreadpoolMu      sync.Mutex
+	cpuThreadpoolBackend C.ggml_backend_t
+	cpuThreadpool        *C.struct_ggml_threadpool
+	cpuThreadpoolThreads int
+	cpuThreadpoolRefs    int
 )
+
+func acquireCPUThreadpool(b C.ggml_backend_t, nThreads int) (C.ggml_backend_t, *C.struct_ggml_threadpool) {
+	if b == nil || nThreads <= 1 {
+		return nil, nil
+	}
+	cpuThreadpoolMu.Lock()
+	defer cpuThreadpoolMu.Unlock()
+
+	if cpuThreadpool != nil && cpuThreadpoolBackend == b && cpuThreadpoolThreads == nThreads {
+		cpuThreadpoolRefs++
+		return b, cpuThreadpool
+	}
+	if cpuThreadpool != nil && cpuThreadpoolRefs == 0 {
+		C.ollama_cpu_threadpool_free(cpuThreadpoolBackend, cpuThreadpool)
+		cpuThreadpool = nil
+		cpuThreadpoolBackend = nil
+		cpuThreadpoolThreads = 0
+	}
+	if cpuThreadpool != nil {
+		// Another active backend holds a pool on this singleton CPU backend; keep using it until closed.
+		cpuThreadpoolRefs++
+		return cpuThreadpoolBackend, cpuThreadpool
+	}
+	tp := C.ollama_cpu_threadpool_new(b, C.int(nThreads))
+	if tp == nil {
+		return nil, nil
+	}
+	cpuThreadpoolBackend = b
+	cpuThreadpool = tp
+	cpuThreadpoolThreads = nThreads
+	cpuThreadpoolRefs = 1
+	slog.Debug("attached persistent ggml CPU threadpool", "n_threads", nThreads)
+	return b, tp
+}
+
+func releaseCPUThreadpool(b C.ggml_backend_t, tp *C.struct_ggml_threadpool) {
+	if tp == nil {
+		return
+	}
+	cpuThreadpoolMu.Lock()
+	defer cpuThreadpoolMu.Unlock()
+
+	if tp != cpuThreadpool {
+		C.ollama_cpu_threadpool_free(b, tp)
+		return
+	}
+	if cpuThreadpoolRefs > 0 {
+		cpuThreadpoolRefs--
+	}
+	if cpuThreadpoolRefs == 0 {
+		C.ollama_cpu_threadpool_free(cpuThreadpoolBackend, cpuThreadpool)
+		cpuThreadpool = nil
+		cpuThreadpoolBackend = nil
+		cpuThreadpoolThreads = 0
+	}
+}
 
 var initDevices = sync.OnceFunc(func() {
 	ggml.OnceLoad()
@@ -99,6 +213,9 @@ type Backend struct {
 	sched         C.ggml_backend_sched_t
 	schedBackends []C.ggml_backend_t
 	schedBufts    []C.ggml_backend_buffer_type_t
+
+	cpuBackend    C.ggml_backend_t
+	cpuThreadpool *C.struct_ggml_threadpool
 
 	tensors map[string]*C.struct_ggml_tensor
 
@@ -491,6 +608,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 	// create backends and buffer types used for the compute graph scheduler
 	var schedBackends []C.ggml_backend_t
 	var schedBufts []C.ggml_backend_buffer_type_t
+	var cpuBackend C.ggml_backend_t
+	var cpuTP *C.struct_ggml_threadpool
 	for _, d := range append(gpus, append(accels, cpus...)...) {
 		b := backends[d]
 		bt := C.ggml_backend_get_default_buffer_type(b)
@@ -509,7 +628,11 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 
 		if C.ggml_backend_is_cpu(b) {
 			// set number of threads for cpu backend
-			C.ggml_backend_cpu_set_n_threads(b, C.int(Threads(params.NumThreads)))
+			nThreads := Threads(params.NumThreads)
+			C.ggml_backend_cpu_set_n_threads(b, C.int(nThreads))
+			if params.AllocMemory && cpuTP == nil {
+				cpuBackend, cpuTP = acquireCPUThreadpool(b, nThreads)
+			}
 		}
 	}
 
@@ -552,6 +675,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			for _, ctx := range ctxs {
 				C.ggml_free(ctx)
 			}
+			C.ggml_backend_sched_free(sched)
+			releaseCPUThreadpool(cpuBackend, cpuTP)
 
 			panic(ml.ErrNoMem{BackendMemory: requiredMemory})
 		}
@@ -572,6 +697,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			C.ggml_free(ctx)
 		}
 		C.ggml_backend_sched_free(sched)
+		releaseCPUThreadpool(cpuBackend, cpuTP)
 		return nil, err
 	}
 
@@ -590,6 +716,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 			C.ggml_free(ctx)
 		}
 		C.ggml_backend_sched_free(sched)
+		releaseCPUThreadpool(cpuBackend, cpuTP)
 		var noMem ml.ErrNoMem
 		if errors.As(err, &noMem) {
 			panic(noMem)
@@ -612,6 +739,8 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		sched:             sched,
 		schedBackends:     schedBackends,
 		schedBufts:        schedBufts,
+		cpuBackend:        cpuBackend,
+		cpuThreadpool:     cpuTP,
 		gpuDevices:        gpus,
 		input:             deviceBufferTypes[input.d],
 		hostBuft:          hostBuft,
@@ -654,6 +783,9 @@ func (b *Backend) Close() {
 	}
 
 	C.ggml_backend_sched_free(b.sched)
+	releaseCPUThreadpool(b.cpuBackend, b.cpuThreadpool)
+	b.cpuThreadpool = nil
+	b.cpuBackend = nil
 }
 
 func (b *Backend) Load(ctx context.Context, progress func(float32)) error {
