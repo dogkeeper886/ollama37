@@ -3,6 +3,8 @@
 #include "ggml-backend-impl.h"
 
 #include "ggml-cuda/common.cuh"
+#include "ggml-cuda/arch-caps.cuh"
+#include "ggml-cuda/custom-fusions.cuh"
 #include "ggml-cuda/acc.cuh"
 #include "ggml-cuda/add-id.cuh"
 #include "ggml-cuda/arange.cuh"
@@ -37,10 +39,6 @@
 #include "ggml-cuda/gated-delta.cuh"
 #include "ggml-cuda/fwht.cuh"
 #include "ggml-cuda/qsa-k80.cuh"
-#include "ggml-cuda/hc-combine-k80.cuh"
-#include "ggml-cuda/hc-mix-k80.cuh"
-#include "ggml-cuda/inkling2.cuh"
-#include "ggml-cuda/moe-weighted-reduction.cuh"
 #include "ggml-cuda/norm.cuh"
 #include "ggml-cuda/opt-step-adamw.cuh"
 #include "ggml-cuda/opt-step-sgd.cuh"
@@ -68,7 +66,6 @@
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/set-rows.cuh"
 #include "ggml-cuda/pad_reflect_1d.cuh"
-#include "ggml-cuda/deltanet-k80.cuh"
 #include "ggml.h"
 
 #include <algorithm>
@@ -3830,49 +3827,12 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     // #628, #761: fuse top-k MoE routing for one token only (multi-token batches changed
                     // replies on some models). Safe on all NVIDIA CUDA architectures.
                     const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
-                    const bool topk_moe = GGML_CUDA_CC_IS_NVIDIA(cc) && node->ne[1] == 1;
+                    const ggml_cuda_arch_caps caps = ggml_cuda_get_arch_caps(cc);
+                    const bool topk_moe = caps.is_nvidia && node->ne[1] == 1;
 
-                    if (int n_ink2 = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
-                        i += n_ink2;
+                    if (int n_custom = ggml_cuda_try_custom_fusions(cuda_ctx, cgraph, i, caps)) {
+                        i += n_custom;
                         continue;
-                    }
-
-                    if (int n_dn = ggml_cuda_try_fuse_deltanet_k80(cuda_ctx, cgraph, i)) {
-                        i += n_dn;
-                        continue;
-                    }
-
-                    if (int n_mmvq = ggml_cuda_try_fuse_mmvq_k80(cuda_ctx, cgraph, i)) {
-                        i += n_mmvq;
-                        continue;
-                    }
-
-                    if (node->op == GGML_OP_MUL) {
-                        if (int n_moe = ggml_cuda_try_fuse_moe_weighted_reduction(cuda_ctx, cgraph, i)) {
-                            i += n_moe;
-                            continue;
-                        }
-                    }
-
-                    if (node->op == GGML_OP_REPEAT && ggml_cuda_should_fuse_hc_combine_k80(cgraph, i, cc)) {
-                        ggml_cuda_op_hc_combine_k80(*cuda_ctx, cgraph, i);
-                        i += 5;
-                        continue;
-                    }
-
-                    if (node->op == GGML_OP_SCALE && ggml_cuda_should_fuse_hc_split_k80(cgraph, i, cc)) {
-                        ggml_cuda_op_hc_split_k80(*cuda_ctx, cgraph, i);
-                        i += 5;
-                        continue;
-                    }
-
-                    if (node->op == GGML_OP_UNARY) {
-                        const int n_hc = ggml_cuda_should_fuse_hc_gate_mean_k80(cgraph, i, cc);
-                        if (n_hc > 0) {
-                            ggml_cuda_op_hc_gate_mean_k80(*cuda_ctx, cgraph, i, n_hc);
-                            i += n_hc - 1;
-                            continue;
-                        }
                     }
 
                     if (topk_moe && ggml_cuda_can_fuse(cgraph, i, ggml_cuda_topk_moe_ops(/*with norm*/ true), {})) {
@@ -4095,8 +4055,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
     if (cuda_ctx->cuda_graph->graph == nullptr) {
         const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
-        // K80 (#573): Kepler keeps CUDA graphs, cutting its per-kernel launch cost
-        if (cc < GGML_CUDA_CC_AMPERE && !(GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500)) {
+        if (!ggml_cuda_get_arch_caps(cc).supports_cuda_graphs) {
             cuda_ctx->cuda_graph->disable_due_to_gpu_arch = true;
 #ifndef NDEBUG
             GGML_LOG_DEBUG("%s: disabling CUDA graphs due to GPU architecture\n", __func__);
