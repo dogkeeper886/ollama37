@@ -1599,8 +1599,8 @@ static void ggml_cuda_op_mul_mat_cublas(
                                 src1_ddf1_i, ne10,
                         &beta,  dst_dd_i,    ldc));
         } else {
-            // K80 (#585): ggml's q4_K dequantize reads at under half the K80's ceiling
-            const to_fp32_cuda_t to_fp32_cuda = GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 && src0->type == GGML_TYPE_Q4_K ?
+            // K80/Pascal (#585, #812): fast FP32 q4_K dequant for pre-Volta GPUs without fast FP16
+            const to_fp32_cuda_t to_fp32_cuda = GGML_CUDA_CC_IS_NVIDIA(cc) && !fast_fp16_hardware_available(cc) && src0->type == GGML_TYPE_Q4_K ?
                 dequantize_row_q4_K_k80_cuda : ggml_get_to_fp32_cuda(src0->type);
             GGML_ASSERT(to_fp32_cuda != nullptr);
 
