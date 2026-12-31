@@ -33,9 +33,27 @@ the time, assumed FA was a small win ("~3% tok/s"). On the K80 (`sm_37`) it is t
 `gemma4:26b`, FA off decodes ~22% faster at short context and **7.4× faster** at a 6,800-token
 prompt (8.74 vs 1.18 tok/s; a 25-minute tool-calling run drops to under 3 minutes with FA off). The
 "optimization" was the bottleneck. See **#337**. On Ampere (`sm_86`) under CUDA 11.4, upstream's
-`MMA_F16` FA kernel uses `movmatrix.sync.aligned` (CUDA 11.8+) and emits NaN, so FA is currently
-gated off outside Volta in code (`FlashAttentionSupported` in `ml/device.go`, #347, #385) until a
-CUDA 11.4-safe path (such as WMMA/VEC) is verified on `sm_86`.
+`MMA_F16` FA kernel uses `movmatrix.sync.aligned` (CUDA 11.8+) and emits NaN, so default `f16` FA
+stays gated off on pre-Volta (`FlashAttentionSupported` in `ml/device.go`, #347, #385) while
+opt-in `OLLAMA_KV_CACHE_TYPE=q8_0` / `q4_0` FlashAttention is unlocked on `sm_37` and `sm_61`
+(#788).
+
+## 3. Four-stage hardware-first rewrite workflow
+
+To preserve the K80 rewrite discipline as `ollama37` also optimizes Pascal (`sm_61`), Ampere
+(`sm_86`), and mixed-GPU rigs (`#809`), follow four separate stages:
+
+1. **Study hardware first (`.agents/skills/study-hardware`):** Inspect GPUs, clocks, PCIe topology,
+   per-unit instruction rates (e.g., Pascal GP102's native `dp4a` and 484 GB/s bandwidth vs. its
+   1/64-rate `half2` FP16), measure plain-read memory bandwidth ceilings, and audit the actual
+   executed CUDA/Go path before choosing what to rewrite.
+2. **Design minimal boundaries (`code-structure-design`):** Before splitting code, agree on thin
+   capability-based dispatch hooks (such as `is_kepler`, `has_dp4a`, `fast_fp16`) and pure Go
+   placement-policy modules while leaving vendored upstream `ggml-cuda` internals untouched.
+3. **Refactor without behavior change (`code-refactor`):** Land structural splits in their own PR
+   locked by `go test`, `launches.ts`, and CI baselines—never mixed with kernel rewrites.
+4. **Rewrite & benchmark per architecture:** Implement hardware-specific kernels or policies and
+   verify them across all active tiers (`sm61`, `sm37-2die`, `sm37-sm61`, and optional `sm37`/`sm86`).
 
 **Rule:** when you port or enable an optimization — a flash-attention path, a fused kernel,
 CUDA graphs, a tensor-core routine, a KV-cache quantization, or selective MoE offload — gate it by
@@ -45,24 +63,25 @@ only on architectures where it actually wins. When a change touches multi-GPU sc
 per-device capability checks, also run a manual mixed-GPU check to confirm mixed cards use their
 own safe kernels without crashing.
 
-## 3. Measure at realistic context lengths and single-card VRAM budgets
+## 4. Measure at realistic context lengths and single-card VRAM budgets
 
 The FA regression on K80 was only +22% at a short prompt but **7.4×** at 6,800 tokens — a
 short-prompt benchmark would have hidden it. Attention-related costs and KV-cache pressure scale
 with context, and single-card Pascal/Ampere GPUs (`11–12 GiB`) hit spill or OOM boundaries that
-multi-die K80 rigs do not. Profile at both short (`num_ctx: 4096`) and long (`num_ctx: 12288`)
-context lengths, not just a one-line prompt.
+multi-die K80 rigs do not. Profile at short (`num_ctx: 4096`), 8k (`num_ctx: 12288`), and 64k
+(`moe-64k`, `num_ctx: 65536`) context lengths, not just a one-line prompt.
 
-## How to benchmark across target GPUs (`sm37`, `sm61`, `sm86`, mixed)
+## How to benchmark across target GPUs (`sm61`, `sm37-2die`, `sm37-sm61`, `sm37`, `sm86`)
 
 The steps — which workflow, which inputs — live in the project's skills and
 [`cicd/README.md`](../cicd/README.md), and change with CI. This section holds only the rules.
 
 - **Study on the target GPU host first, then confirm through CI.** Run local `dist/bin/ollama`
-  A/B studies on the target architecture (yielding the card's systemd unit or k3s Deployment with
-  a restore `trap` and pinning `CUDA_VISIBLE_DEVICES`), then confirm what ships via `deploy.yml` /
-  `verify.yml` with `-f runner_label=<sm37|sm61|sm86>`. Keep mixed-GPU pairs
-  (`CUDA_VISIBLE_DEVICES=<uuid0>,<uuid1>`) as manual checks outside normal CI.
+  or `profile=fleet` container A/B studies on the target architecture (yielding the card's systemd
+  unit or k3s Deployment with a restore `trap` and pinning `NVIDIA_VISIBLE_DEVICES`), then confirm
+  what ships via `verify.yml` / `release.yml` across the active tiers (`sm61`, `sm37-2die`,
+  `sm37-sm61`, plus optional `sm37` / `sm86`). All tiers run the same unified catalog and classify
+  `vram-fit` vs `sysram-offload` post-run (`#808`).
 - **Reuse the CI test suite (`cicd/tests/`), not one-off scripts.** Run `pipeline.ts`
   (`throughput`, `throughput-8k`), `throughput.ts`, and `launches.ts` against
   `cicd/tests/prompts.yaml` so every benchmark uses the same prompts, produces reusable JSON, and
