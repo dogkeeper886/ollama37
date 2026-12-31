@@ -49,10 +49,8 @@ const LOOP_LIMIT = 100;
 const REPLY_LIMIT = 1000;
 /**
  * Longest tool result put in front of a grounded judge. Larger than the reply cap,
- * since an answer can rest on any part of the result; bounded because the judge
- * model runs at its default 4k context and a judgement already takes ~2k tokens in
- * and up to ~1.2k out (2,500 characters is ~650 tokens). A larger result needs a
- * larger judge context.
+ * since an answer can rest on any part of the result; bounded so tool output plus
+ * system prompt and thinking fit comfortably within the judge's 8k context (#804).
  */
 const RESULT_LIMIT = 2500;
 

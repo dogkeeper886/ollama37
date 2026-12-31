@@ -1,10 +1,10 @@
 name: Release
 
 # Full release gate (#729, #743): compile once (pushing a candidate image when
-# vars.CANDIDATE_REPO is configured), deploy and verify across sm37 (and
-# optionally sm61/sm86), produce Schema.org JSON-LD release report artifacts,
-# and optionally promote the verified digest (zero rebuild) to Docker Hub and
-# vars.MIRROR_REPO.
+# vars.CANDIDATE_REPO is configured), deploy and verify sequentially across the
+# selected GPU tiers (avoiding GPU contention when tiers share one host), produce
+# Schema.org JSON-LD release report artifacts, and optionally promote the verified
+# digest (zero rebuild) to Docker Hub and vars.MIRROR_REPO.
 
 on:
   workflow_dispatch:
@@ -24,13 +24,23 @@ on:
         default: true
         type: boolean
       runner_label:
-        description: "Primary GPU testbed. sm37 = Tesla K80 (full validation including launches)."
+        description: "Primary GPU testbed (sm37 = 4-die K80, sm37-2die = 2-die K80, sm61 = 1080 Ti, sm86 = 3060, or mixed)."
         required: false
         default: "sm37"
         type: choice
-        options: ["sm37", "sm61", "sm86"]
+        options: ["sm37", "sm37-2die", "sm61", "sm86", "sm37-sm61", "sm37-sm86"]
       verify_sm61:
         description: "Also deploy and verify the candidate image on sm61 (GTX 1080 Ti)"
+        required: false
+        default: false
+        type: boolean
+      verify_sm37_2die:
+        description: "Also deploy and verify the candidate image on sm37-2die (1x Tesla K80, includes K80 launches)"
+        required: false
+        default: false
+        type: boolean
+      verify_sm37_sm61:
+        description: "Also deploy and verify the candidate image on sm37-sm61 (mixed GTX 1080 Ti + Tesla K80)"
         required: false
         default: false
         type: boolean
@@ -71,14 +81,21 @@ jobs:
       scope: active
       checks: auto
       include_core_8k: true
-      include_launches: true
+      include_moe_64k: true
+      include_launches: ${{ inputs.runner_label == 'sm37' || inputs.runner_label == 'sm37-2die' }}
       release_tag: ${{ inputs.release_tag }}
       image: ${{ needs.build.outputs.candidate_image }}
       runner_label: ${{ inputs.runner_label }}
 
+  # Chain optional multi-tier verifications sequentially after the primary tier so
+  # tiers hosted on the same multi-GPU runner (sm61 -> sm37-2die -> sm37-sm61) never
+  # contend on shared GPUs or yield targets.
   deploy_sm61:
-    needs: build
-    if: inputs.verify_sm61
+    needs: [build, verify]
+    if: >-
+      always() && inputs.verify_sm61 && inputs.runner_label != 'sm61' &&
+      needs.build.result == 'success' &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     uses: ./.github/workflows/deploy.yml
     with:
       restart: ${{ inputs.restart }}
@@ -87,21 +104,85 @@ jobs:
 
   verify_sm61:
     needs: [build, deploy_sm61]
-    if: inputs.verify_sm61
+    if: inputs.verify_sm61 && inputs.runner_label != 'sm61'
     uses: ./.github/workflows/verify.yml
     secrets: inherit
     with:
       scope: active
       checks: auto
       include_core_8k: true
+      include_moe_64k: true
       include_launches: false
       release_tag: ${{ inputs.release_tag }}
       image: ${{ needs.build.outputs.candidate_image }}
       runner_label: sm61
 
+  deploy_sm37_2die:
+    needs: [build, verify, verify_sm61]
+    if: >-
+      always() && inputs.verify_sm37_2die && inputs.runner_label != 'sm37-2die' &&
+      needs.build.result == 'success' &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (needs.verify_sm61.result == 'success' || needs.verify_sm61.result == 'skipped')
+    uses: ./.github/workflows/deploy.yml
+    with:
+      restart: ${{ inputs.restart }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm37-2die
+
+  verify_sm37_2die:
+    needs: [build, deploy_sm37_2die]
+    if: inputs.verify_sm37_2die && inputs.runner_label != 'sm37-2die'
+    uses: ./.github/workflows/verify.yml
+    secrets: inherit
+    with:
+      scope: active
+      checks: auto
+      include_core_8k: true
+      include_moe_64k: true
+      include_launches: true
+      release_tag: ${{ inputs.release_tag }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm37-2die
+
+  deploy_sm37_sm61:
+    needs: [build, verify, verify_sm61, verify_sm37_2die]
+    if: >-
+      always() && inputs.verify_sm37_sm61 && inputs.runner_label != 'sm37-sm61' &&
+      needs.build.result == 'success' &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (needs.verify_sm61.result == 'success' || needs.verify_sm61.result == 'skipped') &&
+      (needs.verify_sm37_2die.result == 'success' || needs.verify_sm37_2die.result == 'skipped')
+    uses: ./.github/workflows/deploy.yml
+    with:
+      restart: ${{ inputs.restart }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm37-sm61
+
+  verify_sm37_sm61:
+    needs: [build, deploy_sm37_sm61]
+    if: inputs.verify_sm37_sm61 && inputs.runner_label != 'sm37-sm61'
+    uses: ./.github/workflows/verify.yml
+    secrets: inherit
+    with:
+      scope: active
+      checks: auto
+      include_core_8k: true
+      include_moe_64k: true
+      include_launches: false
+      release_tag: ${{ inputs.release_tag }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm37-sm61
+
   deploy_sm86:
-    needs: build
-    if: inputs.verify_sm86
+    needs: [build, verify, verify_sm61, verify_sm37_2die, verify_sm37_sm61]
+    if: >-
+      always() && inputs.verify_sm86 && inputs.runner_label != 'sm86' &&
+      needs.build.result == 'success' &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (needs.verify_sm61.result == 'success' || needs.verify_sm61.result == 'skipped') &&
+      (needs.verify_sm37_2die.result == 'success' || needs.verify_sm37_2die.result == 'skipped') &&
+      (needs.verify_sm37_sm61.result == 'success' || needs.verify_sm37_sm61.result == 'skipped')
     uses: ./.github/workflows/deploy.yml
     with:
       restart: ${{ inputs.restart }}
@@ -110,25 +191,28 @@ jobs:
 
   verify_sm86:
     needs: [build, deploy_sm86]
-    if: inputs.verify_sm86
+    if: inputs.verify_sm86 && inputs.runner_label != 'sm86'
     uses: ./.github/workflows/verify.yml
     secrets: inherit
     with:
       scope: active
       checks: auto
       include_core_8k: true
+      include_moe_64k: true
       include_launches: false
       release_tag: ${{ inputs.release_tag }}
       image: ${{ needs.build.outputs.candidate_image }}
       runner_label: sm86
 
   promote:
-    needs: [build, verify, verify_sm61, verify_sm86]
+    needs: [build, verify, verify_sm61, verify_sm37_2die, verify_sm37_sm61, verify_sm86]
     if: >-
       always() && inputs.promote_image &&
       needs.build.result == 'success' &&
       needs.verify.result == 'success' &&
       (needs.verify_sm61.result == 'success' || needs.verify_sm61.result == 'skipped') &&
+      (needs.verify_sm37_2die.result == 'success' || needs.verify_sm37_2die.result == 'skipped') &&
+      (needs.verify_sm37_sm61.result == 'success' || needs.verify_sm37_sm61.result == 'skipped') &&
       (needs.verify_sm86.result == 'success' || needs.verify_sm86.result == 'skipped')
     runs-on: [self-hosted, "${{ inputs.runner_label }}"]
     environment: cicd-1

@@ -21,7 +21,7 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check, readable, type Reply, type Verdict } from './check.js';
+import { check, replyForJudge, type PlacementKind, type Reply, type Verdict } from './check.js';
 import { prompt } from './prompts.js';
 import { Judge, type Judgment } from './judge.js';
 import { publish, pipelineReport, runReport, type EvalRow, type LaunchRow } from './report.js';
@@ -42,9 +42,10 @@ export interface Metrics {
   saturated?: boolean;
   /** models.ts: whether the model was on the server or had to be pulled. */
   model?: 'present' | 'pulled';
-  /** throughput.ts: the share of the model on the GPU, and its VRAM per die. */
+  /** infer/throughput: share of the model on GPU, VRAM per die, and post-run placement class. */
   gpuPct?: number;
   vramMib?: string;
+  placement?: PlacementKind;
 }
 
 /**
@@ -190,7 +191,26 @@ async function judgment(judge: Judge, r: Result, question: { template: string; g
   if (judgeError) return { verdict: 'abstain', reason: `the judge did not start: ${judgeError}` };
   if (question.grounded && !r.groundedOn) return { verdict: 'abstain', reason: 'grounded judge has no tool result to check against' };
   process.stderr.write(`  [judge] ${r.model} (${r.prompt})...\n`);
-  return judge.ask(question.template, readable(r.reply), r.groundedOn);
+  const text = replyForJudge(r.reply);
+  const first = await judge.ask(question.template, text, r.groundedOn);
+  // Clipped thinking-only replies (num_predict hit before an answer) occasionally draw a
+  // stochastic false-yes from the judge (#804). Confirm an unexpected failing verdict with
+  // 2 additional fresh sessions (2-of-3 majority) while keeping normal replies single-pass.
+  const clippedThinking = !r.reply.response.trim() && r.reply.doneReason === 'length';
+  if (clippedThinking && r.judgePass === 'no' && first.verdict === 'yes') {
+    process.stderr.write(`  [judge] ${r.model} (${r.prompt}) clipped thinking drew 'yes' — confirming (2-of-3)...\n`);
+    const second = await judge.ask(question.template, text, r.groundedOn);
+    const third = await judge.ask(question.template, text, r.groundedOn);
+    const votes = [first, second, third];
+    const noCount = votes.filter((v) => v.verdict === 'no').length;
+    if (noCount >= 2) {
+      const winner = votes.find((v) => v.verdict === 'no')!;
+      return { verdict: 'no', reason: `judge said no (${noCount}/3 majority)`, thinking: winner.thinking };
+    }
+    const yesCount = votes.filter((v) => v.verdict === 'yes').length;
+    return { verdict: first.verdict, reason: `judge said ${first.verdict} (${yesCount}/3 yes)`, thinking: first.thinking };
+  }
+  return first;
 }
 
 /** Judge every reply the run recorded; a reply passes when every check passed and the judge gave the passing answer. */

@@ -15,6 +15,7 @@
 #   OLLAMA37_JUDGE_GPU_DEVICES optional judge-only GPU override (default: OLLAMA37_GPU_DEVICES, #776)
 #   OLLAMA37_JUDGE_CONTAINER   container name (default ollama37-judge)
 #   OLLAMA37_JUDGE_PORT        host port (default 11435)
+#   OLLAMA37_JUDGE_CTX         judge context length (default 8192, #804)
 set -euo pipefail
 
 NAME=${OLLAMA37_JUDGE_CONTAINER:-ollama37-judge}
@@ -23,6 +24,7 @@ IMAGE=${JUDGE_IMAGE:?judge-up: JUDGE_IMAGE must name the pinned judge image}
 MODEL=ornith-1.5:9b
 DIGEST=e5df7dcdd8a263994df62d610317e07be0d6af23f96fcbd8543273058fce575e
 PORT=${OLLAMA37_JUDGE_PORT:-11435}
+CTX=${OLLAMA37_JUDGE_CTX:-8192}
 GPU_DEVICES=${OLLAMA37_JUDGE_GPU_DEVICES:-${OLLAMA37_GPU_DEVICES:-all}}
 MODELS=${OLLAMA37_MODELS_DIR:?judge-up: OLLAMA37_MODELS_DIR must name the model store}
 
@@ -33,6 +35,7 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --runtime=nvidia \
   -e NVIDIA_VISIBLE_DEVICES="$GPU_DEVICES" \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+  -e OLLAMA_CONTEXT_LENGTH="$CTX" \
   -e OLLAMA_NOPRUNE=1 \
   -p "$PORT:11434" \
   -v "$MODELS:/root/.ollama/models:ro" "$IMAGE" >/dev/null
@@ -43,4 +46,4 @@ for _ in $(seq 1 60); do tags=$(curl -sf "http://localhost:$PORT/api/tags") && b
 ver=$(curl -sf "http://localhost:$PORT/api/version" | jq -r '.version // "unknown"')
 got=$(jq -r --arg m "$MODEL" '.models[] | select(.name == $m) | .digest' <<<"$tags")
 [ "$got" = "$DIGEST" ] || { echo "judge-up: $MODEL is '${got:-missing}', want $DIGEST" >&2; exit 1; }
-echo "judge-up: $MODEL on $IMAGE (version $ver), :$PORT"
+echo "judge-up: $MODEL on $IMAGE (version $ver, ctx=$CTX), :$PORT"

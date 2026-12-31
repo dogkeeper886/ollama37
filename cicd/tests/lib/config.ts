@@ -24,7 +24,7 @@ export const config = {
   promptsFile: env.OLLAMA37_PROMPTS ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'prompts.yaml'),
   /** The Schema.org JSON-LD model catalog (#723). */
   catalogFile: env.OLLAMA37_CATALOG ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'models.jsonld'),
-  /** Runner VRAM ceiling in GiB for catalog filtering; unset = no ceiling. */
+  /** Runner VRAM ceiling in GiB for long-context spill checks (catalog runs unified across all tiers). */
   maxVramGib: env.OLLAMA37_MAX_VRAM_GIB ? Number(env.OLLAMA37_MAX_VRAM_GIB) : undefined,
   /** GitHub's job summary, which the report is appended to. */
   stepSummary: env.GITHUB_STEP_SUMMARY,

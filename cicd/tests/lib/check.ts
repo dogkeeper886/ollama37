@@ -31,6 +31,21 @@ export interface Verdict {
 /** The text a reader should see: the answer, else the reasoning when that is all there is. */
 export const readable = (r: Reply): string => r.response.trim() || r.thinking.trim();
 
+/**
+ * The text handed to the judge. When a thinking model hit the output token
+ * budget before emitting an answer (`doneReason === 'length'` with an empty
+ * `response`), mark the cutoff in the same style as `judge.ts`'s `cut()` so
+ * the judge does not mistake a token-budget cutoff for broken output (#804).
+ */
+export function replyForJudge(r: Reply): string {
+  const text = readable(r);
+  if (!r.response.trim() && r.doneReason === 'length' && text) {
+    const limit = r.evalCount > 0 ? `${r.evalCount}-token ` : '';
+    return `${text}... (cut here at the ${limit}output limit)`;
+  }
+  return text;
+}
+
 /** True when `s` is its first `u` characters repeated, for a unit of 1..50. Short replies are exempt. */
 function isLoop(s: string): boolean {
   for (let u = 1; u <= 50; u++) {
@@ -87,10 +102,20 @@ const HEADROOM: Record<string, number> = { 'ornith:35b': 0.9 };
 export const fits = (vram: DieUsage, model: string): boolean =>
   vram.dies <= 1 || vram.totalMib > (vram.dies - 1) * config.dieMib * (HEADROOM[model] ?? 1);
 
+/** Post-run weight placement derived from live /api/ps GPU residency. */
+export type PlacementKind = 'vram-fit' | 'sysram-offload';
+
+/** Classify loaded placement from /api/ps gpuPct: 100% stays in VRAM, <100% spills to system RAM. */
+export const classifyPlacement = (gpuPct: number): PlacementKind =>
+  gpuPct >= 100 ? 'vram-fit' : 'sysram-offload';
+
 /** The model's weights are resident on the GPU, on no more dies than they need. */
-export function placement(vram: DieUsage, model: string): { resident: Verdict; dies: Verdict } {
-  const reason = `${vram.totalMib} MiB across ${vram.dies} die(s)`;
-  return { resident: { pass: vram.totalMib > 0, reason }, dies: { pass: fits(vram, model), reason } };
+export function placement(vram: DieUsage, model: string, gpuPct?: number, kind?: PlacementKind): { resident: Verdict; dies: Verdict } {
+  const base = `${vram.totalMib} MiB across ${vram.dies} die(s)`;
+  const tag = kind ?? (gpuPct !== undefined ? classifyPlacement(gpuPct) : undefined);
+  const reason = gpuPct !== undefined && tag ? `${base}, ${gpuPct}% GPU (${tag})` : base;
+  const residentPass = vram.totalMib > 0 && (gpuPct === undefined || gpuPct > 0);
+  return { resident: { pass: residentPass, reason }, dies: { pass: fits(vram, model), reason } };
 }
 
 /** A prompt that filled the window was cut, so prefill was timed over a prompt nobody sent. */

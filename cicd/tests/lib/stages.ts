@@ -5,13 +5,13 @@
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { converse, countedRequest, generate, load, loadDefault, offload, showModel, toolRounds, unload, type ModelShow } from './ollama.js';
+import { converse, countedRequest, generate, load, loadDefault, offload, showModel, toolRounds, totalLayers, unload, type ModelShow } from './ollama.js';
 import { launchesText, prompt, promptsFor } from './prompts.js';
 import { Menu } from './mcp.js';
 import { config, mcpServers } from './config.js';
 import { loadCatalog } from './catalog.js';
-import { launchCount, prefillCounts, serverVram } from './gpu.js';
-import { fits, inWindow, launches, newTurnOnly, onGpu, placement, schemaErrors, toolsInPrompt } from './check.js';
+import { launchCount, loggedPlacement, prefillCounts, serverVram } from './gpu.js';
+import { classifyPlacement, fits, inWindow, launches, newTurnOnly, onGpu, placement, schemaErrors, toolsInPrompt, type PlacementKind } from './check.js';
 import { sizeOptions } from './args.js';
 import { grade } from './graders.js';
 import { errorText } from './errors.js';
@@ -26,8 +26,12 @@ const MCP_EVIDENCE = 'results/mcp-eval';
 /** A read-only TestLink call: it answers only when TestLink is up and the key is valid. */
 const MCP_PROBE = 'list_projects';
 
+/** Last observed log-backed placement for the currently resident model (reused when alreadyLoaded). */
+const residentPlacement = new Map<string, PlacementKind>();
+
 /** Inference + VRAM placement + model-specific paths (image, audio, time-tool). Leaves weights resident. */
 export async function runInferStage(run: Run, model: string, had?: 'present' | 'pulled'): Promise<void> {
+  const since = new Date(Date.now() - 2000);
   const r = await generate(run, model, INFER_PROMPT);
   let vram = serverVram();
   // Placement is not deterministic: now and then a model spills onto one die more
@@ -37,7 +41,14 @@ export async function runInferStage(run: Run, model: string, had?: 'present' | '
     await load(model, INFER_PROMPT);
     vram = serverVram();
   }
-  Object.assign(r.checks, placement(vram, model));
+  const gpu = await offload(model);
+  const layers = await totalLayers(model);
+  const kind = loggedPlacement(since, layers) ?? classifyPlacement(gpu);
+  residentPlacement.set(model, kind);
+  r.metrics.gpuPct = gpu;
+  r.metrics.vramMib = `${vram.totalMib}/${vram.dies}die`;
+  r.metrics.placement = kind;
+  Object.assign(r.checks, placement(vram, model, gpu, kind));
   if (had) r.metrics.model = had;
   // Model-specific paths, while the weights are resident.
   for (const name of promptsFor(model)) {
@@ -76,14 +87,20 @@ export async function runThroughputStage(run: Run, model: string, opts: Throughp
   // The request that loads a model reserves its compute graph, so the options
   // that size it go on the load, not only on the timed request.
   const hasCustomOptions = Object.keys(options).length > 0;
-  if (!opts.alreadyLoaded || hasCustomOptions) {
+  const reloading = !opts.alreadyLoaded || hasCustomOptions;
+  const since = new Date(Date.now() - 2000);
+  if (reloading) {
     await load(model, opts.promptName, { options });
   }
   const r = await generate(run, model, opts.promptName, { options });
   const gpu = await offload(model);
   const vram = serverVram();
+  const layers = reloading ? await totalLayers(model) : undefined;
+  const kind = (reloading ? loggedPlacement(since, layers) : residentPlacement.get(model)) ?? classifyPlacement(gpu);
+  residentPlacement.set(model, kind);
   r.metrics.gpuPct = gpu;
   r.metrics.vramMib = `${vram.totalMib}/${vram.dies}die`;
+  r.metrics.placement = kind;
   if (numCtx) r.checks.window = inWindow(r.metrics.inTokens, numCtx);
   if (ownCtx) r.checks.gpu = onGpu(gpu, bar, oversized);
 }
