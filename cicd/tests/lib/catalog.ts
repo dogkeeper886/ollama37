@@ -146,13 +146,13 @@ export interface SelectOptions {
   tags?: string[];
   /** Keep only models carrying at least one tag in this list. */
   anyTag?: string[];
-  /** Hardware VRAM ceiling in GiB; defaults to OLLAMA37_MAX_VRAM_GIB when set. */
+  /** Optional explicit VRAM ceiling in GiB; unset runs the unified catalog across all tiers. */
   maxVramGib?: number;
   /** Pre-loaded catalog instance. */
   catalog?: Catalog;
 }
 
-/** Select models from the catalog by set, tags, and hardware VRAM budget. */
+/** Select models from the unified catalog by set, tags, and optional explicit VRAM filter. */
 export function selectModels(opts: SelectOptions = {}): CatalogModel[] {
   const catalog = opts.catalog ?? loadCatalog();
   const set = opts.set ?? 'active';
@@ -173,9 +173,8 @@ export function selectModels(opts: SelectOptions = {}): CatalogModel[] {
   if (opts.anyTag?.length) {
     list = list.filter((m) => opts.anyTag!.some((t) => m.tags.includes(t)));
   }
-  const budget = opts.maxVramGib ?? (set === 'moe-64k' ? undefined : config.maxVramGib);
-  if (budget !== undefined) {
-    list = list.filter((m) => m.memoryGib <= budget);
+  if (opts.maxVramGib !== undefined) {
+    list = list.filter((m) => m.memoryGib <= opts.maxVramGib!);
   }
   return list;
 }

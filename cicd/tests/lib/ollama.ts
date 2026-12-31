@@ -87,6 +87,26 @@ export async function offload(model: string): Promise<number> {
   return m && m.size ? Math.round((m.size_vram / m.size) * 100) : 0;
 }
 
+const layerCountCache = new Map<string, number | undefined>();
+
+/** Total transformer + output layers (`*.block_count + 1`) from /api/show; cached per model. */
+export async function totalLayers(model: string): Promise<number | undefined> {
+  if (layerCountCache.has(model)) return layerCountCache.get(model);
+  try {
+    const s = await client.show({ model });
+    const raw = s.model_info as unknown;
+    const entries: [string, unknown][] = raw instanceof Map ? Array.from(raw.entries()) : Object.entries((raw ?? {}) as Record<string, unknown>);
+    const hit = entries.find(([k]) => k.endsWith('.block_count'));
+    const blocks = hit ? Number(hit[1]) : NaN;
+    const total = Number.isInteger(blocks) && blocks > 0 ? blocks + 1 : undefined;
+    layerCountCache.set(model, total);
+    return total;
+  } catch {
+    layerCountCache.set(model, undefined);
+    return undefined;
+  }
+}
+
 /**
  * Load the weights for the named prompt without generating (an empty prompt). The
  * load decides the VRAM reservation, so it carries the same options the prompt's

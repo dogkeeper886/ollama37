@@ -29,11 +29,11 @@ on:
         default: ""
         type: string
       runner_label:
-        description: "Which host builds. sm37 = Tesla K80 (the builder image is cached there)."
+        description: "Which host builds (sm37 = 4-die K80, sm37-2die = 2-die K80, sm61 = 1080 Ti, sm86 = 3060, or mixed)."
         required: false
         default: "sm37"
         type: choice
-        options: ["sm37", "sm61", "sm86"]
+        options: ["sm37", "sm37-2die", "sm61", "sm86", "sm37-sm61", "sm37-sm86"]
   workflow_call:
     inputs:
       build_image: { required: false, default: false, type: boolean }

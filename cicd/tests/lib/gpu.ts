@@ -12,6 +12,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import type { PlacementKind } from './check.js';
 import { config } from './config.js';
 
 const { container: CONTAINER, launchFile: LAUNCH_FILE } = config;
@@ -70,6 +71,46 @@ function loggedPrefills(since: Date): number[] | undefined {
   if (r.status !== 0) return undefined;
   return `${r.stdout}${r.stderr}`.split('\n').filter((l) => /\bmsg="?completion\b/.test(l))
     .map((l) => Number(/\bprefill_tokens=(\d+)/.exec(l)?.[1] ?? NaN));
+}
+
+/**
+ * Parse the last model-load placement line emitted by ollama37 in `logText`:
+ * - Go engine (`llm/server.go`): `operation=commit layers="N[...]" host_expert_layers=M`
+ * - llama.cpp engine (`llm/memory.go`): `msg=offload ... layers.model=M layers.offload=N`
+ * Distinguishes true layer/expert sys-RAM spill from host-pinned encoders/PLE/n-gram tables (#684).
+ */
+export function parseLoadPlacement(logText: string, totalLayers?: number): PlacementKind | undefined {
+  let result: PlacementKind | undefined;
+  for (const line of logText.split('\n')) {
+    const goMatch = /operation=commit\b.*\blayers="?(\d+)\[.*?\bhost_expert_layers=(\d+)/.exec(line);
+    if (goMatch) {
+      const placed = Number(goMatch[1]);
+      const hostExperts = Number(goMatch[2]);
+      if (hostExperts > 0 || (totalLayers !== undefined && placed < totalLayers)) {
+        result = 'sysram-offload';
+      } else {
+        result = 'vram-fit';
+      }
+      continue;
+    }
+    const llamaMatch = /\bmsg="?offload\b.*\blayers\.model=(\d+)\s+layers\.offload=(\d+)/.exec(line);
+    if (llamaMatch) {
+      const modelLayers = Number(llamaMatch[1]);
+      const offloaded = Number(llamaMatch[2]);
+      result = offloaded < modelLayers ? 'sysram-offload' : 'vram-fit';
+    }
+  }
+  return result;
+}
+
+/**
+ * True post-run layer/expert placement from the container's load log since `since`.
+ * Returns undefined when the container log is unavailable or no load occurred since `since`.
+ */
+export function loggedPlacement(since: Date, totalLayers?: number): PlacementKind | undefined {
+  const r = spawnSync('docker', ['logs', '--since', since.toISOString(), CONTAINER], { encoding: 'utf8' });
+  if (r.status !== 0) return undefined;
+  return parseLoadPlacement(`${r.stdout}${r.stderr}`, totalLayers);
 }
 
 /**

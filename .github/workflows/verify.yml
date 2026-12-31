@@ -29,12 +29,17 @@ on:
         default: "auto"
         type: string
       include_launches:
-        description: "Also run isolated K80 (sm37) launch-count check with launch-count.sh on/off"
+        description: "Also run isolated K80 (sm37 / sm37-2die) launch-count check with launch-count.sh on/off"
         required: false
         default: false
         type: boolean
       include_core_8k:
         description: "Also run 8k farewell-summary throughput on #set/core models"
+        required: false
+        default: false
+        type: boolean
+      include_moe_64k:
+        description: "Also run 64k farewell-summary-64k throughput on #set/moe-64k models"
         required: false
         default: false
         type: boolean
@@ -65,6 +70,7 @@ on:
       checks: { required: false, default: "auto", type: string }
       include_launches: { required: false, default: false, type: boolean }
       include_core_8k: { required: false, default: false, type: boolean }
+      include_moe_64k: { required: false, default: false, type: boolean }
       num_ctx: { required: false, type: string }
       release_tag: { required: false, type: string }
       image: { required: false, default: "", type: string }
@@ -83,6 +89,7 @@ jobs:
       CHECKS: ${{ inputs.checks || 'auto' }}
       INCLUDE_LAUNCHES: ${{ inputs.include_launches }}
       INCLUDE_CORE_8K: ${{ inputs.include_core_8k }}
+      INCLUDE_MOE_64K: ${{ inputs.include_moe_64k }}
       NUM_CTX: ${{ inputs.num_ctx }}
       RELEASE_TAG: ${{ inputs.release_tag }}
       OLLAMA37_IMAGE: ${{ inputs.image }}
@@ -120,7 +127,7 @@ jobs:
           fi
 
           need_canary="false"
-          if [ "$INCLUDE_CORE_8K" = "true" ] || [ "$pipe_checks" = "auto" ] \
+          if [ "$INCLUDE_CORE_8K" = "true" ] || [ "$INCLUDE_MOE_64K" = "true" ] || [ "$pipe_checks" = "auto" ] \
              || [[ ",$pipe_checks," == *",infer,"* ]] || [[ ",$pipe_checks," == *",throughput,"* ]] \
              || [[ ",$pipe_checks," == *",throughput-8k,"* ]] || [[ ",$pipe_checks," == *",throughput-64k,"* ]]; then
             need_canary="true"
@@ -162,17 +169,22 @@ jobs:
         working-directory: cicd/tests
         run: npx tsx pipeline.ts --scope core --checks throughput-8k ${NUM_CTX:+--num-ctx "$NUM_CTX"} --output results/core-8k.json
 
+      - name: Run MoE 64k throughput
+        if: (success() || failure()) && inputs.include_moe_64k && steps.canary.outcome != 'failure'
+        working-directory: cicd/tests
+        run: npx tsx pipeline.ts --scope moe-64k --checks auto --output results/moe-64k.json
+
       - name: Yield GPU for launches
-        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37' && steps.canary.outcome != 'failure'
+        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && (env.RUNNER_LABEL == 'sm37' || env.RUNNER_LABEL == 'sm37-2die') && steps.canary.outcome != 'failure'
         run: cicd/scripts/gpu-yield.sh
 
       - name: Count launches (on)
         id: launch_on
-        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37' && steps.canary.outcome != 'failure'
+        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && (env.RUNNER_LABEL == 'sm37' || env.RUNNER_LABEL == 'sm37-2die') && steps.canary.outcome != 'failure'
         run: cicd/scripts/launch-count.sh on
 
       - name: Run launches
-        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && env.RUNNER_LABEL == 'sm37' && steps.launch_on.outcome == 'success'
+        if: (success() || failure()) && steps.plan.outputs.want_launches == 'true' && (env.RUNNER_LABEL == 'sm37' || env.RUNNER_LABEL == 'sm37-2die') && steps.launch_on.outcome == 'success'
         working-directory: cicd/tests
         run: |
           set -euo pipefail
@@ -205,7 +217,7 @@ jobs:
         run: |
           set -euo pipefail
           inputs=()
-          for f in results/pipeline.json results/core-8k.json results/launches.json; do
+          for f in results/pipeline.json results/core-8k.json results/moe-64k.json results/launches.json; do
             [ -f "$f" ] && inputs+=("$f")
           done
           [ "${#inputs[@]}" -gt 0 ] || exit 0

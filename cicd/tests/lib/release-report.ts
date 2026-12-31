@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCatalog, type Catalog } from './catalog.js';
+import { classifyPlacement, type PlacementKind } from './check.js';
 
 export type StageTechnique =
   | 'models'
@@ -82,11 +83,11 @@ export interface ReleaseMeta {
 
 export interface ModelSummary {
   model: string;
-  infer?: { pass: boolean; dies?: number; vramMib?: number; gpuPct?: number; extras?: string[]; note?: string };
+  infer?: { pass: boolean; dies?: number; vramMib?: number; gpuPct?: number; placement?: PlacementKind; extras?: string[]; note?: string };
   launches?: { pass: boolean; perToken: number; baseline?: number };
-  short?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number };
-  long8k?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number; gpuPct?: number };
-  long64k?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number; gpuPct?: number };
+  short?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number; gpuPct?: number; placement?: PlacementKind };
+  long8k?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number; gpuPct?: number; placement?: PlacementKind };
+  long64k?: { pass: boolean; prefillTps: number; decodeTps: number; inTokens?: number; outTokens?: number; gpuPct?: number; placement?: PlacementKind };
   mcp?: { pass: boolean; passed: number; total: number };
 }
 
@@ -102,6 +103,13 @@ const getProp = (props: PropertyValue[] | undefined, name: string): string | num
 const getNum = (props: PropertyValue[] | undefined, name: string): number | undefined => {
   const v = getProp(props, name);
   return typeof v === 'number' ? v : undefined;
+};
+
+const getPlacement = (props: PropertyValue[] | undefined): PlacementKind | undefined => {
+  const v = getProp(props, 'placement');
+  if (v === 'vram-fit' || v === 'sysram-offload') return v;
+  const gpuPct = getNum(props, 'gpuPct');
+  return gpuPct !== undefined ? classifyPlacement(gpuPct) : undefined;
 };
 
 /** Resolve a release identifier like "v2.4.0-sm37" or an explicit file path. */
@@ -159,7 +167,7 @@ interface RawReply {
   model: string;
   prompt: string;
   pass: boolean;
-  metrics?: { inTokens?: number; outTokens?: number; prefillTps?: number; decodeTps?: number; gpuPct?: number; vramMib?: string };
+  metrics?: { inTokens?: number; outTokens?: number; prefillTps?: number; decodeTps?: number; gpuPct?: number; vramMib?: string; placement?: PlacementKind };
   checks?: Record<string, { pass: boolean; reason: string }>;
 }
 
@@ -229,6 +237,8 @@ export function ingestArtifacts(
         if (r.metrics?.inTokens !== undefined) props.push(prop('inTokens', r.metrics.inTokens, 'tokens'));
         if (r.metrics?.outTokens !== undefined) props.push(prop('outTokens', r.metrics.outTokens, 'tokens'));
         if (r.metrics?.gpuPct !== undefined) props.push(prop('gpuPct', r.metrics.gpuPct, '%'));
+        const place = r.metrics?.placement ?? (r.metrics?.gpuPct !== undefined ? classifyPlacement(r.metrics.gpuPct) : undefined);
+        if (place) props.push(prop('placement', place));
         const vm = parseVramMetric(r.metrics?.vramMib);
         if (vm.vramMib !== undefined) props.push(prop('vramMib', vm.vramMib, 'MiB'));
         if (vm.dies !== undefined) props.push(prop('dies', vm.dies, 'dies'));
@@ -252,13 +262,18 @@ export function ingestArtifacts(
       const { ref, slug } = aboutRef(model);
       const pass = list.every((r) => r.pass);
       const first = list[0];
-      const vram = parseVramReason(first.checks?.dies?.reason ?? first.checks?.resident?.reason);
+      const vm = parseVramMetric(first.metrics?.vramMib);
+      const vr = parseVramReason(first.checks?.dies?.reason ?? first.checks?.resident?.reason);
+      const vram = { vramMib: vm.vramMib ?? vr.vramMib, dies: vm.dies ?? vr.dies };
       const props: PropertyValue[] = [
         prop('pass', pass),
         prop('prompts', list.map((r) => `${r.prompt}:${r.pass ? 'pass' : 'fail'}`).join(',')),
       ];
       if (vram.vramMib !== undefined) props.push(prop('vramMib', vram.vramMib, 'MiB'));
       if (vram.dies !== undefined) props.push(prop('dies', vram.dies, 'dies'));
+      if (first.metrics?.gpuPct !== undefined) props.push(prop('gpuPct', first.metrics.gpuPct, '%'));
+      const place = first.metrics?.placement ?? (first.metrics?.gpuPct !== undefined ? classifyPlacement(first.metrics.gpuPct) : undefined);
+      if (place) props.push(prop('placement', place));
       const failedChecks = list.flatMap((r) =>
         Object.entries(r.checks ?? {}).filter(([, v]) => !v.pass).map(([k, v]) => `${k}: ${v.reason}`),
       );
@@ -405,6 +420,8 @@ export function summarizeReport(doc: ReleaseReportDoc, catalog: Catalog = loadCa
         pass,
         dies: getNum(props, 'dies'),
         vramMib: getNum(props, 'vramMib'),
+        gpuPct: getNum(props, 'gpuPct'),
+        placement: getPlacement(props),
         ...(extras.length ? { extras } : {}),
         note: typeof getProp(props, 'failedChecks') === 'string' ? String(getProp(props, 'failedChecks')) : undefined,
       };
@@ -418,6 +435,8 @@ export function summarizeReport(doc: ReleaseReportDoc, catalog: Catalog = loadCa
         decodeTps: decode,
         inTokens: getNum(props, 'inTokens'),
         outTokens: getNum(props, 'outTokens'),
+        gpuPct: getNum(props, 'gpuPct'),
+        placement: getPlacement(props),
       };
     } else if (obs.measurementTechnique === 'throughput:farewell-summary') {
       const decode = getNum(props, 'decodeTps') ?? (typeof obs.value === 'object' ? obs.value.value : 0);
@@ -428,6 +447,7 @@ export function summarizeReport(doc: ReleaseReportDoc, catalog: Catalog = loadCa
         inTokens: getNum(props, 'inTokens'),
         outTokens: getNum(props, 'outTokens'),
         gpuPct: getNum(props, 'gpuPct'),
+        placement: getPlacement(props),
       };
     } else if (obs.measurementTechnique === 'throughput:farewell-summary-64k') {
       const decode = getNum(props, 'decodeTps') ?? (typeof obs.value === 'object' ? obs.value.value : 0);
@@ -438,6 +458,7 @@ export function summarizeReport(doc: ReleaseReportDoc, catalog: Catalog = loadCa
         inTokens: getNum(props, 'inTokens'),
         outTokens: getNum(props, 'outTokens'),
         gpuPct: getNum(props, 'gpuPct'),
+        placement: getPlacement(props),
       };
     } else if (obs.measurementTechnique === 'mcp-eval' && typeof obs.value === 'object') {
       row.mcp = { pass, passed: obs.value.value, total: obs.value.maxValue ?? obs.value.value };
@@ -554,6 +575,29 @@ export function diffReports(baseDoc: ReleaseReportDoc, headDoc: ReleaseReportDoc
       }
     }
 
+    for (const [label, bStage, hStage] of [
+      ['infer', base?.infer, head?.infer],
+      ['short', base?.short, head?.short],
+      ['8k', base?.long8k, head?.long8k],
+      ['64k', base?.long64k, head?.long64k],
+    ] as [string, { placement?: PlacementKind; gpuPct?: number } | undefined, { placement?: PlacementKind; gpuPct?: number } | undefined][]) {
+      if (!bStage?.placement || !hStage?.placement) continue;
+      if (bStage.placement === 'vram-fit' && hStage.placement === 'sysram-offload') {
+        regressed = true;
+        reasons.push(`${label} placement vram-fit → sysram-offload${hStage.gpuPct !== undefined ? ` (${hStage.gpuPct}%)` : ''}`);
+      } else if (bStage.placement === 'sysram-offload' && hStage.placement === 'vram-fit') {
+        improved = true;
+      } else if (bStage.gpuPct !== undefined && hStage.gpuPct !== undefined) {
+        const delta = hStage.gpuPct - bStage.gpuPct;
+        if (delta <= -thresholdPct) {
+          regressed = true;
+          reasons.push(`${label} gpuPct ${bStage.gpuPct}% → ${hStage.gpuPct}%`);
+        } else if (delta >= thresholdPct) {
+          improved = true;
+        }
+      }
+    }
+
     const status: DiffStatus = failed ? 'FAIL' : regressed ? 'REGRESSED' : improved ? 'IMPROVED' : 'UNCHANGED';
     rows.push({ model, status, reasons, base, head, launchDelta, shortPrefillPct, shortDecodePct, longPrefillPct, longDecodePct, long64kPrefillPct, long64kDecodePct, mcpDelta });
   }
@@ -601,6 +645,42 @@ const fmtInfer = (s: ModelSummary | undefined): string => {
   return s.infer.extras?.length ? `PASS (${s.infer.extras.join(', ')})` : 'PASS';
 };
 
+interface PlacementSummary { placement: PlacementKind; gpuPct?: number }
+
+const summaryPlacement = (s: ModelSummary | undefined): PlacementSummary | undefined => {
+  if (!s) return undefined;
+  const stages: PlacementSummary[] = [s.infer, s.short, s.long8k, s.long64k].flatMap((x) =>
+    x?.placement ? [{ placement: x.placement, gpuPct: x.gpuPct }] : [],
+  );
+  if (stages.length === 0) return undefined;
+  const offloads = stages.filter((x) => x.placement === 'sysram-offload');
+  if (offloads.length > 0) {
+    const worst = offloads.reduce((a, b) => ((b.gpuPct ?? 100) < (a.gpuPct ?? 100) ? b : a));
+    return { placement: 'sysram-offload', gpuPct: worst.gpuPct };
+  }
+  return { placement: 'vram-fit', gpuPct: stages[0].gpuPct };
+};
+
+const fmtPlacementTag = (p: PlacementSummary): string =>
+  p.placement === 'sysram-offload' && p.gpuPct !== undefined ? `${p.placement} (${p.gpuPct}%)` : p.placement;
+
+const fmtPlacement = (head: ModelSummary | undefined, base?: ModelSummary, thresh = 5): string => {
+  const hp = summaryPlacement(head);
+  if (!hp) return '—';
+  const bp = summaryPlacement(base);
+  if (!bp) return fmtPlacementTag(hp);
+  if (bp.placement !== hp.placement) {
+    const cur = bp.placement === 'vram-fit' ? `**${fmtPlacementTag(hp)}**` : fmtPlacementTag(hp);
+    return `${fmtPlacementTag(bp)} → ${cur}`;
+  }
+  if (hp.placement === 'sysram-offload' && bp.gpuPct !== undefined && hp.gpuPct !== undefined && bp.gpuPct !== hp.gpuPct) {
+    const delta = hp.gpuPct - bp.gpuPct;
+    const cur = delta <= -thresh ? `**${hp.gpuPct}%**` : `${hp.gpuPct}%`;
+    return `sysram-offload (${bp.gpuPct}% → ${cur})`;
+  }
+  return fmtPlacementTag(hp);
+};
+
 const envLine = (r: ReportNode): string => {
   const parts = [`commit \`${r.about.identifier}\``, `date \`${r.datePublished.slice(0, 10)}\``];
   for (const p of r.additionalProperty) parts.push(`${p.name} \`${p.value}${p.unitText ? ` ${p.unitText}` : ''}\``);
@@ -609,27 +689,29 @@ const envLine = (r: ReportNode): string => {
 
 function matrixTable(rows: ModelSummary[]): string[] {
   const has64k = rows.some((s) => s.long64k !== undefined);
+  const hasPlacement = rows.some((s) => summaryPlacement(s) !== undefined);
   return [
-    `| Model | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
-    `| :--- | :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
+    `| Model |${hasPlacement ? ' Placement |' : ''} Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
+    `| :--- |${hasPlacement ? ' :---: |' : ''} :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
     ...rows.map((s) =>
-      `| \`${s.model}\` | ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} |${has64k ? ` ${fmtPair(s.long64k)} |` : ''} ${fmtMcp(s)} |`,
+      `| \`${s.model}\` |${hasPlacement ? ` ${fmtPlacement(s)} |` : ''} ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} |${has64k ? ` ${fmtPair(s.long64k)} |` : ''} ${fmtMcp(s)} |`,
     ),
   ];
 }
 
 function diffTable(rows: ModelDiff[], thresh: number): string[] {
   const has64k = rows.some((d) => d.head?.long64k !== undefined || d.base?.long64k !== undefined);
+  const hasPlacement = rows.some((d) => summaryPlacement(d.head) !== undefined || summaryPlacement(d.base) !== undefined);
   return [
-    `| Model | Status | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
-    `| :--- | :---: | :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
+    `| Model | Status |${hasPlacement ? ' Placement |' : ''} Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
+    `| :--- | :---: |${hasPlacement ? ' :---: |' : ''} :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
     ...rows.map((d) => {
       const badge = d.isNew && d.status === 'FAIL'
         ? '**NEW (FAIL)**'
         : d.status === 'FAIL' || d.status === 'REGRESSED'
           ? `**${d.status}**`
           : d.status;
-      return `| \`${d.model}\` | ${badge} | ${fmtInfer(d.head)} | ${fmtLaunch(d.head, d.launchDelta)} | ${fmtPair(d.head?.short, d.shortPrefillPct, d.shortDecodePct, thresh)} | ${fmtPair(d.head?.long8k, d.longPrefillPct, d.longDecodePct, thresh)} |${has64k ? ` ${fmtPair(d.head?.long64k, d.long64kPrefillPct, d.long64kDecodePct, thresh)} |` : ''} ${fmtMcp(d.head, d.base)} |`;
+      return `| \`${d.model}\` | ${badge} |${hasPlacement ? ` ${fmtPlacement(d.head, d.base, thresh)} |` : ''} ${fmtInfer(d.head)} | ${fmtLaunch(d.head, d.launchDelta)} | ${fmtPair(d.head?.short, d.shortPrefillPct, d.shortDecodePct, thresh)} | ${fmtPair(d.head?.long8k, d.longPrefillPct, d.longDecodePct, thresh)} |${has64k ? ` ${fmtPair(d.head?.long64k, d.long64kPrefillPct, d.long64kDecodePct, thresh)} |` : ''} ${fmtMcp(d.head, d.base)} |`;
     }),
   ];
 }
@@ -765,18 +847,19 @@ export function renderModelTrendMarkdown(model: string, docs: ReleaseReportDoc[]
     .map((doc) => ({ report: reportHeader(doc).report, s: summarizeReport(doc, catalog).get(model) }))
     .filter((e): e is { report: ReportNode; s: ModelSummary } => e.s !== undefined);
   const has64k = entries.some((e) => e.s.long64k !== undefined);
+  const hasPlacement = entries.some((e) => summaryPlacement(e.s) !== undefined);
   const lines: string[] = [
     `# Model Trend — \`${model}\``,
     '',
-    `| Release | Commit | Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
-    `| :--- | :--- | :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
+    `| Release | Commit |${hasPlacement ? ' Placement |' : ''} Infer | Launches/tok | Short P / D (tok/s) | 8k P / D (tok/s) |${has64k ? ' 64k P / D (tok/s) |' : ''} MCP |`,
+    `| :--- | :--- |${hasPlacement ? ' :---: |' : ''} :---: | ---: | :---: | :---: |${has64k ? ' :---: |' : ''} :---: |`,
   ];
   for (const { report, s } of entries) {
     lines.push(
-      `| \`${report.reportNumber}\` | \`${report.about.identifier}\` | ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} |${has64k ? ` ${fmtPair(s.long64k)} |` : ''} ${fmtMcp(s)} |`,
+      `| \`${report.reportNumber}\` | \`${report.about.identifier}\` |${hasPlacement ? ` ${fmtPlacement(s)} |` : ''} ${fmtInfer(s)} | ${fmtLaunch(s)} | ${fmtPair(s.short)} | ${fmtPair(s.long8k)} |${has64k ? ` ${fmtPair(s.long64k)} |` : ''} ${fmtMcp(s)} |`,
     );
   }
-  if (entries.length === 0) lines.push(`| _no recorded runs for \`${model}\`_ | — | — | — | — | — |${has64k ? ' — |' : ''} — |`);
+  if (entries.length === 0) lines.push(`| _no recorded runs for \`${model}\`_ | — |${hasPlacement ? ' — |' : ''} — | — | — | — |${has64k ? ' — |' : ''} — |`);
   lines.push('');
   return lines.join('\n');
 }

@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "tsx --test unit.test.ts",
     "models": "tsx models.ts",
     "throughput": "tsx throughput.ts",
     "launches": "tsx launches.ts",

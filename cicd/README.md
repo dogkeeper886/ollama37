@@ -100,7 +100,7 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 | `OLLAMA37_YIELD_K8S_DEPLOY`, `OLLAMA37_YIELD_K8S_NS` | k3s GPU hand-over (`kubectl scale` one or more comma/space-separated Deployments to 0/1 in namespace, default `llm`, #743, #776) |
 | `OLLAMA37_COMPOSE_MANAGED` (`1`) | `gpu-yield.sh` / `gpu-restore.sh`: start/stop the CI docker compose container even without k3s yield (#776) |
 | `OLLAMA37_GPU_DEVICES` (default `all`), `OLLAMA37_JUDGE_GPU_DEVICES` | `judge-up.sh` and `docker-compose.ci.yml`: pin CI and judge containers via `NVIDIA_VISIBLE_DEVICES` to one or comma-separated GPU UUIDs, with optional judge-only fast-GPU override (#743, #776) |
-| `OLLAMA37_PORT` (default `11434`), `OLLAMA37_JUDGE_PORT` (default `11435`), `OLLAMA37_JUDGE_CONTAINER` (default `ollama37-judge`) | per-card port/container isolation on mixed-GPU hosts (#743, #756) |
+| `OLLAMA37_PORT` (default `11434`), `OLLAMA37_JUDGE_PORT` (default `11435`), `OLLAMA37_JUDGE_CONTAINER` (default `ollama37-judge`), `OLLAMA37_JUDGE_CTX` (default `8192`) | per-card port/container isolation and judge context window (#743, #756, #804) |
 | `OLLAMA37_CONTAINER` (default `ollama37`) | `deploy.sh`, `lib/gpu.ts`: VRAM attribution, the launch count, the prefill counts in its log |
 | `OLLAMA37_BUILD_CACHE`, `OLLAMA37_BUILD_JOBS`, `OLLAMA37_BUILD_PROFILE`, `OLLAMA37_BUILD_CLEAN`, `OLLAMA37_BUILDER`, `OLLAMA37_CCACHE_REMOTE`, `OLLAMA37_CCACHE_MAXSIZE`, `OLLAMA37_NO_CCACHE` | `compile-in-builder.sh` / `build-image.sh`: host cache root (default `~/.cache/ollama37-build`), parallel compile jobs cap, arch profile (`fleet` `37;61;86` or `release` `37..86`), `--clean` override, builder image ref, and optional local + HTTP `bazel-remote` `ccache` across `main` and `ref/upstream-k80` (#757, #759) |
 | `OLLAMA37_ROOT` (default: two levels above the script) | `build-image.sh`, `compile-in-builder.sh`, `deploy.sh`, `gpu-yield.sh`, `launch-count.sh`: the repo root that holds `docker/` |
@@ -111,5 +111,5 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 | `OLLAMA_HOST` (default `http://localhost:11434`) | everything |
 | `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | optional host overrides when `--models` is not given; unset falls back to the active, `throughput`, and `mcp` sets in [`models.jsonld`](models.jsonld) (rules: [`model-selection.md`](model-selection.md)) |
 | `OLLAMA37_CATALOG` | path to the Schema.org JSON-LD model catalog (default `cicd/models.jsonld`) |
-| `OLLAMA37_MAX_VRAM_GIB` | optional runner VRAM ceiling in GiB when resolving models from [`models.jsonld`](models.jsonld) (e.g., `11` on GTX 1080 Ti, `12` on RTX 3060) |
+| `OLLAMA37_MAX_VRAM_GIB` | optional runner VRAM ceiling in GiB used by long-context spill checks (e.g., `11` on GTX 1080 Ti, `22` on 2-die K80, `33` on mixed); catalog selection stays unified across all tiers |
 | `MCP_COMMAND`, `MCP_ARGS`, `MCP_ENV` | the MCP server under test (default testlink-mcp) |
