@@ -4,6 +4,7 @@
 #include "hc-combine-k80.cuh"
 #include "hc-mix-k80.cuh"
 #include "inkling2.cuh"
+#include "mmvq-glu-sm61.cuh"
 #include "mmvq-k80.cuh"
 #include "moe-weighted-reduction.cuh"
 
@@ -25,6 +26,12 @@ int ggml_cuda_try_custom_fusions(
 
     if (int delta = ggml_cuda_try_fuse_mmvq_k80(cuda_ctx, cgraph, i)) {
         return delta;
+    }
+
+    if (caps.has_dp4a && !caps.has_tensor_cores) {
+        if (int delta = ggml_cuda_try_fuse_mmvq_sm61(cuda_ctx, cgraph, i)) {
+            return delta;
+        }
     }
 
     if (node->op == GGML_OP_MUL) {

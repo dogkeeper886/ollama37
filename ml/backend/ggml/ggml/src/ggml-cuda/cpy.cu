@@ -388,7 +388,7 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
 #endif // GGML_USE_MUSA && GGML_MUSA_MUDNN_COPY
         {
             const int cc = ggml_cuda_info().devices[ctx.device].cc;
-            if (src0->type == GGML_TYPE_F32 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500) { // Kepler
+            if (src0->type == GGML_TYPE_F32 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc < GGML_CUDA_CC_VOLTA) { // pre-Volta (Kepler/Maxwell/Pascal)
                 const int num_blocks = ((ne + 3)/4 + 255) / 256;
                 cpy_f32_contiguous_k80<<<num_blocks, 256, 0, main_stream>>>(src0_ddc, src1_ddc, ne, dest_ptrs_d, graph_cpynode_index++);
             } else if (src0->type == GGML_TYPE_F32) {
