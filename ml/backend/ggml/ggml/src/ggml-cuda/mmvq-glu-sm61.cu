@@ -143,6 +143,9 @@ static __global__ void mul_mat_vec_q_glu_sm61(
 
     const int channel_dst = blockIdx.y;
     const int channel_x   = p.ids ? p.ids[channel_dst] : 0;
+    if (channel_x < 0) {
+        return;
+    }
     const int channel_y   = (p.ids && p.ny > 1) ? (channel_dst % p.ny) : 0;
 
     const char * xg_e = (const char *) vx_g + (size_t) channel_x * p.stride_channel_x_bytes;
@@ -224,6 +227,9 @@ static __global__ void mul_mat_vec_q_bias_sm61(
 
     const int channel_dst = blockIdx.y;
     const int channel_x   = ids ? ids[channel_dst] : 0;
+    if (channel_x < 0) {
+        return;
+    }
     const int channel_y   = (ids && ny > 1) ? (channel_dst % ny) : 0;
 
     const char * x_e = (const char *) vx + (size_t) channel_x * stride_channel_x_bytes;

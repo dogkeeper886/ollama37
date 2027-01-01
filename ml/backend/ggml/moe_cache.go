@@ -12,6 +12,39 @@ package ggml
 // static uint64_t moe_test_prefill_disarm_calls = 0;
 // static int moe_test_prefill_last_n_layers = 0;
 // static int moe_test_prefill_last_n_ring = 0;
+// static bool moe_test_promo_ready_flag = false;
+// static uint64_t moe_test_promo_record_calls = 0;
+// static uint64_t moe_test_promo_sync_calls = 0;
+//
+// static void moe_test_promo_record(ggml_backend_t backend) {
+//     (void)backend;
+//     moe_test_promo_record_calls++;
+// }
+//
+// static bool moe_test_promo_ready(ggml_backend_t backend) {
+//     (void)backend;
+//     return moe_test_promo_ready_flag;
+// }
+//
+// static void moe_test_promo_sync(ggml_backend_t backend) {
+//     (void)backend;
+//     moe_test_promo_sync_calls++;
+// }
+//
+// static int moe_test_enable_fiddler(moe_cache_t * cache, int promo_budget) {
+//     moe_test_promo_ready_flag = false;
+//     moe_test_promo_record_calls = 0;
+//     moe_test_promo_sync_calls = 0;
+//     int dev = moe_cache_add_fiddler_dev_for_test(cache, promo_budget, moe_test_promo_record, moe_test_promo_ready, moe_test_promo_sync);
+//     if (dev >= 0) {
+//         moe_cache_enable_layer_fiddler(cache, 0, dev);
+//     }
+//     return dev;
+// }
+//
+// static void moe_test_set_promo_ready(bool ready) { moe_test_promo_ready_flag = ready; }
+// static uint64_t moe_test_get_promo_record_calls(void) { return moe_test_promo_record_calls; }
+// static uint64_t moe_test_get_promo_sync_calls(void) { return moe_test_promo_sync_calls; }
 //
 // static void moe_test_copy_set_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
 //     moe_test_copy_set_calls++;
@@ -113,6 +146,7 @@ func (m *moeCacheState) maybeLogStats() {
 	m.decodeTokens++
 	if m.decodeTokens == 16 || m.decodeTokens%64 == 0 {
 		hits, misses, h2dBytes, evalCalls, copyTransfers := m.stats()
+		cpuMisses, promos, rebalances := m.fiddlerStats()
 		total := hits + misses
 		if total > 0 {
 			slog.Debug("moe cache progress",
@@ -122,7 +156,10 @@ func (m *moeCacheState) maybeLogStats() {
 				"hit_rate", fmt.Sprintf("%.1f%%", float64(hits)*100.0/float64(total)),
 				"h2d", format.HumanBytes2(h2dBytes),
 				"eval_calls", evalCalls,
-				"copy_stream_transfers", copyTransfers)
+				"copy_stream_transfers", copyTransfers,
+				"fiddler_cpu_misses", cpuMisses,
+				"fiddler_promos", promos,
+				"fiddler_rebalances", rebalances)
 		}
 	}
 }
@@ -133,7 +170,9 @@ func (m *moeCacheState) close() {
 	}
 	if m.c != nil {
 		var hits, misses, h2dBytes, evalCalls, copyTransfers C.uint64_t
+		var cpuMisses, promos, rebalances C.uint64_t
 		C.moe_cache_stats(m.c, &hits, &misses, &h2dBytes, &evalCalls, &copyTransfers)
+		C.moe_cache_fiddler_stats(m.c, &cpuMisses, &promos, &rebalances)
 		total := uint64(hits) + uint64(misses)
 		if total > 0 {
 			hitPct := float64(hits) * 100.0 / float64(total)
@@ -143,7 +182,10 @@ func (m *moeCacheState) close() {
 				"hit_rate", fmt.Sprintf("%.1f%%", hitPct),
 				"h2d", format.HumanBytes2(uint64(h2dBytes)),
 				"eval_calls", uint64(evalCalls),
-				"copy_stream_transfers", uint64(copyTransfers))
+				"copy_stream_transfers", uint64(copyTransfers),
+				"fiddler_cpu_misses", uint64(cpuMisses),
+				"fiddler_promos", uint64(promos),
+				"fiddler_rebalances", uint64(rebalances))
 		}
 		C.moe_cache_free(m.c)
 		m.c = nil
@@ -174,6 +216,42 @@ func parseMoELayerIndex(name string) int {
 	return -1
 }
 
+func isFiddlerEligibleLayer(names []string, ts []*C.struct_ggml_tensor, hasBias bool) bool {
+	if hasBias || len(ts) < 2 || len(ts) > 3 {
+		return false
+	}
+	var gate, up, gateUp, down *C.struct_ggml_tensor
+	for i, name := range names {
+		t := ts[i]
+		if t == nil || !bool(C.ggml_is_quantized(t._type)) {
+			return false
+		}
+		switch {
+		case strings.Contains(name, ".ffn_gate_up_exps."):
+			gateUp = t
+		case strings.Contains(name, ".ffn_gate_exps."):
+			gate = t
+		case strings.Contains(name, ".ffn_up_exps."):
+			up = t
+		case strings.Contains(name, ".ffn_down_exps."):
+			down = t
+		default:
+			return false
+		}
+	}
+	if down == nil {
+		return false
+	}
+	if len(ts) == 3 && gate != nil && up != nil {
+		return gate.ne[0] == up.ne[0] && gate.ne[1] == up.ne[1] &&
+			down.ne[0] == gate.ne[1] && down.ne[1] == gate.ne[0]
+	}
+	if len(ts) == 2 && gateUp != nil {
+		return gateUp.ne[1] == 2*down.ne[0] && down.ne[1] == gateUp.ne[0]
+	}
+	return false
+}
+
 // initMoECache sizes and (when allocMemory is true) allocates per-GPU dynamic LRU
 // expert cache slabs for host-offloaded 3D routed expert weight tensors (#780).
 func initMoECache(
@@ -184,6 +262,7 @@ func initMoECache(
 	requiredMemory *ml.BackendMemory,
 	devBackends map[C.ggml_backend_dev_t]C.ggml_backend_t,
 	pinnedHost bool,
+	cpuBackend C.ggml_backend_t,
 ) (*moeCacheState, error) {
 	if len(params.ExpertCache) == 0 || len(params.HostExpertLayers) == 0 {
 		return nil, nil
@@ -217,9 +296,15 @@ func initMoECache(
 
 	// Collect all host-offloaded 3D routed expert weight tensors grouped by layer index.
 	layerSpecs := make(map[int]*hostLayerSpec)
+	layerHasBias := make(map[int]bool)
 	names := make([]string, 0, len(tensors))
 	for name := range tensors {
 		names = append(names, name)
+		if strings.Contains(name, ".ffn_") && strings.Contains(name, "_exps.bias") {
+			if lidx := parseMoELayerIndex(name); lidx >= 0 {
+				layerHasBias[lidx] = true
+			}
+		}
 	}
 	sort.Strings(names)
 
@@ -320,6 +405,9 @@ func initMoECache(
 		state.c = C.moe_cache_new(C.int(len(plans)))
 		if state.c == nil {
 			return nil, fmt.Errorf("moe cache: failed to allocate C state")
+		}
+		if cpuBackend != nil {
+			C.moe_cache_set_cpu_backend(state.c, cpuBackend)
 		}
 	}
 
@@ -451,7 +539,7 @@ func initMoECache(
 						bufBase := C.ggml_backend_buffer_get_base(buf)
 						for ord, p := range devPlans {
 							ringSlot := ord % nRing
-							C.moe_cache_set_prefill_layer(state.c, devIdx, C.int(ord), C.int(ringSlot))
+							C.moe_cache_set_prefill_layer(state.c, devIdx, C.int(ord), C.int(ringSlot), C.int(slotIdxByLayer[p.spec.layerIdx]))
 							off := uint64(ringSlot) * maxLayerFullBytes
 							for ti, hostT := range p.spec.tensors {
 								stageT := C.ggml_new_tensor_3d(stageCtx, hostT._type, hostT.ne[0], hostT.ne[1], hostT.ne[2])
@@ -477,6 +565,38 @@ func initMoECache(
 				}
 			}
 
+			// #802 item 2: enable Fiddler CPU-on-miss + prompt-warmed decaying-LFU on Pascal+
+			// GPUs with pinned host weights and a CPU backend.
+			fiddlerLayers := 0
+			promoBudget := 0
+			if pinnedHost && props.compute_major >= 6 && cpuBackend != nil && backend != nil && bool(C.moe_cache_backend_supports_fiddler(backend)) {
+				var eligiblePerSlot uint64
+				for _, p := range devPlans {
+					if isFiddlerEligibleLayer(p.spec.names, p.spec.tensors, layerHasBias[p.spec.layerIdx]) {
+						eligiblePerSlot += p.spec.expBytes
+					}
+				}
+				if eligiblePerSlot > 0 {
+					const targetPromoBatchBytes = 256 << 20 // ~256 MiB (~22 ms on PCIe Gen3 x16)
+					promoBudget = int(targetPromoBatchBytes / eligiblePerSlot)
+					if promoBudget < 1 {
+						promoBudget = 1
+					} else if promoBudget > 4 {
+						promoBudget = 4
+					}
+					fiddlerDev := C.moe_cache_add_fiddler_dev(state.c, backend, C.int(promoBudget))
+					if fiddlerDev >= 0 {
+						for _, p := range devPlans {
+							if isFiddlerEligibleLayer(p.spec.names, p.spec.tensors, layerHasBias[p.spec.layerIdx]) {
+								if bool(C.moe_cache_enable_layer_fiddler(state.c, C.int(slotIdxByLayer[p.spec.layerIdx]), fiddlerDev)) {
+									fiddlerLayers++
+								}
+							}
+						}
+					}
+				}
+			}
+
 			slog.Info("moe cache enabled",
 				"gpu", C.GoString(C.ggml_backend_dev_name(dev)),
 				"layers", len(devPlans),
@@ -485,7 +605,9 @@ func initMoECache(
 				"slab", format.HumanBytes2(uint64(C.ggml_backend_buffer_get_size(buf))),
 				"pinned_host", pinnedHost,
 				"prefill_ring", nRing,
-				"prefill_layer", format.HumanBytes2(maxLayerFullBytes))
+				"prefill_layer", format.HumanBytes2(maxLayerFullBytes),
+				"fiddler_layers", fiddlerLayers,
+				"promo_budget", promoBudget)
 		}
 	}
 
@@ -505,6 +627,15 @@ func (m *moeCacheState) stats() (hits, misses, h2dBytes, evalCalls, copyStreamTr
 	var h, mi, b, ec, ct C.uint64_t
 	C.moe_cache_stats(m.c, &h, &mi, &b, &ec, &ct)
 	return uint64(h), uint64(mi), uint64(b), uint64(ec), uint64(ct)
+}
+
+func (m *moeCacheState) fiddlerStats() (cpuMisses, promos, rebalances uint64) {
+	if m == nil || m.c == nil {
+		return 0, 0, 0
+	}
+	var cm, pr, rb C.uint64_t
+	C.moe_cache_fiddler_stats(m.c, &cm, &pr, &rb)
+	return uint64(cm), uint64(pr), uint64(rb)
 }
 
 // newMoECacheForTest creates an in-memory CPU-backed moeCacheState for unit testing.
@@ -631,4 +762,115 @@ func (m *moeCacheState) installPrefillHookForTest(nRing, nLayers int) int {
 func (m *moeCacheState) prefillHookStatsForTest() (armCalls, disarmCalls uint64, lastLayers, lastRing int) {
 	return uint64(C.moe_test_get_prefill_arm_calls()), uint64(C.moe_test_get_prefill_disarm_calls()),
 		int(C.moe_test_get_prefill_last_n_layers()), int(C.moe_test_get_prefill_last_n_ring())
+}
+
+func (m *moeCacheState) enableFiddlerForTest(b *Backend, promoBudget int) int {
+	if m == nil || m.c == nil {
+		return -1
+	}
+	if b != nil && len(b.schedBackends) > 0 {
+		C.moe_cache_set_cpu_backend(m.c, b.schedBackends[len(b.schedBackends)-1])
+	}
+	return int(C.moe_test_enable_fiddler(m.c, C.int(promoBudget)))
+}
+
+func (m *moeCacheState) setPromoReadyForTest(ready bool) {
+	C.moe_test_set_promo_ready(C.bool(ready))
+}
+
+func (m *moeCacheState) promoHookStatsForTest() (recordCalls, syncCalls uint64) {
+	return uint64(C.moe_test_get_promo_record_calls()), uint64(C.moe_test_get_promo_sync_calls())
+}
+
+func (m *moeCacheState) tallyPrefillIDsForTest(ids []int32) {
+	if m == nil || m.c == nil || len(ids) == 0 {
+		return
+	}
+	C.moe_cache_tally_prefill_ids(m.c, 0, (*C.int32_t)(unsafe.Pointer(&ids[0])), C.size_t(len(ids)))
+}
+
+func (m *moeCacheState) beginDecodeForTest() {
+	if m != nil && m.c != nil {
+		C.moe_cache_begin_decode(m.c)
+	}
+}
+
+func (m *moeCacheState) endDecodeForTest() {
+	if m != nil && m.c != nil {
+		C.moe_cache_end_decode(m.c)
+	}
+}
+
+func (m *moeCacheState) slotStatesForTest() []uint8 {
+	if m == nil || m.c == nil {
+		return nil
+	}
+	l := m.c.layers
+	n := int(l.n_slots)
+	out := make([]uint8, n)
+	src := unsafe.Slice((*uint8)(unsafe.Pointer(l.slot_state)), n)
+	copy(out, src)
+	return out
+}
+
+func (m *moeCacheState) expFreqForTest() []float32 {
+	if m == nil || m.c == nil {
+		return nil
+	}
+	l := m.c.layers
+	n := int(l.n_experts)
+	out := make([]float32, n)
+	src := unsafe.Slice((*float32)(unsafe.Pointer(l.exp_freq)), n)
+	copy(out, src)
+	return out
+}
+
+const (
+	slotStateEmptyForTest    uint8 = C.MOE_SLOT_EMPTY
+	slotStateLoadingForTest  uint8 = C.MOE_SLOT_LOADING
+	slotStateResidentForTest uint8 = C.MOE_SLOT_RESIDENT
+	slotStateDrainingForTest uint8 = C.MOE_SLOT_DRAINING
+
+	gluOpSwigluForTest = int(C.GGML_GLU_OP_SWIGLU)
+	gluOpGegluForTest  = int(C.GGML_GLU_OP_GEGLU)
+)
+
+func (m *moeCacheState) runFiddlerCPUForTest(
+	hostGate, hostUp, hostDown *Tensor,
+	swapped bool,
+	gluOp int,
+	x []float32,
+	topK int,
+) ([]float32, []int) {
+	if m == nil || m.c == nil || hostGate == nil || hostDown == nil {
+		return nil, nil
+	}
+	bankGate := m.byTensor[hostGate.t].bank
+	var bankUp *C.struct_ggml_tensor
+	if hostUp != nil {
+		bankUp = m.byTensor[hostUp.t].bank
+	}
+	bankDown := m.byTensor[hostDown.t].bank
+	nEmbd := len(x)
+	out := make([]float32, topK*nEmbd)
+	outSlotsC := make([]C.int, topK)
+	n := int(C.moe_cache_fiddler_run_cpu(
+		unsafe.Pointer(m.c),
+		bankGate, bankUp, bankDown,
+		C.bool(swapped), C.int(gluOp),
+		(*C.float)(unsafe.Pointer(&x[0])), C.int(nEmbd),
+		(*C.float)(unsafe.Pointer(&out[0])),
+		(*C.int)(unsafe.Pointer(&outSlotsC[0])),
+	))
+	outSlots := make([]int, n)
+	for i := range n {
+		outSlots[i] = int(outSlotsC[i])
+	}
+	return out[:n*nEmbd], outSlots
+}
+
+func (m *moeCacheState) armPrefillForTest(enable bool) {
+	if m != nil && m.c != nil {
+		C.moe_cache_arm_prefill(m.c, C.bool(enable))
+	}
 }

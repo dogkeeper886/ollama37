@@ -739,6 +739,12 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     if (moe_copy_done != nullptr) {
         CUDA_CHECK(cudaEventDestroy(moe_copy_done));
     }
+    if (moe_promo_done != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(moe_promo_done));
+    }
+    if (moe_fiddler_x_ready != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(moe_fiddler_x_ready));
+    }
     for (int r = 0; r < 2; ++r) {
         if (moe_ring_ready[r] != nullptr) {
             CUDA_CHECK(cudaEventDestroy(moe_ring_ready[r]));
@@ -746,6 +752,18 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         if (moe_ring_free[r] != nullptr) {
             CUDA_CHECK(cudaEventDestroy(moe_ring_free[r]));
         }
+        if (moe_fiddler_h2d_done[r] != nullptr) {
+            CUDA_CHECK(cudaEventDestroy(moe_fiddler_h2d_done[r]));
+        }
+        if (moe_fiddler_out[r] != nullptr) {
+            CUDA_CHECK(cudaFreeHost(moe_fiddler_out[r]));
+        }
+    }
+    if (moe_fiddler_x != nullptr) {
+        CUDA_CHECK(cudaFreeHost(moe_fiddler_x));
+    }
+    if (moe_prefill_ids_host != nullptr) {
+        CUDA_CHECK(cudaFreeHost(moe_prefill_ids_host));
     }
     if (moe_copy_stream != nullptr) {
         CUDA_CHECK(cudaStreamDestroy(moe_copy_stream));
@@ -3054,6 +3072,7 @@ struct ggml_cuda_moe_prefill_copy {
 
 struct ggml_cuda_moe_prefill_layer {
     int ring_slot;
+    int cache_slot_idx;
     int n_copies;
     ggml_cuda_moe_prefill_copy copies[4];
 };
@@ -3067,6 +3086,10 @@ static void ggml_backend_cuda_ensure_moe_copy_stream(ggml_backend_cuda_context *
         ggml_cuda_set_device(cuda_ctx->device);
         CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_copy_done, cudaEventDisableTiming));
     }
+    if (cuda_ctx->moe_promo_done == nullptr) {
+        ggml_cuda_set_device(cuda_ctx->device);
+        CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_promo_done, cudaEventDisableTiming));
+    }
     for (int r = 0; r < 2; ++r) {
         if (cuda_ctx->moe_ring_ready[r] == nullptr) {
             ggml_cuda_set_device(cuda_ctx->device);
@@ -3077,6 +3100,321 @@ static void ggml_backend_cuda_ensure_moe_copy_stream(ggml_backend_cuda_context *
             CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_ring_free[r], cudaEventDisableTiming));
         }
     }
+}
+
+static void ggml_backend_cuda_moe_promo_record(ggml_backend_t backend) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    ggml_cuda_set_device(cuda_ctx->device);
+    ggml_backend_cuda_ensure_moe_copy_stream(cuda_ctx);
+    CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_promo_done, cuda_ctx->moe_copy_stream));
+}
+
+static bool ggml_backend_cuda_moe_promo_ready(ggml_backend_t backend) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    if (cuda_ctx->moe_promo_done == nullptr) {
+        return true;
+    }
+    ggml_cuda_set_device(cuda_ctx->device);
+    cudaError_t err = cudaEventQuery(cuda_ctx->moe_promo_done);
+    if (err == cudaSuccess) {
+        return true;
+    }
+    if (err == cudaErrorNotReady) {
+        return false;
+    }
+    CUDA_CHECK(err);
+    return false;
+}
+
+static void ggml_backend_cuda_moe_promo_sync(ggml_backend_t backend) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    if (cuda_ctx->moe_copy_stream == nullptr) {
+        return;
+    }
+    ggml_cuda_set_device(cuda_ctx->device);
+    CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->moe_copy_stream));
+}
+
+static void ggml_backend_cuda_moe_set_fiddler(
+        ggml_backend_t backend,
+        ggml_backend_cuda_context::moe_fiddler_has_misses_fn has_misses_fn,
+        ggml_backend_cuda_context::moe_fiddler_run_fn run_fn,
+        void * user_data) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    cuda_ctx->moe_fiddler_has_misses = has_misses_fn;
+    cuda_ctx->moe_fiddler_run        = run_fn;
+    cuda_ctx->moe_fiddler_user_data  = user_data;
+}
+
+typedef void (*ggml_cuda_moe_prefill_ids_cb)(void * user_data, int cache_slot_idx, const int32_t * ids, size_t count);
+
+static void ggml_backend_cuda_moe_drain_prefill_ids(
+        ggml_backend_t backend,
+        ggml_cuda_moe_prefill_ids_cb cb,
+        void * user_data) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    if (!cuda_ctx->moe_prefill_ids_pending) {
+        return;
+    }
+    ggml_cuda_set_device(cuda_ctx->device);
+    CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+    cuda_ctx->moe_prefill_ids_pending = false;
+    if (cb != nullptr) {
+        const size_t n = cuda_ctx->moe_prefill_ids_layer.size();
+        for (size_t k = 0; k < n; ++k) {
+            const size_t cnt = cuda_ctx->moe_prefill_ids_count[k];
+            if (cnt > 0 && cuda_ctx->moe_prefill_ids_host != nullptr) {
+                cb(user_data, cuda_ctx->moe_prefill_ids_layer[k],
+                   cuda_ctx->moe_prefill_ids_host + cuda_ctx->moe_prefill_ids_offset[k], cnt);
+            }
+        }
+    }
+    cuda_ctx->moe_prefill_ids_layer.clear();
+    cuda_ctx->moe_prefill_ids_offset.clear();
+    cuda_ctx->moe_prefill_ids_count.clear();
+}
+
+static bool ggml_cuda_fiddler_is_noop(const ggml_tensor * t) {
+    return ggml_is_empty(t) || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_TRANSPOSE
+        || t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_NONE;
+}
+
+static int ggml_cuda_fiddler_next_real(const ggml_cgraph * cgraph, int start) {
+    for (int k = start; k < cgraph->n_nodes; ++k) {
+        if (!ggml_cuda_fiddler_is_noop(cgraph->nodes[k])) {
+            return k;
+        }
+    }
+    return cgraph->n_nodes;
+}
+
+static int ggml_cuda_fiddler_uses(const ggml_cgraph * cgraph, const ggml_tensor * t) {
+    const size_t hp = ggml_hash_find(&cgraph->visited_hash_set, t);
+    if (!ggml_bitset_get(cgraph->visited_hash_set.used, hp)) {
+        return 0;
+    }
+    return cgraph->use_counts[hp];
+}
+
+static bool ggml_cuda_fiddler_glu_supported(const ggml_tensor * glu) {
+    if (!glu || glu->op != GGML_OP_GLU || !glu->src[0] || !glu->src[1]) {
+        return false;
+    }
+    const enum ggml_glu_op op = ggml_get_glu_op(glu);
+    return op == GGML_GLU_OP_REGLU || op == GGML_GLU_OP_GEGLU || op == GGML_GLU_OP_SWIGLU
+        || op == GGML_GLU_OP_GEGLU_ERF || op == GGML_GLU_OP_GEGLU_QUICK;
+}
+
+static int ggml_cuda_try_fiddler_moe(
+        ggml_backend_cuda_context * cuda_ctx,
+        ggml_cgraph * cgraph,
+        const int i,
+        const ggml_cuda_arch_caps & caps,
+        const bool disable_fusion,
+        int64_t & n_launch) {
+    if (cuda_ctx->moe_fiddler_has_misses == nullptr || cuda_ctx->moe_fiddler_run == nullptr) {
+        return 0;
+    }
+    ggml_tensor * mm0 = cgraph->nodes[i];
+    if (mm0->op != GGML_OP_MUL_MAT_ID || mm0->ne[2] != 1 || mm0->src[0] == nullptr || mm0->src[1] == nullptr || mm0->src[2] == nullptr) {
+        return 0;
+    }
+    int top_k = 0;
+    const int n_misses = cuda_ctx->moe_fiddler_has_misses(cuda_ctx->moe_fiddler_user_data, mm0->src[0], &top_k);
+    if (n_misses <= 0 || top_k <= 0) {
+        return 0;
+    }
+
+    const ggml_tensor * x_t   = mm0->src[1];
+    const ggml_tensor * ids_t = mm0->src[2];
+    if (x_t->type != GGML_TYPE_F32 || x_t->ne[1] != 1 || x_t->ne[2] != 1 || !ggml_is_contiguous(x_t)) {
+        return 0;
+    }
+    if ((mm0->flags & GGML_TENSOR_FLAG_OUTPUT) || ids_t->ne[0] != top_k || ids_t->ne[1] != 1) {
+        return 0;
+    }
+
+    const ggml_tensor * bank_gate = nullptr;
+    const ggml_tensor * bank_up   = nullptr;
+    const ggml_tensor * glu       = nullptr;
+    bool swapped = false;
+    int k_glu = cgraph->n_nodes;
+    const int u0 = ggml_cuda_fiddler_uses(cgraph, mm0);
+
+    // Pattern B: concatenated gate_up -> [VIEW, VIEW] -> GLU -> mm_down.
+    if (u0 == 2 && (mm0->ne[0] % 2) == 0) {
+        const int cand_glu = ggml_cuda_fiddler_next_real(cgraph, i + 1);
+        if (cand_glu < cgraph->n_nodes && ggml_cuda_fiddler_glu_supported(cgraph->nodes[cand_glu])) {
+            const ggml_tensor * g = cgraph->nodes[cand_glu];
+            const int64_t n_ff = mm0->ne[0] / 2;
+            const size_t half_bytes = (size_t) n_ff * sizeof(float);
+            if (!(g->flags & GGML_TENSOR_FLAG_OUTPUT)
+                    && ggml_cuda_fiddler_uses(cgraph, g) == 1
+                    && g->src[0]->op == GGML_OP_VIEW && g->src[1]->op == GGML_OP_VIEW
+                    && g->src[0]->view_src == mm0 && g->src[1]->view_src == mm0
+                    && ggml_cuda_fiddler_uses(cgraph, g->src[0]) == 1
+                    && ggml_cuda_fiddler_uses(cgraph, g->src[1]) == 1
+                    && g->src[0]->ne[0] == n_ff && g->src[1]->ne[0] == n_ff
+                    && g->src[0]->ne[1] == mm0->ne[1] && g->src[1]->ne[1] == mm0->ne[1]) {
+                if (g->src[0]->view_offs == 0 && g->src[1]->view_offs == half_bytes) {
+                    bank_gate = mm0->src[0];
+                    swapped   = false;
+                    glu       = g;
+                    k_glu     = cand_glu;
+                } else if (g->src[0]->view_offs == half_bytes && g->src[1]->view_offs == 0) {
+                    bank_gate = mm0->src[0];
+                    swapped   = true;
+                    glu       = g;
+                    k_glu     = cand_glu;
+                }
+            }
+        }
+    }
+
+    // Pattern A: separate gate + up -> GLU -> mm_down.
+    if (glu == nullptr && u0 == 1) {
+        const int k_mm1 = ggml_cuda_fiddler_next_real(cgraph, i + 1);
+        if (k_mm1 < cgraph->n_nodes && cgraph->nodes[k_mm1]->op == GGML_OP_MUL_MAT_ID) {
+            const ggml_tensor * mm1 = cgraph->nodes[k_mm1];
+            if (!(mm1->flags & GGML_TENSOR_FLAG_OUTPUT)
+                    && ggml_cuda_fiddler_uses(cgraph, mm1) == 1
+                    && mm1->src[1] == x_t && mm1->src[2] == ids_t
+                    && ggml_are_same_shape(mm1, mm0)) {
+                const int cand_glu = ggml_cuda_fiddler_next_real(cgraph, k_mm1 + 1);
+                if (cand_glu < cgraph->n_nodes && ggml_cuda_fiddler_glu_supported(cgraph->nodes[cand_glu])) {
+                    const ggml_tensor * g = cgraph->nodes[cand_glu];
+                    if (!(g->flags & GGML_TENSOR_FLAG_OUTPUT)
+                            && ggml_cuda_fiddler_uses(cgraph, g) == 1
+                            && ggml_are_same_shape(g, mm0)) {
+                        if (g->src[0] == mm0 && g->src[1] == mm1) {
+                            bank_gate = mm0->src[0];
+                            bank_up   = mm1->src[0];
+                            glu       = g;
+                            k_glu     = cand_glu;
+                        } else if (g->src[0] == mm1 && g->src[1] == mm0) {
+                            bank_gate = mm1->src[0];
+                            bank_up   = mm0->src[0];
+                            glu       = g;
+                            k_glu     = cand_glu;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (glu == nullptr) {
+        GGML_ABORT("moe fiddler: failed to match MoE gate/up/GLU pattern for missed experts");
+    }
+
+    const int k_down = ggml_cuda_fiddler_next_real(cgraph, k_glu + 1);
+    if (k_down >= cgraph->n_nodes) {
+        GGML_ABORT("moe fiddler: missing mm_down node after MoE GLU");
+    }
+    ggml_tensor * mm_down = cgraph->nodes[k_down];
+    if (mm_down->op != GGML_OP_MUL_MAT_ID || mm_down->src[1] != glu || mm_down->src[2] != ids_t
+            || mm_down->type != GGML_TYPE_F32 || mm_down->ne[2] != 1 || mm_down->nb[0] != sizeof(float)
+            || mm_down->ne[0] != x_t->ne[0]) {
+        GGML_ABORT("moe fiddler: unexpected mm_down shape/inputs");
+    }
+
+    const int n_embd = (int) x_t->ne[0];
+    const size_t x_bytes   = (size_t) n_embd * sizeof(float);
+    const size_t out_bytes = (size_t) top_k * x_bytes;
+
+    ggml_cuda_set_device(cuda_ctx->device);
+    if (cuda_ctx->moe_fiddler_x_ready == nullptr) {
+        CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_fiddler_x_ready, cudaEventDisableTiming));
+    }
+    for (int r = 0; r < 2; ++r) {
+        if (cuda_ctx->moe_fiddler_h2d_done[r] == nullptr) {
+            CUDA_CHECK(cudaEventCreateWithFlags(&cuda_ctx->moe_fiddler_h2d_done[r], cudaEventDisableTiming));
+        }
+    }
+    if (cuda_ctx->moe_fiddler_x_cap < x_bytes) {
+        if (cuda_ctx->moe_fiddler_x != nullptr) {
+            CUDA_CHECK(cudaFreeHost(cuda_ctx->moe_fiddler_x));
+            cuda_ctx->moe_fiddler_x = nullptr;
+        }
+        CUDA_CHECK(cudaHostAlloc(&cuda_ctx->moe_fiddler_x, x_bytes, cudaHostAllocDefault));
+        cuda_ctx->moe_fiddler_x_cap = x_bytes;
+    }
+    if (cuda_ctx->moe_fiddler_out_cap < out_bytes) {
+        for (int r = 0; r < 2; ++r) {
+            if (cuda_ctx->moe_fiddler_h2d_busy[r]) {
+                CUDA_CHECK(cudaEventSynchronize(cuda_ctx->moe_fiddler_h2d_done[r]));
+                cuda_ctx->moe_fiddler_h2d_busy[r] = false;
+            }
+            if (cuda_ctx->moe_fiddler_out[r] != nullptr) {
+                CUDA_CHECK(cudaFreeHost(cuda_ctx->moe_fiddler_out[r]));
+                cuda_ctx->moe_fiddler_out[r] = nullptr;
+            }
+            CUDA_CHECK(cudaHostAlloc(&cuda_ctx->moe_fiddler_out[r], out_bytes, cudaHostAllocDefault));
+        }
+        cuda_ctx->moe_fiddler_out_cap = out_bytes;
+    }
+
+    cudaStream_t stream = cuda_ctx->stream();
+    // 1. Copy input activation x (8-12 KiB) D2H and mark x_ready BEFORE dispatching GPU hits
+    //    so CPU miss compute overlaps in parallel with GPU hit compute.
+    CUDA_CHECK(cudaMemcpyAsync(cuda_ctx->moe_fiddler_x, x_t->data, x_bytes, cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_fiddler_x_ready, stream));
+
+    // 2. Dispatch GPU hit kernels asynchronously (skipping all GPU launches if 100% missed).
+    if (n_misses < top_k) {
+        for (int j = i; j <= k_down; ++j) {
+            ggml_tensor * gn = cgraph->nodes[j];
+            if (ggml_cuda_fiddler_is_noop(gn)) {
+                continue;
+            }
+            if (j > i) {
+                n_launch++;
+            }
+            if (!disable_fusion) {
+                if (int n_custom = ggml_cuda_try_custom_fusions(cuda_ctx, cgraph, j, caps)) {
+                    j += n_custom;
+                    continue;
+                }
+            }
+            bool ok = ggml_cuda_compute_forward(*cuda_ctx, gn);
+            if (!ok) {
+                GGML_LOG_ERROR("%s: fiddler op not supported %s (%s)\n", __func__, gn->name, ggml_op_name(gn->op));
+            }
+            GGML_ASSERT(ok);
+        }
+    }
+
+    // 3. Wait for x D2H (not GPU hit kernels!) and execute missed experts on AVX2 CPU.
+    CUDA_CHECK(cudaEventSynchronize(cuda_ctx->moe_fiddler_x_ready));
+
+    const int buf_idx = cuda_ctx->moe_fiddler_buf_idx;
+    if (cuda_ctx->moe_fiddler_h2d_busy[buf_idx]) {
+        CUDA_CHECK(cudaEventSynchronize(cuda_ctx->moe_fiddler_h2d_done[buf_idx]));
+        cuda_ctx->moe_fiddler_h2d_busy[buf_idx] = false;
+    }
+
+    int out_slots[64];
+    const int n_done = cuda_ctx->moe_fiddler_run(
+        cuda_ctx->moe_fiddler_user_data,
+        bank_gate, bank_up, mm_down->src[0],
+        swapped, (int) ggml_get_glu_op(glu),
+        cuda_ctx->moe_fiddler_x, n_embd,
+        cuda_ctx->moe_fiddler_out[buf_idx], out_slots);
+    GGML_ASSERT(n_done == n_misses);
+
+    // 4. Copy missed expert rows H2D into mm_down[k] on the compute stream.
+    for (int m = 0; m < n_done; ++m) {
+        const int k = out_slots[m];
+        CUDA_CHECK(cudaMemcpyAsync(
+            (char *) mm_down->data + (size_t) k * mm_down->nb[1],
+            cuda_ctx->moe_fiddler_out[buf_idx] + (size_t) m * (size_t) n_embd,
+            x_bytes, cudaMemcpyHostToDevice, stream));
+    }
+    CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_fiddler_h2d_done[buf_idx], stream));
+    cuda_ctx->moe_fiddler_h2d_busy[buf_idx] = true;
+    cuda_ctx->moe_fiddler_buf_idx = buf_idx ^ 1;
+
+    return k_down - i;
 }
 
 static void ggml_backend_cuda_moe_set_prefill_plan(ggml_backend_t backend, const void * layers, int n_layers, int n_ring) {
@@ -3764,6 +4102,7 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                 prefill_layer_uses.assign(n_pl, 0);
                 prefill_layer_pos.assign(n_pl, -1);
                 prefill_layer_waited.assign(n_pl, false);
+                size_t total_prefill_ids = 0;
                 for (int i = 0; i < cgraph->n_nodes; ++i) {
                     ggml_tensor * n = cgraph->nodes[i];
                     if (n->op == GGML_OP_MUL_MAT_ID && n->src[0] != nullptr) {
@@ -3774,6 +4113,9 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                             if (prefill_layer_pos[l] < 0) {
                                 prefill_layer_pos[l] = (int)prefill_order.size();
                                 prefill_order.push_back(l);
+                                if (n->src[2] != nullptr && n->src[2]->type == GGML_TYPE_I32 && ggml_is_contiguous(n->src[2])) {
+                                    total_prefill_ids += (size_t) ggml_nelements(n->src[2]);
+                                }
                             }
                             prefill_layer_uses[l]++;
                         }
@@ -3782,6 +4124,27 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                 if (!prefill_order.empty()) {
                     ggml_cuda_set_device(cuda_ctx->device);
                     ggml_backend_cuda_ensure_moe_copy_stream(cuda_ctx);
+                    if (total_prefill_ids > 0) {
+                        if (total_prefill_ids > cuda_ctx->moe_prefill_ids_cap) {
+                            if (cuda_ctx->moe_prefill_ids_pending) {
+                                CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+                            }
+                            if (cuda_ctx->moe_prefill_ids_host != nullptr) {
+                                CUDA_CHECK(cudaFreeHost(cuda_ctx->moe_prefill_ids_host));
+                                cuda_ctx->moe_prefill_ids_host = nullptr;
+                                cuda_ctx->moe_prefill_ids_cap = 0;
+                            }
+                            CUDA_CHECK(cudaHostAlloc(&cuda_ctx->moe_prefill_ids_host, total_prefill_ids * sizeof(int32_t), cudaHostAllocDefault));
+                            cuda_ctx->moe_prefill_ids_cap = total_prefill_ids;
+                        }
+                        cuda_ctx->moe_prefill_ids_layer.clear();
+                        cuda_ctx->moe_prefill_ids_offset.clear();
+                        cuda_ctx->moe_prefill_ids_count.clear();
+                        cuda_ctx->moe_prefill_ids_layer.reserve(prefill_order.size());
+                        cuda_ctx->moe_prefill_ids_offset.reserve(prefill_order.size());
+                        cuda_ctx->moe_prefill_ids_count.reserve(prefill_order.size());
+                        cuda_ctx->moe_prefill_ids_pending = false;
+                    }
                     for (int r = 0; r < prefill_n_ring; ++r) {
                         CUDA_CHECK(cudaEventRecord(cuda_ctx->moe_ring_free[r], cuda_ctx->stream()));
                     }
@@ -3801,6 +4164,26 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     prefill_layer_waited[prefill_l] = true;
                     const int slot = prefill_layers[prefill_l].ring_slot;
                     CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->moe_ring_ready[slot], 0));
+                    if (node->src[2] != nullptr && node->src[2]->type == GGML_TYPE_I32
+                            && prefill_layers[prefill_l].cache_slot_idx >= 0
+                            && cuda_ctx->moe_prefill_ids_host != nullptr) {
+                        const size_t cnt = (size_t) ggml_nelements(node->src[2]);
+                        const size_t off = cuda_ctx->moe_prefill_ids_offset.empty()
+                            ? 0
+                            : (cuda_ctx->moe_prefill_ids_offset.back() + cuda_ctx->moe_prefill_ids_count.back());
+                        if (off + cnt <= cuda_ctx->moe_prefill_ids_cap) {
+                            CUDA_CHECK(cudaMemcpyAsync(
+                                cuda_ctx->moe_prefill_ids_host + off,
+                                node->src[2]->data,
+                                cnt * sizeof(int32_t),
+                                cudaMemcpyDeviceToHost,
+                                cuda_ctx->stream()));
+                            cuda_ctx->moe_prefill_ids_layer.push_back(prefill_layers[prefill_l].cache_slot_idx);
+                            cuda_ctx->moe_prefill_ids_offset.push_back(off);
+                            cuda_ctx->moe_prefill_ids_count.push_back(cnt);
+                            cuda_ctx->moe_prefill_ids_pending = true;
+                        }
+                    }
                     const int next_pos = prefill_layer_pos[prefill_l] + 1;
                     if (prefill_n_ring >= 2 && next_pos < (int)prefill_order.size()) {
                         const auto & next_layer = prefill_layers[prefill_order[next_pos]];
@@ -3823,6 +4206,14 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                 n_launch++;
 
                 static bool disable_fusion = (getenv("GGML_CUDA_DISABLE_FUSION") != nullptr);
+                if (!reserving_graph && cuda_ctx->moe_fiddler_run != nullptr && node->op == GGML_OP_MUL_MAT_ID && node->ne[2] == 1) {
+                    const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+                    const ggml_cuda_arch_caps caps = ggml_cuda_get_arch_caps(cc);
+                    if (int n_fiddler = ggml_cuda_try_fiddler_moe(cuda_ctx, cgraph, i, caps, disable_fusion, n_launch)) {
+                        i += n_fiddler;
+                        continue;
+                    }
+                }
                 if (!disable_fusion) {
                     // #628, #761: fuse top-k MoE routing for one token only (multi-token batches changed
                     // replies on some models). Safe on all NVIDIA CUDA architectures.
@@ -4068,6 +4459,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     // Also disable for multi-gpu for now. TO DO investigate
     if (disable_cuda_graphs_due_to_env
         || cuda_ctx->moe_pending_slot_map != nullptr
+        || cuda_ctx->moe_fiddler_run != nullptr
         || cuda_ctx->cuda_graph->disable_due_to_gpu_arch
         || cuda_ctx->cuda_graph->disable_due_to_too_many_updates
         || cuda_ctx->cuda_graph->disable_due_to_failed_graph_capture) {
@@ -4960,6 +5352,21 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_moe_set_prefill_plan") == 0) {
         return (void *)ggml_backend_cuda_moe_set_prefill_plan;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_promo_record") == 0) {
+        return (void *)ggml_backend_cuda_moe_promo_record;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_promo_ready") == 0) {
+        return (void *)ggml_backend_cuda_moe_promo_ready;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_promo_sync") == 0) {
+        return (void *)ggml_backend_cuda_moe_promo_sync;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_set_fiddler") == 0) {
+        return (void *)ggml_backend_cuda_moe_set_fiddler;
+    }
+    if (strcmp(name, "ggml_backend_cuda_moe_drain_prefill_ids") == 0) {
+        return (void *)ggml_backend_cuda_moe_drain_prefill_ids;
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;

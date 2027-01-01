@@ -1033,15 +1033,51 @@ struct ggml_backend_cuda_context {
 
     // Dedicated non-blocking copy stream and completion event for overlapping #780/#787
     // MoE expert H2D misses with SharedMLP/dense FFN compute on stream(device, 0), plus
-    // double-buffered ring events for #802 GPU-streamed MoE prefill reusing the idle slab.
+    // double-buffered ring events for #802 GPU-streamed MoE prefill reusing the idle slab,
+    // and async background promotion + Fiddler CPU-on-miss staging (#802 item 2).
     cudaStream_t moe_copy_stream = nullptr;
     cudaEvent_t  moe_copy_done   = nullptr;
+    cudaEvent_t  moe_promo_done  = nullptr;
     const struct ggml_tensor * moe_pending_slot_map = nullptr;
     cudaEvent_t  moe_ring_ready[2] = { nullptr, nullptr };
     cudaEvent_t  moe_ring_free[2]  = { nullptr, nullptr };
     const void * moe_prefill_layers = nullptr;
     int          moe_prefill_n_layers = 0;
     int          moe_prefill_n_ring = 0;
+
+    // #802 item 2: captured prefill router IDs (pinned async D2H during last prefill chunk)
+    // for prompt-warmed decaying-LFU admission without synchronizing the prefill stream.
+    int32_t *            moe_prefill_ids_host = nullptr;
+    size_t               moe_prefill_ids_cap  = 0;
+    std::vector<int>     moe_prefill_ids_layer;
+    std::vector<size_t>  moe_prefill_ids_offset;
+    std::vector<size_t>  moe_prefill_ids_count;
+    bool                 moe_prefill_ids_pending = false;
+
+    // #802 item 2: Fiddler CPU-on-miss callbacks and pinned host staging buffers.
+    typedef int (*moe_fiddler_has_misses_fn)(void * user_data, const struct ggml_tensor * bank, int * top_k_out);
+    typedef int (*moe_fiddler_run_fn)(
+        void *                     user_data,
+        const struct ggml_tensor * bank_gate,
+        const struct ggml_tensor * bank_up,
+        const struct ggml_tensor * bank_down,
+        bool                       swapped,
+        int                        glu_op,
+        const float *              x_host,
+        int                        n_embd,
+        float *                    out_host,
+        int *                      out_slots);
+    moe_fiddler_has_misses_fn moe_fiddler_has_misses = nullptr;
+    moe_fiddler_run_fn        moe_fiddler_run        = nullptr;
+    void *                    moe_fiddler_user_data  = nullptr;
+    float *                   moe_fiddler_x          = nullptr;
+    size_t                    moe_fiddler_x_cap      = 0;
+    float *                   moe_fiddler_out[2]     = { nullptr, nullptr };
+    size_t                    moe_fiddler_out_cap    = 0;
+    cudaEvent_t               moe_fiddler_x_ready    = nullptr;
+    cudaEvent_t               moe_fiddler_h2d_done[2]= { nullptr, nullptr };
+    bool                      moe_fiddler_h2d_busy[2]= { false, false };
+    int                       moe_fiddler_buf_idx    = 0;
 
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = { { nullptr } };
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
