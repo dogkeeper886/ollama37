@@ -53,7 +53,8 @@ To preserve the K80 rewrite discipline as `ollama37` also optimizes Pascal (`sm_
 3. **Refactor without behavior change (`code-refactor`):** Land structural splits in their own PR
    locked by `go test`, `launches.ts`, and CI baselines—never mixed with kernel rewrites.
 4. **Rewrite & benchmark per architecture:** Implement hardware-specific kernels or policies and
-   verify them across all active tiers (`sm61`, `sm37-2die`, `sm37-sm61`, and optional `sm37`/`sm86`).
+   verify them across the primary K80 gate (`sm37`) and optional tiers (`sm61`, `sm86`, `sm61-sm86`,
+   plus legacy `sm37-2die` / `sm37-sm61`).
 
 **Rule:** when you port or enable an optimization — a flash-attention path, a fused kernel,
 CUDA graphs, a tensor-core routine, a KV-cache quantization, or selective MoE offload — gate it by
@@ -71,7 +72,7 @@ with context, and single-card Pascal/Ampere GPUs (`11–12 GiB`) hit spill or OO
 multi-die K80 rigs do not. Profile at short (`num_ctx: 4096`), 8k (`num_ctx: 12288`), and 64k
 (`moe-64k`, `num_ctx: 65536`) context lengths, not just a one-line prompt.
 
-## How to benchmark across target GPUs (`sm61`, `sm37-2die`, `sm37-sm61`, `sm37`, `sm86`)
+## How to benchmark across target GPUs (`sm37`, `sm61`, `sm86`, `sm61-sm86`)
 
 The steps — which workflow, which inputs — live in the project's skills and
 [`cicd/README.md`](../cicd/README.md), and change with CI. This section holds only the rules.
@@ -79,9 +80,13 @@ The steps — which workflow, which inputs — live in the project's skills and
 - **Study on the target GPU host first, then confirm through CI.** Run local `dist/bin/ollama`
   or `profile=fleet` container A/B studies on the target architecture (yielding the card's systemd
   unit or k3s Deployment with a restore `trap` and pinning `NVIDIA_VISIBLE_DEVICES`), then confirm
-  what ships via `verify.yml` / `release.yml` across the active tiers (`sm61`, `sm37-2die`,
-  `sm37-sm61`, plus optional `sm37` / `sm86`). All tiers run the same unified catalog and classify
-  `vram-fit` vs `sysram-offload` post-run (`#808`).
+  what ships via `verify.yml` / `release.yml` across the primary `sm37` gate and optional tiers
+  (`sm61`, `sm86`, `sm61-sm86`, plus legacy `sm37-2die` / `sm37-sm61`). All tiers run the same
+  unified catalog and classify `vram-fit` vs `sysram-offload` post-run (`#808`).
+- **Keep Tesla K80 (`sm_37`) isolated from newer GPUs for MoE workloads.** Six-tier `v2.4.2`
+  measurements (`#818`) show that mixing a K80 with Pascal (`sm_61`) or Ampere (`sm_86`) slows
+  64k MoE prefill by 1.6×–3.8× and decode by 7%–20% below the solo newer card, and even on
+  `sm61-sm86` a secondary chipset PCIe x4 slot bottlenecks streamed host-expert prefill (`#806`).
 - **Reuse the CI test suite (`cicd/tests/`), not one-off scripts.** Run `pipeline.ts`
   (`throughput`, `throughput-8k`), `throughput.ts`, and `launches.ts` against
   `cicd/tests/prompts.yaml` so every benchmark uses the same prompts, produces reusable JSON, and

@@ -33,7 +33,7 @@ on:
         required: false
         default: "sm37"
         type: choice
-        options: ["sm37", "sm37-2die", "sm61", "sm86", "sm37-sm61", "sm37-sm86"]
+        options: ["sm37", "sm37-2die", "sm61", "sm86", "sm61-sm86", "sm37-sm61", "sm37-sm86"]
   workflow_call:
     inputs:
       build_image: { required: false, default: false, type: boolean }

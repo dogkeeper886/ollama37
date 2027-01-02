@@ -58,6 +58,12 @@ and wrangling end-of-life drivers.
   newer drivers dropped the K80. Other cards need 470 or newer.
 - **Docker** with the **NVIDIA Container Runtime**.
 
+> [!TIP]
+> **Multi-GPU hosts:** keep Tesla K80 (`sm_37`) GPUs in their own dedicated `ollama37` instance
+> (pinned via `NVIDIA_VISIBLE_DEVICES`) instead of mixing a K80 with a newer Pascal (`sm_61`) or
+> Ampere (`sm_86`) card in one server. For MoE models, mixing a K80 slows prefill by 1.6×–3.8× and
+> decode by 7%–20% compared to running the newer card alone (see [#818](https://github.com/dogkeeper886/ollama37/issues/818)).
+
 The container ships no driver of its own. At run time the NVIDIA Container Runtime mounts
 the host's driver in via `--gpus`, which is how the image reaches the K80:
 
