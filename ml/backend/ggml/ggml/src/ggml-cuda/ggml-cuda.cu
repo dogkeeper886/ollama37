@@ -3805,7 +3805,26 @@ static bool is_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx, 
     return cuda_graph_update_required;
 }
 
-static void update_cuda_graph_executable(ggml_backend_cuda_context * cuda_ctx) {
+static bool instantiate_cuda_graph_executable(ggml_backend_cuda_context * cuda_ctx) {
+    cudaError_t stat = cudaGraphInstantiate(&cuda_ctx->cuda_graph->instance, cuda_ctx->cuda_graph->graph, NULL, NULL, 0);
+    if (stat == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        GGML_LOG_WARN("%s: cudaGraphInstantiate ran out of memory on device %d; disabling CUDA graph for this subgraph and falling back to eager execution\n",
+            __func__, cuda_ctx->device);
+        if (cuda_ctx->cuda_graph->graph != nullptr) {
+            CUDA_CHECK(cudaGraphDestroy(cuda_ctx->cuda_graph->graph));
+            cuda_ctx->cuda_graph->graph = nullptr;
+        }
+        cuda_ctx->cuda_graph->instance = nullptr;
+        cuda_ctx->cuda_graph->disable_due_to_failed_graph_capture = true;
+        cuda_ctx->cuda_graph->use_cpy_indirection = false;
+        return false;
+    }
+    CUDA_CHECK(stat);
+    return true;
+}
+
+static bool update_cuda_graph_executable(ggml_backend_cuda_context * cuda_ctx) {
 
 #if CUDART_VERSION >= 12000
     cudaGraphExecUpdateResultInfo result_info;
@@ -3826,9 +3845,23 @@ static void update_cuda_graph_executable(ggml_backend_cuda_context * cuda_ctx) {
         (void)cudaGetLastError();
         CUDA_CHECK(cudaGraphExecDestroy(cuda_ctx->cuda_graph->instance));
         cuda_ctx->cuda_graph->instance = nullptr;
-        CUDA_CHECK(cudaGraphInstantiate(&cuda_ctx->cuda_graph->instance, cuda_ctx->cuda_graph->graph, NULL, NULL, 0));
+        return instantiate_cuda_graph_executable(cuda_ctx);
+    } else if (stat == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        GGML_LOG_WARN("%s: cudaGraphExecUpdate ran out of memory on device %d; disabling CUDA graph for this subgraph and falling back to eager execution\n",
+            __func__, cuda_ctx->device);
+        CUDA_CHECK(cudaGraphExecDestroy(cuda_ctx->cuda_graph->instance));
+        cuda_ctx->cuda_graph->instance = nullptr;
+        if (cuda_ctx->cuda_graph->graph != nullptr) {
+            CUDA_CHECK(cudaGraphDestroy(cuda_ctx->cuda_graph->graph));
+            cuda_ctx->cuda_graph->graph = nullptr;
+        }
+        cuda_ctx->cuda_graph->disable_due_to_failed_graph_capture = true;
+        cuda_ctx->cuda_graph->use_cpy_indirection = false;
+        return false;
     } else {
         GGML_ASSERT(stat == cudaSuccess);
+        return true;
     }
 }
 #endif
@@ -4411,15 +4444,23 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
     }
 
     if (use_cuda_graph) {
+        bool graph_ready = true;
         if (cuda_ctx->cuda_graph->instance == nullptr) { // Create executable graph from captured graph.
-            CUDA_CHECK(cudaGraphInstantiate(&cuda_ctx->cuda_graph->instance, cuda_ctx->cuda_graph->graph, NULL, NULL, 0));
+            graph_ready = instantiate_cuda_graph_executable(cuda_ctx);
+        } else if (cuda_graph_update_required) { // Update graph executable
+            graph_ready = update_cuda_graph_executable(cuda_ctx);
         }
-        if (cuda_graph_update_required) { // Update graph executable
-            update_cuda_graph_executable(cuda_ctx);
+        if (graph_ready) {
+            // Launch graph
+            CUDA_CHECK(cudaGraphLaunch(cuda_ctx->cuda_graph->instance, cuda_ctx->stream()));
+            ggml_cuda_launch_count_add(cuda_ctx->cuda_graph->n_launch);
+        } else {
+            // OOM during graph instantiation/update: evaluate this pass eagerly on the CUDA stream (#820).
+            use_cuda_graph = false;
+            cuda_graph_update_required = false;
+            graph_evaluated_or_captured = false;
+            evaluate_and_capture_cuda_graph(cuda_ctx, cgraph, graph_evaluated_or_captured, use_cuda_graph, cuda_graph_update_required);
         }
-        // Launch graph
-        CUDA_CHECK(cudaGraphLaunch(cuda_ctx->cuda_graph->instance, cuda_ctx->stream()));
-        ggml_cuda_launch_count_add(cuda_ctx->cuda_graph->n_launch);
 #else
         graph_evaluated_or_captured = true;
 #endif  // USE_CUDA_GRAPH
