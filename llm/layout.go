@@ -102,7 +102,59 @@ const (
 	expertCacheGrowthMinBytes = 64 * format.MebiByte
 	// Hard cap on ExpertCache growth iterations per LoadOperation to guarantee convergence.
 	maxExpertCacheGrowths = 2
+	// Finer VRAM backoff step when dynamic MoE ExpertCache is active (#823): 4% (~460 MiB
+	// on a 12 GiB GPU) avoids discarding >1.1 GiB per OOM retry while converging quickly.
+	expertCacheBackoffStep float32 = 0.04
 )
+
+func nextLoadBackoff(backoff float32, hasExpertCache bool) float32 {
+	if hasExpertCache {
+		return backoff + expertCacheBackoffStep
+	}
+	return backoff + 0.1
+}
+
+// reclaimBackoffForGraphGrowth reduces backoff after a successful allocation when
+// measured compute-graph memory grew compared to the prior estimate (#823). Because
+// buildLayout subtracts both backoff*FreeMemory and memory.GPUs[j].Graph, keeping
+// backoff unchanged double-subtracts the newly measured graph growth and shrinks
+// ExpertCache unnecessarily. Taking the conservative minimum reduction across GPUs
+// guarantees reserved VRAM never drops below the allocation that just succeeded.
+func reclaimBackoffForGraphGrowth(backoff float32, gpus []ml.DeviceInfo, prevMem, curMem *ml.BackendMemory) float32 {
+	if backoff <= 0 || prevMem == nil || curMem == nil || len(gpus) == 0 {
+		return backoff
+	}
+	prevGraph := make(map[ml.DeviceID]uint64, len(prevMem.GPUs))
+	for _, g := range prevMem.GPUs {
+		prevGraph[g.DeviceID] = g.Graph
+	}
+	freeByID := make(map[ml.DeviceID]uint64, len(gpus))
+	for _, g := range gpus {
+		freeByID[g.DeviceID] = g.FreeMemory
+	}
+	var minDeltaFrac float32 = -1
+	for _, g := range curMem.GPUs {
+		free := freeByID[g.DeviceID]
+		if free == 0 {
+			continue
+		}
+		pg := prevGraph[g.DeviceID]
+		var deltaFrac float32
+		if g.Graph > pg {
+			deltaFrac = float32(g.Graph-pg) / float32(free)
+		}
+		if minDeltaFrac < 0 || deltaFrac < minDeltaFrac {
+			minDeltaFrac = deltaFrac
+		}
+	}
+	if minDeltaFrac <= 0 {
+		return backoff
+	}
+	if minDeltaFrac >= backoff {
+		return 0
+	}
+	return backoff - minDeltaFrac
+}
 
 // shouldAcceptLayoutUpdate decides whether Load() should transition to a newly computed
 // layout. Tighter layouts (fewer GPU layers, more host-expert layers, or smaller/equal

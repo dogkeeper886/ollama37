@@ -887,7 +887,16 @@ nextOperation:
 			slog.Debug("memory", "success", resp.Success, "required", resp.Memory)
 
 			pastAllocations[layoutHash(gpuLayers, hostExpertLayers, expertCache)] = struct{}{}
+			prevMem := s.mem
 			s.mem = &resp.Memory
+			if resp.Success && backoff > 0 && len(expertCache) > 0 {
+				if next := reclaimBackoffForGraphGrowth(backoff, gpus, prevMem, s.mem); next < backoff {
+					slog.Info("reclaiming backoff headroom accounted for by measured compute graph",
+						"old_backoff", fmt.Sprintf("%.2f", backoff),
+						"new_backoff", fmt.Sprintf("%.2f", next))
+					backoff = next
+				}
+			}
 
 			for {
 				newGPULayers, newHostExperts, newExpertCache, err := s.createLayout(systemInfo, gpus, s.mem, requireFull, backoff, hostExpertLayers)
@@ -1014,7 +1023,7 @@ nextOperation:
 					slog.Warn("memory layout cannot be allocated", "memory", resp.Memory)
 					return nil, errors.New("memory layout cannot be allocated")
 				} else {
-					backoff += 0.1
+					backoff = nextLoadBackoff(backoff, len(expertCache) > 0)
 				}
 
 				slog.Info("model layout did not fit, applying backoff", "backoff", fmt.Sprintf("%.2f", backoff))
