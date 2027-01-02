@@ -1065,3 +1065,47 @@ func TestShouldUseStreamedPrefillBatch2048(t *testing.T) {
 		})
 	}
 }
+
+func TestExpertCacheBackoffAndGraphReclaim(t *testing.T) {
+	if got := nextLoadBackoff(0, false); got < 0.099 || got > 0.101 {
+		t.Fatalf("nextLoadBackoff(0, false) = %v, want 0.10", got)
+	}
+	if got := nextLoadBackoff(0, true); got < 0.039 || got > 0.041 {
+		t.Fatalf("nextLoadBackoff(0, true) = %v, want 0.04", got)
+	}
+
+	const gib = uint64(format.GibiByte)
+	gpu0 := ml.DeviceInfo{DeviceID: ml.DeviceID{ID: "gpu0", Library: "CUDA"}, FreeMemory: 10 * gib}
+	gpu1 := ml.DeviceInfo{DeviceID: ml.DeviceID{ID: "gpu1", Library: "CUDA"}, FreeMemory: 10 * gib}
+
+	// Single GPU: graph grew from 0.5 GiB to 1.5 GiB (+1.0 GiB = 10% of 10 GiB) -> backoff 0.16 drops to 0.06.
+	prev := &ml.BackendMemory{GPUs: []ml.DeviceMemory{{DeviceID: gpu0.DeviceID, Graph: 512 * format.MebiByte}}}
+	cur := &ml.BackendMemory{GPUs: []ml.DeviceMemory{{DeviceID: gpu0.DeviceID, Graph: 1536 * format.MebiByte}}}
+	got := reclaimBackoffForGraphGrowth(0.16, []ml.DeviceInfo{gpu0}, prev, cur)
+	if got < 0.059 || got > 0.061 {
+		t.Fatalf("reclaimBackoffForGraphGrowth single-GPU = %.4f, want ~0.06", got)
+	}
+
+	// Graph growth exceeding current backoff clamps cleanly at 0 (never negative).
+	if got := reclaimBackoffForGraphGrowth(0.05, []ml.DeviceInfo{gpu0}, prev, cur); got != 0 {
+		t.Fatalf("reclaimBackoffForGraphGrowth clamp = %v, want 0", got)
+	}
+
+	// Multi-GPU conservative minimum: GPU0 grew +10%, GPU1 grew +0% -> must keep backoff unchanged so GPU1 never OOMs.
+	prev2 := &ml.BackendMemory{GPUs: []ml.DeviceMemory{
+		{DeviceID: gpu0.DeviceID, Graph: 512 * format.MebiByte},
+		{DeviceID: gpu1.DeviceID, Graph: 512 * format.MebiByte},
+	}}
+	cur2 := &ml.BackendMemory{GPUs: []ml.DeviceMemory{
+		{DeviceID: gpu0.DeviceID, Graph: 1536 * format.MebiByte},
+		{DeviceID: gpu1.DeviceID, Graph: 512 * format.MebiByte},
+	}}
+	if got := reclaimBackoffForGraphGrowth(0.16, []ml.DeviceInfo{gpu0, gpu1}, prev2, cur2); got != 0.16 {
+		t.Fatalf("reclaimBackoffForGraphGrowth multi-GPU conservative = %v, want 0.16", got)
+	}
+
+	// No reduction when graph shrank or stayed equal.
+	if got := reclaimBackoffForGraphGrowth(0.12, []ml.DeviceInfo{gpu0}, cur, prev); got != 0.12 {
+		t.Fatalf("reclaimBackoffForGraphGrowth shrink = %v, want 0.12", got)
+	}
+}
