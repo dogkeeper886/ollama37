@@ -1109,3 +1109,114 @@ func TestExpertCacheBackoffAndGraphReclaim(t *testing.T) {
 		t.Fatalf("reclaimBackoffForGraphGrowth shrink = %v, want 0.12", got)
 	}
 }
+
+func TestHeterogeneousMoESpillPlacement(t *testing.T) {
+	t.Setenv("OLLAMA_MOE_CACHE", "")
+	minMemory := uint64(457 * format.MebiByte)
+	systemInfo := ml.SystemInfo{TotalMemory: 64 * format.GibiByte, FreeMemory: 48 * format.GibiByte}
+
+	// Simulate sm61-sm86: RTX 3060 (sm_86, 10 GiB free) + GTX 1080 Ti (sm_61, 9 GiB free).
+	rtx3060 := ml.DeviceInfo{
+		DeviceID:     ml.DeviceID{ID: "rtx3060", Library: "CUDA"},
+		ComputeMajor: 8, ComputeMinor: 6,
+		TotalMemory: 12 * format.GibiByte,
+		FreeMemory:  10*format.GibiByte + minMemory,
+	}
+	ti1080 := ml.DeviceInfo{
+		DeviceID:     ml.DeviceID{ID: "1080ti", Library: "CUDA"},
+		ComputeMajor: 6, ComputeMinor: 1,
+		TotalMemory: 11 * format.GibiByte,
+		FreeMemory:  9*format.GibiByte + minMemory,
+	}
+	gpus := []ml.DeviceInfo{ti1080, rtx3060} // deliberately unsorted to verify BySchedulingPreference
+
+	// 1. Oversized MoE (30 repeating layers x 550 MiB = 16.5 GiB + 500 MiB output, ~22 GiB > 19 GiB free
+	// with 1 GiB graph per GPU): secondary 1080 Ti must hold static whole bottom layers with ZERO host
+	// experts and ZERO ExpertCache; primary RTX 3060 must own all host-spilled layers + ExpertCache.
+	const nLayers = 31
+	weights := make([]uint64, nLayers)
+	experts := make([]uint64, nLayers)
+	for i := 0; i < nLayers-1; i++ {
+		weights[i] = 750 * format.MebiByte
+		experts[i] = 650 * format.MebiByte
+	}
+	weights[nLayers-1] = 500 * format.MebiByte
+	mem := &ml.BackendMemory{
+		ExpertWeights: experts,
+		CPU:           ml.DeviceMemory{Weights: weights, Cache: make([]uint64, nLayers)},
+		GPUs: []ml.DeviceMemory{
+			{DeviceID: ti1080.DeviceID, Weights: make([]uint64, nLayers), Cache: make([]uint64, nLayers), Graph: format.GibiByte},
+			{DeviceID: rtx3060.DeviceID, Weights: make([]uint64, nLayers), Cache: make([]uint64, nLayers), Graph: format.GibiByte},
+		},
+	}
+	s := &ollamaServer{
+		llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: nLayers},
+		moe:       true,
+	}
+	gl, hostExperts, expertCache, err := s.createLayout(systemInfo, gpus, mem, false, 0, nil)
+	if err != nil {
+		t.Fatalf("sm61-sm86 MoE layout error: %v", err)
+	}
+	if gl.Sum() != nLayers {
+		t.Fatalf("placed %d layers, want %d", gl.Sum(), nLayers)
+	}
+	// Verify ExpertCache exists ONLY on primary rtx3060.
+	if len(expertCache) != 1 || expertCache[0].DeviceID != rtx3060.DeviceID {
+		t.Fatalf("expertCache = %v, want single slab on primary rtx3060 only", expertCache)
+	}
+	// Verify every layer on secondary 1080ti is static (not in hostExperts).
+	var tiLayers, rtxLayers []int
+	for _, g := range gl {
+		if g.DeviceID == ti1080.DeviceID {
+			tiLayers = g.Layers
+		} else if g.DeviceID == rtx3060.DeviceID {
+			rtxLayers = g.Layers
+		}
+	}
+	if len(tiLayers) == 0 || len(rtxLayers) == 0 {
+		t.Fatalf("expected both GPUs used: ti=%v rtx=%v", tiLayers, rtxLayers)
+	}
+	if rtxLayers[len(rtxLayers)-1] != nLayers-1 {
+		t.Fatalf("output head not on primary rtx3060: %v", rtxLayers)
+	}
+	hostSet := make(map[int]bool, len(hostExperts))
+	for _, l := range hostExperts {
+		hostSet[l] = true
+	}
+	for _, l := range tiLayers {
+		if hostSet[l] {
+			t.Fatalf("secondary 1080ti layer %d was spilled to host RAM (hostExperts=%v)", l, hostExperts)
+		}
+	}
+
+	// 2. Dense 2-die fit (e.g. qwen3.8:27b): untouched, splits across both GPUs with 0 host experts.
+	denseWeights := make([]uint64, 16)
+	for i := range denseWeights {
+		denseWeights[i] = format.GibiByte
+	}
+	denseMem := &ml.BackendMemory{
+		CPU: ml.DeviceMemory{Weights: denseWeights, Cache: make([]uint64, 16)},
+		GPUs: []ml.DeviceMemory{
+			{DeviceID: ti1080.DeviceID, Weights: make([]uint64, 16), Cache: make([]uint64, 16)},
+			{DeviceID: rtx3060.DeviceID, Weights: make([]uint64, 16), Cache: make([]uint64, 16)},
+		},
+	}
+	sDense := &ollamaServer{
+		llmServer: llmServer{options: api.Options{Runner: api.Runner{NumGPU: -1}}, totalLayers: 16},
+		moe:       false,
+	}
+	denseGL, denseHost, denseCache, err := sDense.createLayout(systemInfo, gpus, denseMem, false, 0, nil)
+	if err != nil {
+		t.Fatalf("dense 2-die error: %v", err)
+	}
+	if denseGL.Sum() != 16 || len(denseHost) != 0 || len(denseCache) != 0 {
+		t.Fatalf("dense 2-die got sum=%d host=%v cache=%v, want 16/0/0", denseGL.Sum(), denseHost, denseCache)
+	}
+
+	// 3. Fallback when remaining baseLayers exceed primary GPU VRAM: returns nil so buildLayout falls back.
+	tinyPrimary := rtx3060
+	tinyPrimary.FreeMemory = 200 * format.MebiByte
+	if got := assignHeterogeneousMoEBaseLayers(weights, weights, []ml.DeviceInfo{tinyPrimary, ti1080}); got != nil {
+		t.Fatalf("expected nil fallback when baseLayers exceed primary VRAM, got %v", got)
+	}
+}

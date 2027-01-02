@@ -352,14 +352,20 @@ func (s *ollamaServer) buildLayout(systemGPUs []ml.DeviceInfo, memory *ml.Backen
 					break
 				}
 			}
-			spreadGPUs := gl
+			var baseGpuLayers ml.GPULayersList
 			if isHeterogeneousGPUs(gl[:spreadLastGPU+1]) {
-				spreadGPUs = make([]ml.DeviceInfo, spreadLastGPU+1)
-				for i := range spreadGPUs {
-					spreadGPUs[i] = gl[spreadLastGPU-i]
-				}
+				baseGpuLayers = assignHeterogeneousMoEBaseLayers(fullLayers, baseLayers, gl[:spreadLastGPU+1])
 			}
-			baseGpuLayers := assignLayers(baseLayers, spreadGPUs, requireFull, s.options.NumGPU, spreadLastGPU, s.moe, false)
+			if baseGpuLayers.Sum() == 0 {
+				spreadGPUs := gl
+				if isHeterogeneousGPUs(gl[:spreadLastGPU+1]) {
+					spreadGPUs = make([]ml.DeviceInfo, spreadLastGPU+1)
+					for i := range spreadGPUs {
+						spreadGPUs[i] = gl[spreadLastGPU-i]
+					}
+				}
+				baseGpuLayers = assignLayers(baseLayers, spreadGPUs, requireFull, s.options.NumGPU, spreadLastGPU, s.moe, false)
+			}
 			if baseGpuLayers.Sum() > libraryGpuLayers.Sum() {
 				remaining := make(map[ml.DeviceID]uint64, len(gl))
 				for _, g := range gl {
@@ -670,6 +676,55 @@ func isHeterogeneousGPUs(gpus []ml.DeviceInfo) bool {
 		}
 	}
 	return false
+}
+
+// assignHeterogeneousMoEBaseLayers packs bottom static whole layers (fullLayers)
+// onto secondary GPUs and assigns all remaining top layers (including the output head
+// and any host-spilled MoE experts) to the primary fastest GPU gpus[0] (#821).
+// Secondary GPUs therefore hold only resident whole layers with zero PCIe H2D
+// host-expert streaming, while #806/#817 streaming and ExpertCache stay exclusively
+// on the primary high-bandwidth GPU. Returns nil if the remaining baseLayers do not
+// fit on gpus[0], letting the caller fall back to balanced base-layer spreading.
+func assignHeterogeneousMoEBaseLayers(fullLayers, baseLayers []uint64, gpus []ml.DeviceInfo) ml.GPULayersList {
+	if len(gpus) < 2 || len(fullLayers) == 0 || len(fullLayers) != len(baseLayers) {
+		return nil
+	}
+	var result ml.GPULayersList
+	cur := 0
+	// Pack secondary GPUs slowest-to-fastest with contiguous bottom whole layers,
+	// always keeping the output layer (len-1) on the primary fastest GPU gpus[0].
+	for i := len(gpus) - 1; i >= 1 && cur < len(fullLayers)-1; i-- {
+		free := gpus[i].FreeMemory
+		var used uint64
+		var layers []int
+		for cur < len(fullLayers)-1 && used+fullLayers[cur] <= free {
+			used += fullLayers[cur]
+			layers = append(layers, cur)
+			cur++
+		}
+		if len(layers) > 0 {
+			result = append(result, ml.GPULayers{
+				DeviceID: gpus[i].DeviceID,
+				Layers:   layers,
+			})
+		}
+	}
+	var primaryBase uint64
+	for l := cur; l < len(baseLayers); l++ {
+		primaryBase += baseLayers[l]
+	}
+	if primaryBase > gpus[0].FreeMemory {
+		return nil
+	}
+	primaryLayers := make([]int, 0, len(fullLayers)-cur)
+	for l := cur; l < len(fullLayers); l++ {
+		primaryLayers = append(primaryLayers, l)
+	}
+	result = append(result, ml.GPULayers{
+		DeviceID: gpus[0].DeviceID,
+		Layers:   primaryLayers,
+	})
+	return result
 }
 
 // findBestFitHeterogeneous assigns layers across GPUs ordered by descending compute tier (#778).
