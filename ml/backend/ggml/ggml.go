@@ -730,7 +730,7 @@ func New(modelPath string, params ml.BackendParams) (ml.Backend, error) {
 		}
 	}
 
-	moeCache, err := initMoECache(params, tensors, layerDevicesSlice, gpus, &requiredMemory, backends, pinnedHostExperts)
+	moeCache, err := initMoECache(params, tensors, layerDevicesSlice, gpus, &requiredMemory, backends, pinnedHostExperts, cpuBackend)
 	if err != nil {
 		for ctx, b := range bbs {
 			C.ggml_backend_buffer_free(b)
@@ -1288,15 +1288,17 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 	}
 
 	prefillUsed := c.b.moeCache != nil && c.moeCachePrefill != nil && *c.moeCachePrefill
+	decodeMoEUsed := c.b.moeCache != nil && !prefillUsed && c.moeCacheActive != nil && len(*c.moeCacheActive) > 0
 	if c.b.moeCache != nil {
 		C.moe_cache_reset_active(c.b.moeCache.c)
 		if prefillUsed {
 			C.ggml_backend_sched_set_eval_callback(c.b.sched, nil, nil)
 			C.moe_cache_arm_prefill(c.b.moeCache.c, true)
-		} else if c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
+		} else if decodeMoEUsed {
 			for _, ab := range *c.moeCacheActive {
 				C.moe_cache_set_active_ids(c.b.moeCache.c, C.int(ab.slotIdx), ab.ids)
 			}
+			C.moe_cache_begin_decode(c.b.moeCache.c)
 			C.ggml_backend_sched_set_eval_callback(c.b.sched, C.moe_cache_eval_cb_ptr(), unsafe.Pointer(c.b.moeCache.c))
 		} else {
 			C.ggml_backend_sched_set_eval_callback(c.b.sched, nil, nil)
@@ -1307,6 +1309,8 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 		if prefillUsed {
 			C.moe_cache_arm_prefill(c.b.moeCache.c, false)
 			*c.moeCachePrefill = false
+		} else if decodeMoEUsed {
+			C.moe_cache_end_decode(c.b.moeCache.c)
 		}
 		panic(fmt.Errorf("error computing ggml graph: %v", status))
 	}
@@ -1317,9 +1321,11 @@ func (c *Context) ComputeWithNotify(cb func(), tensors ...ml.Tensor) {
 			// next decode step reloads experts cleanly (#802).
 			C.moe_cache_invalidate_all(c.b.moeCache.c)
 			*c.moeCachePrefill = false
+		} else if decodeMoEUsed {
+			C.moe_cache_end_decode(c.b.moeCache.c)
 		}
 		C.moe_cache_reset_active(c.b.moeCache.c)
-		if !prefillUsed && c.moeCacheActive != nil && len(*c.moeCacheActive) > 0 {
+		if decodeMoEUsed {
 			c.b.moeCache.maybeLogStats()
 		}
 	}

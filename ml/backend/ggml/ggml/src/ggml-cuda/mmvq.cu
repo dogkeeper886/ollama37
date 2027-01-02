@@ -165,7 +165,11 @@ static __global__ void mul_mat_vec_q(
 
     // The MUL_MAT_ID code path with ids != nullptr is only implemented for ncols_dst == 1.
     const uint32_t channel_dst = blockIdx.y;
-    const uint32_t channel_x   = ncols_dst == 1 && ids ? ids[channel_dst]                     : fastdiv(channel_dst, channel_ratio);
+    const int32_t  channel_x_i = ncols_dst == 1 && ids ? ids[channel_dst] : (int32_t) fastdiv(channel_dst, channel_ratio);
+    if (channel_x_i < 0) {
+        return;
+    }
+    const uint32_t channel_x   = (uint32_t) channel_x_i;
     const uint32_t channel_y   = ncols_dst == 1 && ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
     const uint32_t sample_dst  = blockIdx.z;
     const uint32_t sample_x    = fastdiv(sample_dst, sample_ratio);

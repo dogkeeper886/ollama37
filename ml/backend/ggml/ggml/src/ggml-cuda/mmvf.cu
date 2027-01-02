@@ -12,6 +12,9 @@ static __global__ void mul_mat_vec_f(
     const int row         = blockIdx.x;
     const int channel_dst = blockIdx.y;
     const int channel_x   = ids ? ids[channel_dst]          : channel_dst / channel_ratio;
+    if (channel_x < 0) {
+        return;
+    }
     const int channel_y   = ids ? channel_dst % nchannels_y : channel_dst;
     const int sample_dst  = blockIdx.z;
     const int sample_x    = sample_dst / sample_ratio;

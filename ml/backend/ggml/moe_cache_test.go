@@ -493,3 +493,319 @@ func TestMoECachePrefillStagingAndInvalidation(t *testing.T) {
 		}
 	}
 }
+
+func TestMoECacheFiddlerPromptWarmAndSlotMachine(t *testing.T) {
+	// 8 experts, 4 slots, promo_budget = 2.
+	cache := newMoECachePureForTest(8, 4)
+	if cache == nil {
+		t.Fatal("newMoECachePureForTest returned nil")
+	}
+	defer cache.close()
+
+	if dev := cache.enableFiddlerForTest(nil, 2); dev < 0 {
+		t.Fatal("enableFiddlerForTest failed")
+	}
+
+	// 1. Prompt prefill tally: experts 6 (8x -> 4.0), 2 (6x -> 3.0), 5 (4x -> 2.0), 1 (3x -> 1.5).
+	cache.tallyPrefillIDsForTest([]int32{6, 6, 6, 6, 6, 6, 6, 6, 2, 2, 2, 2, 2, 2, 5, 5, 5, 5, 1, 1, 1})
+	freq := cache.expFreqForTest()
+	if math.Abs(float64(freq[6]-4.0)) > 1e-4 || freq[2] <= freq[5] || freq[5] <= freq[1] || freq[1] <= 1.0 || freq[0] != 0 {
+		t.Fatalf("unexpected prefill normalized frequencies: %v", freq)
+	}
+
+	// 2. Token 1: promo not ready yet -> misses stay unmapped (-1), top-2 prompt experts (6, 2)
+	//    enter LOADING (NOT RESIDENT), and endDecode records the promo event.
+	cache.setPromoReadyForTest(false)
+	cache.beginDecodeForTest()
+	if !cache.stepPureForTest([]int32{0, 3}) {
+		t.Fatal("token 1 step failed")
+	}
+	cache.endDecodeForTest()
+
+	sm := cache.hostSlotMapForTest()
+	for e, s := range sm {
+		if s != -1 {
+			t.Fatalf("LOADING slots must not be mapped prematurely: expert %d -> slot %d", e, s)
+		}
+	}
+	states := cache.slotStatesForTest()
+	loadingCount := 0
+	for _, st := range states {
+		if st == slotStateLoadingForTest {
+			loadingCount++
+		}
+	}
+	if loadingCount != 2 {
+		t.Fatalf("expected 2 LOADING slots after token 1, got %d (%v)", loadingCount, states)
+	}
+	if rec, _ := cache.promoHookStatsForTest(); rec != 1 {
+		t.Fatalf("expected 1 promo_record call, got %d", rec)
+	}
+
+	// 3. Token 2 while promo is STILL in flight (ready=false): must NOT commit LOADING or queue new promos.
+	cache.beginDecodeForTest()
+	if !cache.stepPureForTest([]int32{6, 2}) {
+		t.Fatal("token 2 step failed")
+	}
+	cache.endDecodeForTest()
+	if rec, _ := cache.promoHookStatsForTest(); rec != 1 {
+		t.Fatalf("in-flight promo must suppress duplicate promo_record: got %d", rec)
+	}
+	if sm := cache.hostSlotMapForTest(); sm[6] != -1 || sm[2] != -1 {
+		t.Fatalf("experts 6 and 2 must remain unmapped while promo is in flight: %v", sm)
+	}
+
+	// 4. Promo completes (ready=true): beginDecode commits 6 and 2 to RESIDENT; token 3 hits both
+	//    and queues the next 2 empty slots (5 and 1) into LOADING.
+	cache.setPromoReadyForTest(true)
+	cache.beginDecodeForTest()
+	sm = cache.hostSlotMapForTest()
+	if sm[6] < 0 || sm[2] < 0 {
+		t.Fatalf("expected experts 6 and 2 committed to RESIDENT, slot_map=%v", sm)
+	}
+	hitsBefore, _, _, _, _ := cache.stats()
+	if !cache.stepPureForTest([]int32{6, 2}) {
+		t.Fatal("token 3 step failed")
+	}
+	cache.endDecodeForTest()
+	hitsAfter, _, _, _, _ := cache.stats()
+	if hitsAfter-hitsBefore != 2 {
+		t.Fatalf("expected 2 hits on committed experts [6, 2], got %d", hitsAfter-hitsBefore)
+	}
+
+	// Commit slots 2 & 3 (experts 5 and 1) so all 4 slots are RESIDENT.
+	cache.beginDecodeForTest()
+	sm = cache.hostSlotMapForTest()
+	for _, e := range []int32{6, 2, 5, 1} {
+		if sm[e] < 0 {
+			t.Fatalf("expected all 4 top prompt experts resident, missing %d in %v", e, sm)
+		}
+	}
+	cache.endDecodeForTest()
+
+	// 5. Rebalance test: make uncached expert 7 hotter than coldest resident (expert 1, freq=1.0).
+	//    At decode_steps==4 (after 1 step), freq[7]=1.0 <= 1.0*1.25+0.5=1.75 -> hysteresis holds.
+	cache.beginDecodeForTest()
+	if !cache.stepPureForTest([]int32{7, 6}) {
+		t.Fatal("hysteresis step failed")
+	}
+	cache.endDecodeForTest()
+	if _, _, reb := cache.fiddlerStats(); reb != 0 {
+		t.Fatalf("expected hysteresis to hold at freq[7]=1.0 vs freq[1]=1.0, got rebalances=%d", reb)
+	}
+	//    Continue past decode_steps==8 (plus steps for DRAINING->EMPTY->LOADING and commit).
+	for range 6 {
+		cache.beginDecodeForTest()
+		if !cache.stepPureForTest([]int32{7, 6}) {
+			t.Fatal("rebalance step failed")
+		}
+		cache.endDecodeForTest()
+	}
+	// One more beginDecode commits any LOADING slot for expert 7.
+	cache.beginDecodeForTest()
+	cache.endDecodeForTest()
+	_, promos, rebalances := cache.fiddlerStats()
+	sm = cache.hostSlotMapForTest()
+	if rebalances == 0 || sm[7] < 0 || sm[1] != -1 {
+		t.Fatalf("expected hot expert 7 to replace cold resident 1: rebalances=%d promos=%d slot_map=%v",
+			rebalances, promos, sm)
+	}
+
+	// 6. Arming prefill while a promo is in flight must call promo_sync before overwriting the slab.
+	cache.invalidateAllForTest()
+	cache.setPromoReadyForTest(false)
+	cache.beginDecodeForTest()
+	cache.stepPureForTest([]int32{6, 2})
+	cache.endDecodeForTest()
+	cache.armPrefillForTest(true)
+	if _, syncs := cache.promoHookStatsForTest(); syncs != 1 {
+		t.Fatalf("expected armPrefill(true) to call promo_sync once for in-flight promo, got %d", syncs)
+	}
+}
+
+func TestMoECacheFiddlerCPUParityPatternA(t *testing.T) {
+	const (
+		dIn      = 32
+		dFF      = 16
+		nExperts = 8
+		nSlots   = 4
+		topK     = 3
+	)
+
+	rng := rand.New(rand.NewPCG(802, 2))
+	randFloats := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = (rng.Float32()*2 - 1) * 0.4
+		}
+		return out
+	}
+
+	wCtx := setup(t)
+	b := wCtx.(*Context).b
+	wGate := wCtx.FromFloats(randFloats(dIn*dFF*nExperts), dIn, dFF, nExperts).(*Tensor)
+	wUp := wCtx.FromFloats(randFloats(dIn*dFF*nExperts), dIn, dFF, nExperts).(*Tensor)
+	wDown := wCtx.FromFloats(randFloats(dFF*dIn*nExperts), dFF, dIn, nExperts).(*Tensor)
+
+	cache, err := newMoECacheForTest(b, []*Tensor{wGate, wUp, wDown}, nSlots)
+	if err != nil {
+		t.Fatalf("newMoECacheForTest: %v", err)
+	}
+	defer cache.close()
+	if cache.enableFiddlerForTest(b, 1) < 0 {
+		t.Fatal("enableFiddlerForTest failed")
+	}
+
+	// Pre-populate expert 2 as RESIDENT so token [5, 2, 7] has 1 hit (slot 1) and 2 CPU misses (slots 0, 2).
+	cache.tallyPrefillIDsForTest([]int32{2, 2, 2})
+	cache.setPromoReadyForTest(true)
+	cache.beginDecodeForTest()
+	cache.stepPureForTest([]int32{2, 2, 2})
+	cache.endDecodeForTest()
+	cache.beginDecodeForTest() // commits expert 2 to RESIDENT
+
+	xData := randFloats(dIn)
+	chosen := []int32{5, 2, 7}
+	if !cache.stepPureForTest(chosen) {
+		t.Fatal("stepPureForTest failed")
+	}
+
+	for _, tc := range []struct {
+		name  string
+		gluOp int
+		gelu  bool
+	}{
+		{"SWIGLU", gluOpSwigluForTest, false},
+		{"GEGLU", gluOpGegluForTest, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Re-record pending misses for this subtest (runFiddlerCPUForTest clears pending_n_misses).
+			cache.setPromoReadyForTest(false)
+			if !cache.stepPureForTest(chosen) {
+				t.Fatal("stepPureForTest failed")
+			}
+
+			// Reference uncached Gate + Up -> GLU -> Down on [5, 2, 7].
+			logits := make([]float32, nExperts)
+			for i := range logits {
+				logits[i] = -10.0
+			}
+			logits[5], logits[2], logits[7] = 10.0, 9.0, 8.0
+			refCtx := b.NewContext().Input()
+			xRef := refCtx.FromFloats(xData, dIn, 1, 1)
+			idsRef := refCtx.FromFloats(logits, nExperts, 1).TopK(refCtx, topK)
+			gRef := wGate.MulmatID(refCtx, xRef, idsRef)
+			uRef := wUp.MulmatID(refCtx, xRef, idsRef)
+			var actRef ml.Tensor
+			if tc.gelu {
+				actRef = gRef.GELU(refCtx, uRef)
+			} else {
+				actRef = gRef.SILU(refCtx, uRef)
+			}
+			dRef := wDown.MulmatID(refCtx, actRef, idsRef)
+			refCtx.Forward(dRef).Compute(dRef)
+			want := dRef.Floats()
+			refCtx.Close()
+
+			got, outSlots := cache.runFiddlerCPUForTest(wGate, wUp, wDown, false, tc.gluOp, xData, topK)
+			if len(outSlots) != 2 || outSlots[0] != 0 || outSlots[1] != 2 {
+				t.Fatalf("outSlots = %v, want [0 2]", outSlots)
+			}
+			for m, k := range outSlots {
+				for j := range dIn {
+					gv := got[m*dIn+j]
+					wv := want[k*dIn+j]
+					if diff := math.Abs(float64(gv - wv)); diff > 1e-4 {
+						t.Fatalf("slot %d elem %d: got %v, want %v (diff %v)", k, j, gv, wv, diff)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMoECacheFiddlerCPUParityPatternB(t *testing.T) {
+	const (
+		dIn      = 32
+		dFF      = 16
+		nExperts = 8
+		nSlots   = 4
+		topK     = 2
+	)
+
+	rng := rand.New(rand.NewPCG(802, 3))
+	randFloats := func(n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = (rng.Float32()*2 - 1) * 0.4
+		}
+		return out
+	}
+
+	wCtx := setup(t)
+	b := wCtx.(*Context).b
+	wGateUp := wCtx.FromFloats(randFloats(dIn*(2*dFF)*nExperts), dIn, 2*dFF, nExperts).(*Tensor)
+	wDown := wCtx.FromFloats(randFloats(dFF*dIn*nExperts), dFF, dIn, nExperts).(*Tensor)
+
+	cache, err := newMoECacheForTest(b, []*Tensor{wGateUp, wDown}, nSlots)
+	if err != nil {
+		t.Fatalf("newMoECacheForTest: %v", err)
+	}
+	defer cache.close()
+	if cache.enableFiddlerForTest(b, 1) < 0 {
+		t.Fatal("enableFiddlerForTest failed")
+	}
+
+	xData := randFloats(dIn)
+	chosen := []int32{3, 6}
+	logits := make([]float32, nExperts)
+	for i := range logits {
+		logits[i] = -10.0
+	}
+	logits[3], logits[6] = 10.0, 9.0
+
+	for _, swapped := range []bool{false, true} {
+		name := "normal"
+		if swapped {
+			name = "swapped"
+		}
+		t.Run(name, func(t *testing.T) {
+			cache.invalidateAllForTest()
+			cache.setPromoReadyForTest(false)
+			if !cache.stepPureForTest(chosen) {
+				t.Fatal("stepPureForTest failed")
+			}
+
+			refCtx := b.NewContext().Input()
+			xRef := refCtx.FromFloats(xData, dIn, 1, 1)
+			idsRef := refCtx.FromFloats(logits, nExperts, 1).TopK(refCtx, topK)
+			guRef := wGateUp.MulmatID(refCtx, xRef, idsRef)
+			v0 := guRef.Slice(refCtx, 0, 0, dFF, 1)
+			v1 := guRef.Slice(refCtx, 0, dFF, 2*dFF, 1)
+			var actRef ml.Tensor
+			if swapped {
+				actRef = v1.GELU(refCtx, v0)
+			} else {
+				actRef = v0.GELU(refCtx, v1)
+			}
+			dRef := wDown.MulmatID(refCtx, actRef, idsRef)
+			refCtx.Forward(dRef).Compute(dRef)
+			want := dRef.Floats()
+			refCtx.Close()
+
+			got, outSlots := cache.runFiddlerCPUForTest(wGateUp, nil, wDown, swapped, gluOpGegluForTest, xData, topK)
+			if len(outSlots) != 2 || outSlots[0] != 0 || outSlots[1] != 1 {
+				t.Fatalf("outSlots = %v, want [0 1]", outSlots)
+			}
+			for m, k := range outSlots {
+				for j := range dIn {
+					gv := got[m*dIn+j]
+					wv := want[k*dIn+j]
+					if diff := math.Abs(float64(gv - wv)); diff > 1e-4 {
+						t.Fatalf("slot %d elem %d: got %v, want %v (diff %v)", k, j, gv, wv, diff)
+					}
+				}
+			}
+		})
+	}
+}
