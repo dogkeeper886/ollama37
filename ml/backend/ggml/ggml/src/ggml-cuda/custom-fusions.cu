@@ -28,7 +28,7 @@ int ggml_cuda_try_custom_fusions(
         return delta;
     }
 
-    if (caps.has_dp4a && !caps.has_tensor_cores) {
+    if (caps.has_dp4a) {
         if (int delta = ggml_cuda_try_fuse_mmvq_sm61(cuda_ctx, cgraph, i)) {
             return delta;
         }
