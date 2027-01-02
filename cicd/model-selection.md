@@ -29,7 +29,7 @@ When **porting a new model**, run all applicable checks once to prove the port a
 
 ## 3. Unified single-catalog & post-run placement classification
 
-Maintain **one active model catalog** in [`models.jsonld`](models.jsonld) rather than separate per-tier or per-VRAM model lists. All active architecture tiers (`sm61`, `sm37-2die`, `sm37-sm61`, and optional `sm37` / `sm86`) run the same unified catalog without upfront VRAM exclusion:
+Maintain **one active model catalog** in [`models.jsonld`](models.jsonld) rather than separate per-tier or per-VRAM model lists. All architecture tiers (`sm37` primary, plus optional `sm61`, `sm86`, `sm61-sm86`, and legacy `sm37-2die` / `sm37-sm61`) run the same unified catalog without upfront VRAM exclusion:
 
 1. **No static VRAM exclusion:** `selectModels()` does not drop models based on `OLLAMA37_MAX_VRAM_GIB`; `OLLAMA37_MAX_VRAM_GIB` only marks models whose `memoryRequirements` exceed the card's VRAM ceiling as eligible for expected long-context spill (`gpu > 0`).
 2. **Post-run placement telemetry:** After each model loads, `stages.ts` reads live `/api/ps` (`gpuPct`), `nvidia-smi` (`vramMib`, `dies`), and the server's commit/offload log (`layers`, `host_expert_layers`) and tags the result:

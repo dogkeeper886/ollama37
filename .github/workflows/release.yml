@@ -28,7 +28,7 @@ on:
         required: false
         default: "sm37"
         type: choice
-        options: ["sm37", "sm37-2die", "sm61", "sm86", "sm37-sm61", "sm37-sm86"]
+        options: ["sm37", "sm37-2die", "sm61", "sm86", "sm61-sm86", "sm37-sm61", "sm37-sm86"]
       verify_sm61:
         description: "Also deploy and verify the candidate image on sm61 (GTX 1080 Ti)"
         required: false
@@ -46,6 +46,11 @@ on:
         type: boolean
       verify_sm86:
         description: "Also deploy and verify the candidate image on sm86 (RTX 3060)"
+        required: false
+        default: false
+        type: boolean
+      verify_sm61_sm86:
+        description: "Also deploy and verify the candidate image on sm61-sm86 (mixed GTX 1080 Ti + RTX 3060)"
         required: false
         default: false
         type: boolean
@@ -204,8 +209,39 @@ jobs:
       image: ${{ needs.build.outputs.candidate_image }}
       runner_label: sm86
 
-  promote:
+  deploy_sm61_sm86:
     needs: [build, verify, verify_sm61, verify_sm37_2die, verify_sm37_sm61, verify_sm86]
+    if: >-
+      always() && inputs.verify_sm61_sm86 && inputs.runner_label != 'sm61-sm86' &&
+      needs.build.result == 'success' &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (needs.verify_sm61.result == 'success' || needs.verify_sm61.result == 'skipped') &&
+      (needs.verify_sm37_2die.result == 'success' || needs.verify_sm37_2die.result == 'skipped') &&
+      (needs.verify_sm37_sm61.result == 'success' || needs.verify_sm37_sm61.result == 'skipped') &&
+      (needs.verify_sm86.result == 'success' || needs.verify_sm86.result == 'skipped')
+    uses: ./.github/workflows/deploy.yml
+    with:
+      restart: ${{ inputs.restart }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm61-sm86
+
+  verify_sm61_sm86:
+    needs: [build, deploy_sm61_sm86]
+    if: inputs.verify_sm61_sm86 && inputs.runner_label != 'sm61-sm86'
+    uses: ./.github/workflows/verify.yml
+    secrets: inherit
+    with:
+      scope: active
+      checks: auto
+      include_core_8k: true
+      include_moe_64k: true
+      include_launches: false
+      release_tag: ${{ inputs.release_tag }}
+      image: ${{ needs.build.outputs.candidate_image }}
+      runner_label: sm61-sm86
+
+  promote:
+    needs: [build, verify, verify_sm61, verify_sm37_2die, verify_sm37_sm61, verify_sm86, verify_sm61_sm86]
     if: >-
       always() && inputs.promote_image &&
       needs.build.result == 'success' &&
@@ -213,7 +249,8 @@ jobs:
       (needs.verify_sm61.result == 'success' || needs.verify_sm61.result == 'skipped') &&
       (needs.verify_sm37_2die.result == 'success' || needs.verify_sm37_2die.result == 'skipped') &&
       (needs.verify_sm37_sm61.result == 'success' || needs.verify_sm37_sm61.result == 'skipped') &&
-      (needs.verify_sm86.result == 'success' || needs.verify_sm86.result == 'skipped')
+      (needs.verify_sm86.result == 'success' || needs.verify_sm86.result == 'skipped') &&
+      (needs.verify_sm61_sm86.result == 'success' || needs.verify_sm61_sm86.result == 'skipped')
     runs-on: [self-hosted, "${{ inputs.runner_label }}"]
     environment: cicd-1
     timeout-minutes: 30
